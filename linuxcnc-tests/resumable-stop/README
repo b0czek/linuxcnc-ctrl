@@ -1,0 +1,32 @@
+Verify resumable Stop preserves an active AUTO program and resumes or
+single-steps it.
+
+This regression test exercises the task-level Stop operation directly through
+the Python command API. It checks that an active feed move stops without
+aborting queued AUTO state, that spindle and coolant outputs are disabled
+while stopped, and that Resume restores them before continuing the same
+program to completion. The G76 scenarios check that Stop executes only the
+explicitly marked post-cut rapid retract, leaving the tool clear of the
+finished thread rather than stopped at cutting depth. Coverage includes
+cylindrical and tapered drive lines, synchronized exit tapers, repeated Stop
+requests across the cut/retract handoff, and a negative G33 test proving that
+an unrelated following rapid is not executed. Single Step coverage enters the
+first G76 pass directly and verifies every cylindrical and tapered safe
+approach step followed by its combined infeed, synchronized-cut, and clearance
+step. It also starts G76 in normal AUTO_RUN, stops after the first pass with
+later passes already queued, and verifies that each
+following AUTO_STEP reaches exactly one cylindrical or tapered safe approach
+endpoint, and the next AUTO_STEP completes that pass's infeed, thread, and
+clearance.
+In-flight Single Step coverage arms during an ordinary source block with three
+later motion blocks already queued and during an active G76 cut with later
+passes queued. It verifies that the active block or thread-plus-clearance unit
+finishes normally and motion remains at its boundary until Resume. While the
+step is armed and the active unit is still moving, both task and motion report
+unpaused; they change to paused only when motion reaches the latched boundary.
+Arc blending is enabled for all scenarios, so the exact-clearance assertions
+also prove that a marked G76 retract endpoint is not trimmed by a following
+rapid. The handoff stress case uses a slow synchronized feed and issues Stop at
+least 20 task cycles before the cut endpoint. The G95 scenario enables the
+jerk-limited trajectory planner and rejects zero-limit Ruckig fallback errors
+while spindle feedback recovers after Resume.

@@ -19,12 +19,32 @@ complete series.
 
 ## Continuous integration
 
-Changes under `linuxcnc-patches/` trigger the
+Changes under `linuxcnc-patches/` or `linuxcnc-tests/` trigger the
 [`LinuxCNC patch tests`](../.github/workflows/linuxcnc-patches.yml) workflow on
 pushes and pull requests. The workflow materializes the complete series on the
 pinned revision, builds LinuxCNC in run-in-place mode with its upstream CI
-tooling, and runs the full LinuxCNC regression suite with failure output
-enabled.
+tooling, and runs the full LinuxCNC regression suite and the tests in
+`linuxcnc-tests/` with [`linuxcnc-tests/run.sh`](../linuxcnc-tests/run.sh),
+with failure output enabled.
+
+## Tests
+
+The regression tests for the patches live in
+[`linuxcnc-tests/`](../linuxcnc-tests), not in the patches. Its layout mirrors
+LinuxCNC's `tests/` directory. The patches only change upstream tests whose
+expected output or setup they affect. Run both sets against a run-in-place
+build of the patched LinuxCNC:
+
+```sh
+./linuxcnc-tests/run.sh /path/to/linuxcnc
+```
+
+Extra arguments go to LinuxCNC's `runtests`, for example `-p` to print the
+output of failing tests. A single test still runs directly with
+`scripts/runtests <test directory>` from the LinuxCNC checkout.
+
+Tests that need files from the LinuxCNC tree find it through `$EMC2_HOME`,
+which a run-in-place build sets to the LinuxCNC checkout.
 
 ## Applying the series
 
@@ -166,8 +186,8 @@ behavior.
 The command is exposed as Python `command.program_stop()`, protobuf
 `stop_program`, and `halui.program.stop`. Stop progress is
 reported as `EMC_TASK_STOP_STATE` (`IDLE`, `STOPPING`, `STOPPED`, `STARTING`)
-through Python `stop_state` and the task-status protobuf. The patch adds a
-`tests/resumable-stop` LinuxCNC regression that verifies active AUTO
+through Python `stop_state` and the task-status protobuf. The
+`linuxcnc-tests/resumable-stop` LinuxCNC regression verifies active AUTO
 Stop/Resume and Stop/Single-Step preserve the queued program, disable
 spindle/coolant while stopped, restore them without adding a task-level spindle-at-speed
 wait, preserves the normal next-feed at-speed wait after rapid motion,
@@ -343,7 +363,7 @@ G97 clears it. Spindle `enabled` is now derived from the motion controller's
 explicit on/off state instead of commanded speed, so a stopped spindle with a
 nonzero CSS limit remains disabled and is not restarted by resumable Stop.
 
-The `tests/css-status` regression covers G96 while stopped, persistence across
+The `linuxcnc-tests/css-status` regression covers G96 while stopped, persistence across
 M5, clearing on G97, and stopped-spindle enabled state. The patch exposes
 `css_maximum` through Python spindle status; the canonical protobuf schema
 already carries it, so no transport-contract change is required.
@@ -358,7 +378,7 @@ retains responsibility for validating the spindle values it supports.
 When `^` requires a positive spindle speed, `$` selects which spindle is
 checked and supplied as `s`; omitting `$` preserves the spindle 0 default.
 
-The `tests/remap/dollar-argspec` regression covers omitted, numbered, and
+The `linuxcnc-tests/remap/dollar-argspec` regression covers omitted, numbered, and
 all-spindle selectors through Python, named NGC, and positional NGC remaps,
 plus selected-spindle behavior for `^`.
 
@@ -375,7 +395,7 @@ than planner, interpolator, compensation, jog, homing, and probing internals.
 This patch exposes no availability controls and builds independently of the
 runtime feature.
 
-`tests/motion-target-preparation` compiles the production target-preparation
+`linuxcnc-tests/motion-target-preparation` compiles the production target-preparation
 function with deterministic kinematics and the real cubic implementation. It
 covers late invalid targets, interpolation failure, and no partial commitment.
 
