@@ -22,18 +22,21 @@ complete series.
 Changes under `linuxcnc-patches/` or `linuxcnc-tests/` trigger the
 [`LinuxCNC patch tests`](../.github/workflows/linuxcnc-patches.yml) workflow on
 pushes and pull requests. The workflow materializes the complete series on the
-pinned revision, builds LinuxCNC in run-in-place mode with its upstream CI
-tooling, and runs the full LinuxCNC regression suite and the tests in
-`linuxcnc-tests/` with [`linuxcnc-tests/run.sh`](../linuxcnc-tests/run.sh),
-with failure output enabled.
+pinned revision, builds a headless LinuxCNC in run-in-place mode, and runs the
+regression suite with [`linuxcnc-tests/run.sh`](../linuxcnc-tests/run.sh),
+which leaves out tests for features that are out of scope for this repository: GUIs
+and GUI tools (`tests/build/ui`, `tests/glcanon`, `tests/pyvcp`,
+`tests/tooledit`, `tests/ui-smoke`), older remote interfaces (`tests/halrmt`,
+`tests/linuxcncrsh`, `tests/linuxcncrsh-tcp`) and tool database programs
+(`tests/tooldb`).
 
 ## Tests
 
 The regression tests for the patches live in
 [`linuxcnc-tests/`](../linuxcnc-tests), not in the patches. Its layout mirrors
 LinuxCNC's `tests/` directory. The patches only change upstream tests whose
-expected output or setup they affect. Run both sets against a run-in-place
-build of the patched LinuxCNC:
+expected output or setup they affect. Run both sets, without the out-of-scope
+tests, against a run-in-place build of the patched LinuxCNC:
 
 ```sh
 ./linuxcnc-tests/run.sh /path/to/linuxcnc
