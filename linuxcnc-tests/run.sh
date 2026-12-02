@@ -33,8 +33,8 @@ while IFS= read -r -d '' test_path; do
   case "${name}" in
     tests/build/ui/* | tests/glcanon/* | tests/halrmt/* | \
       tests/linuxcncrsh/* | tests/linuxcncrsh-tcp/* | \
-      tests/pyvcp/* | tests/tooldb/* | tests/tooledit/* | \
-      tests/ui-smoke/*)
+      tests/pyvcp/* | tests/tclsh-extensions/* | tests/tooldb/* | \
+      tests/tooledit/* | tests/ui-smoke/*)
       continue
       ;;
   esac

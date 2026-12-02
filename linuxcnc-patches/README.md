@@ -26,7 +26,7 @@ pinned revision, builds a headless LinuxCNC in run-in-place mode, and runs the
 regression suite with [`linuxcnc-tests/run.sh`](../linuxcnc-tests/run.sh),
 which leaves out tests for features that are out of scope for this repository: GUIs
 and GUI tools (`tests/build/ui`, `tests/glcanon`, `tests/pyvcp`,
-`tests/tooledit`, `tests/ui-smoke`), older remote interfaces (`tests/halrmt`,
+`tests/tclsh-extensions`, `tests/tooledit`, `tests/ui-smoke`), older remote interfaces (`tests/halrmt`,
 `tests/linuxcncrsh`, `tests/linuxcncrsh-tcp`) and tool database programs
 (`tests/tooldb`).
 
