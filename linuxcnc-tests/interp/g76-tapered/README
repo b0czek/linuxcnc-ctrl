@@ -1,0 +1,8 @@
+Verify that optional G76 X endpoints produce tapered XZ drive lines while
+preserving axial P pitch.  The canonical trace covers absolute and incremental
+endpoints, radius and diameter mode, internal and external threads, both drive
+line slopes, entry/exit taper in both Z directions, compound infeed, and spring
+passes. Compound-infeed coverage verifies fixed-direction D0 and
+alternating-flank D1 on tapered and cylindrical drive lines, plus centered Q0
+paths. Negative tests verify that G76 rejects a Y endpoint, invalid D modes,
+and an ambiguous same-block G96 D word.
