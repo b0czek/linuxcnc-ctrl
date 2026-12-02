@@ -11,30 +11,31 @@ Ported onto v2.10.0-pre2. The two in-flight scenarios, already present
 in the earlier G76 Stop patch's test list, are added here with the
 feature and its program.
 ---
- src/emc/motion/command.c    |  27 +++--
+ src/emc/motion/command.c    |  28 +++--
  src/emc/motion/control.c    |   9 +-
  src/emc/task/emctaskmain.cc |  48 ++++----
  src/emc/tp/tc.c             |  10 +-
  src/emc/tp/tc_types.h       |   3 +
  src/emc/tp/tp.c             | 224 +++++++++++++++++++++++++++++++++---
  src/emc/tp/tp_types.h       |   5 +-
- 7 files changed, 274 insertions(+), 52 deletions(-)
+ 7 files changed, 275 insertions(+), 52 deletions(-)
 
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index a8e8ae3..0347123 100644
+index a8e8ae3..d919afb 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
-@@ -592,6 +592,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -592,6 +592,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_FAULT_FLAG(joint, 0);
  	    }
  	    emcmotStatus->paused = 0;
-+	    /* An armed Step would otherwise pause the planner again on the
-+	       next cycle and leave paused set after the abort. */
++	    /* Drop an armed Step, so it can't pause the planner again on the
++	       next cycle. Task follows its abort with a second one that hides
++	       this today; it guards a caller that aborts only once. */
 +	    emcmotStatus->stepping = 0;
  	    /* Drop any pending at-speed barrier so it can't strand a later move. */
  	    emcmotStatus->atspeed_next_feed = 0;
  	    // Clear pins on abort so tests see a clean state
-@@ -1334,6 +1337,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1334,6 +1338,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    /* pause the motion */
  	    /* can happen at any time */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "PAUSE");
@@ -48,7 +49,7 @@ index a8e8ae3..0347123 100644
  	    tpPause(&emcmotInternal->coord_tp);
  	    emcmotStatus->paused = 1;
  	    break;
-@@ -1381,26 +1391,29 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1381,26 +1392,29 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_STEP:

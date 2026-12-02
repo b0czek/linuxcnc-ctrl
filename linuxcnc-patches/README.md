@@ -463,7 +463,8 @@ prequeued by readahead.
 
 The temporary exact boundary is restored if Step is canceled by Resume, Stop or
 Pause; Pause during an in-flight Step is an ordinary Pause. Motion's abort
-also drops an armed Step, so the planner is not paused again afterwards. Existing paused source-line stepping and two-stage G76 stepping remain intact.
+also drops an armed Step, so the planner is not paused again afterwards; task's
+second abort hides this today, so it guards a caller that aborts once. Existing paused source-line stepping and two-stage G76 stepping remain intact.
 Runtime scenarios arm Step during an ordinary block with three later blocks
 queued, at full speed among blocks shorter than the stopping distance (checking
 the peak deceleration through HAL), and during an active G76 cut with later

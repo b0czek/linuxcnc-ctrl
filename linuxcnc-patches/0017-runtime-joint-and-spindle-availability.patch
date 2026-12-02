@@ -414,7 +414,7 @@ index e814320..029af60 100644
          if (!motion_enable_flag)              { continue; }
          if (!hal_get_bool(axis_data->ajog_enable)) { continue; }
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index 0347123..072bb70 100644
+index d919afb..c40dcb7 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
 @@ -80,6 +80,16 @@ extern int motion_num_spindles;
@@ -533,7 +533,7 @@ index 0347123..072bb70 100644
              SET_MOTION_ERROR_FLAG(0);
  	    /* clear joint errors (regardless of mode) */
  	    for (joint_num = 0; joint_num < ALL_JOINTS; joint_num++) {
-@@ -613,6 +694,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -614,6 +695,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    /* abort one joint number or axis number */
  	    /* can happen at any time */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "JOG_ABORT: %i", joint_num);
@@ -545,7 +545,7 @@ index 0347123..072bb70 100644
  	    if (GET_MOTION_TELEOP_FLAG()) {
  	        /* tell teleop planner to stop */
  	        if ((emcmotCommand->axis >= 0) && (emcmotCommand->axis < EMCMOT_MAX_AXIS)) {
-@@ -647,6 +733,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -648,6 +734,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_COORD:
@@ -556,7 +556,7 @@ index 0347123..072bb70 100644
  	    /* change the mode to coordinated axis motion */
  	    /* can be done at any time */
  	    /* this code doesn't actually make the transition, it merely
-@@ -669,6 +759,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -670,6 +760,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_TELEOP:
@@ -567,7 +567,7 @@ index 0347123..072bb70 100644
  	    rtapi_print_msg(RTAPI_MSG_DBG, "TELEOP");
              switch_to_teleop_mode();
  	    break;
-@@ -743,10 +837,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -744,10 +838,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	case EMCMOT_UPDATE_JOINT_HOMING_PARAMS:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "UPDATE_JOINT_HOMING_PARAMS");
  	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
@@ -586,7 +586,7 @@ index 0347123..072bb70 100644
  	    update_joint_homing_params(joint_num,
  	                               emcmotCommand->offset,
  	                               emcmotCommand->home,
-@@ -859,6 +960,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -860,6 +961,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
@@ -601,7 +601,7 @@ index 0347123..072bb70 100644
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -928,6 +1037,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -929,6 +1038,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
@@ -616,7 +616,7 @@ index 0347123..072bb70 100644
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -1008,6 +1125,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1009,6 +1126,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
@@ -631,7 +631,7 @@ index 0347123..072bb70 100644
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -1071,6 +1196,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1072,6 +1197,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_SET_SPINDLESYNC:
@@ -649,7 +649,7 @@ index 0347123..072bb70 100644
  		tpSetSpindleSync(&emcmotInternal->coord_tp, emcmotCommand->spindle, emcmotCommand->spindlesync, emcmotCommand->flags);
  		break;
  
-@@ -1511,6 +1647,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1512,6 +1648,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	       controller cycle (it *will* be honored) */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "DISABLE");
  	    emcmotInternal->enabling = 0;
@@ -657,7 +657,7 @@ index 0347123..072bb70 100644
  	    if (emcmotConfig->kinType == KINEMATICS_INVERSE_ONLY) {
  		emcmotInternal->teleoperating = 0;
  		emcmotInternal->coordinating = 0;
-@@ -1523,10 +1660,16 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1524,10 +1661,16 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    /* set the emcmotInternal->enabling flag to defer enable until
  	       controller cycle */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "ENABLE");
@@ -675,7 +675,7 @@ index 0347123..072bb70 100644
  		if (emcmotConfig->kinType == KINEMATICS_INVERSE_ONLY) {
  		    emcmotInternal->teleoperating = 0;
  		    emcmotInternal->coordinating = 0;
-@@ -1543,6 +1686,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1544,6 +1687,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (joint == 0) {
  		break;
  	    }
@@ -689,7 +689,7 @@ index 0347123..072bb70 100644
  	    SET_JOINT_ACTIVE_FLAG(joint, 1);
  	    break;
  
-@@ -1555,6 +1705,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1556,6 +1706,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (joint == 0) {
  		break;
  	    }
@@ -703,7 +703,7 @@ index 0347123..072bb70 100644
  	    SET_JOINT_ACTIVE_FLAG(joint, 0);
  	    break;
  
-@@ -1566,6 +1723,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1567,6 +1724,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    rtapi_print_msg(RTAPI_MSG_DBG, "JOINT_HOME");
  	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
  
@@ -718,7 +718,7 @@ index 0347123..072bb70 100644
  	    /* Normally homing requires free (joint) mode. The queued G28.2 path
  	     * (emctaskmain EMC_TASK_EXEC::WAITING_FOR_HOMING) dips motion into
  	     * FREE before issuing this command; while that transition is still
-@@ -1598,9 +1763,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1599,9 +1764,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (!GET_MOTION_ENABLE_FLAG()) {
  		break;
  	    }
@@ -736,7 +736,7 @@ index 0347123..072bb70 100644
  	    break;
  
  	case EMCMOT_JOINT_UNHOME:
-@@ -1614,6 +1787,26 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1615,6 +1788,26 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
                  return;
              }
  
@@ -763,7 +763,7 @@ index 0347123..072bb70 100644
              // For configs that require homing and have joints configured as VOLATILE_HOME
              // 'get_allhomed()' will change from TRUE to FALSE. If that happens we need to
              // switch motion mode to 'free'.
-@@ -1632,6 +1825,160 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1633,6 +1826,160 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  
              break;
  
@@ -924,7 +924,7 @@ index 0347123..072bb70 100644
  	case EMCMOT_CLEAR_PROBE_FLAGS:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "CLEAR_PROBE_FLAGS");
  	    emcmotStatus->probing = 0;
-@@ -1828,6 +2175,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1829,6 +2176,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -936,7 +936,7 @@ index 0347123..072bb70 100644
          for (n = s0; n<=s1; n++){
  
  	        if (hal_get_bool(emcmot_hal_data->spindle[n].spindle_orient))
-@@ -1933,8 +2285,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1934,8 +2286,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -950,7 +950,7 @@ index 0347123..072bb70 100644
  	        if (n > emcmotConfig->numSpindles){
                  rtapi_print_msg(RTAPI_MSG_ERR, "spindle number <%d> too high in M19",n);
                  break;
-@@ -1984,6 +2340,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1985,6 +2341,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -961,7 +961,7 @@ index 0347123..072bb70 100644
          for (n = s0; n<=s1; n++){
  	        if (emcmotStatus->spindle_status[n].speed > 0) {
  		    emcmotStatus->spindle_status[n].speed += emcmotStatus->spindle_status[n].increment;
-@@ -2008,6 +2368,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2009,6 +2369,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -972,7 +972,7 @@ index 0347123..072bb70 100644
          for (n = s0; n<=s1; n++){
              if (emcmotStatus->spindle_status[n].speed > emcmotStatus->spindle_status[n].increment) {
                  emcmotStatus->spindle_status[n].speed -= emcmotStatus->spindle_status[n].increment;
-@@ -2054,8 +2418,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2055,8 +2419,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }

@@ -292,7 +292,7 @@ index 5d61f0b..f1ce1d7 100644
  
  #ifdef __cplusplus
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index b96b098..3f5a562 100644
+index c40ebd6..944bb31 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
 @@ -157,6 +157,19 @@ STATIC int spindle_range_is_available(int first, int last)
@@ -315,7 +315,7 @@ index b96b098..3f5a562 100644
  /* limits_ok() returns 1 if none of the hard limits are set,
     0 if any are set. Called on a linear and circular move. */
  STATIC int limits_ok(void)
-@@ -949,6 +962,22 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -950,6 +963,22 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    joint->min_ferror = emcmotCommand->minFerror;
  	    break;
  
