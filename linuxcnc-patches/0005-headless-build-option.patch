@@ -20,10 +20,10 @@ Asciidoctor.
  src/emc/usr_intf/Submakefile                  |  4 +-
  src/emc/usr_intf/axis/Submakefile             | 12 ++-
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  9 +++
- src/emc/usr_intf/emcsh.cc                     |  7 +-
+ src/emc/usr_intf/emcsh.cc                     |  9 ++-
  src/hal/components/Submakefile                |  2 +
  src/hal/user_comps/Submakefile                |  5 ++
- 15 files changed, 250 insertions(+), 77 deletions(-)
+ 15 files changed, 252 insertions(+), 77 deletions(-)
  create mode 100644 debian/linuxcnc-headless.install.in
 
 diff --git a/debian/configure b/debian/configure
@@ -769,7 +769,7 @@ index 750663187b..5f47d78ec1 100644
      PyModule_AddStringConstant(m, "PREFIX", EMC2_HOME);
      PyModule_AddStringConstant(m, "SHARE", EMC2_HOME "/share");
 diff --git a/src/emc/usr_intf/emcsh.cc b/src/emc/usr_intf/emcsh.cc
-index 7664041959..9112dce1de 100644
+index 7664041959..9e716b34dc 100644
 --- a/src/emc/usr_intf/emcsh.cc
 +++ b/src/emc/usr_intf/emcsh.cc
 @@ -20,7 +20,9 @@
@@ -782,7 +782,22 @@ index 7664041959..9112dce1de 100644
  
  #include <rtapi_string.h>
  #include <linuxcnc.h>
-@@ -3582,6 +3584,7 @@ static int localround(ClientData /*clientdata*/,
+@@ -3544,12 +3546,14 @@ static int localint(ClientData /*clientdata*/,
+     return TCL_OK;
+ }
+ 
++#ifndef LINUXCNC_HEADLESS
+ static const char *one_head(int x0, int y0, int x1, int y1)
+ {
+     static char buf[100];
+     snprintf(buf, sizeof(buf), "%d %d %d %d", x0, y0, x1, y1);
+     return buf;
+ }
++#endif
+ 
+ // "round", as in "round 3.9" which returns 4
+ static int localround(ClientData /*clientdata*/,
+@@ -3582,6 +3586,7 @@ static int localround(ClientData /*clientdata*/,
      return TCL_OK;
  }
  
@@ -790,7 +805,7 @@ index 7664041959..9112dce1de 100644
  #include <X11/extensions/Xinerama.h>
  
  static int multihead(ClientData /*clientdata*/,
-@@ -3621,6 +3624,7 @@ static int multihead(ClientData /*clientdata*/,
+@@ -3621,6 +3626,7 @@ static int multihead(ClientData /*clientdata*/,
      }
      return TCL_OK;
  }
@@ -798,7 +813,7 @@ index 7664041959..9112dce1de 100644
  
  static void sigQuit(int /*sig*/)
  {
-@@ -3996,8 +4000,10 @@ int Linuxcnc_Init(Tcl_Interp * interp)
+@@ -3996,8 +4002,10 @@ int Linuxcnc_Init(Tcl_Interp * interp)
      Tcl_CreateObjCommand(interp, "round", localround, (ClientData) NULL,
  			 (Tcl_CmdDeleteProc *) NULL);
  
@@ -809,7 +824,7 @@ index 7664041959..9112dce1de 100644
  
      /*
       * Specify a user-specific startup file to invoke if the application
-@@ -4016,4 +4022,3 @@ int Linuxcnc_Init(Tcl_Interp * interp)
+@@ -4016,4 +4024,3 @@ int Linuxcnc_Init(Tcl_Interp * interp)
  
      return TCL_OK;
  }

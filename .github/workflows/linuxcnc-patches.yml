@@ -75,7 +75,16 @@ jobs:
 
       - name: Install LinuxCNC build and test dependencies
         working-directory: ${{ runner.temp }}/linuxcnc
-        run: .github/scripts/install-deps.sh
+        run: |
+          set -euo pipefail
+
+          sudo apt-get --quiet update
+          sudo apt-get install --yes --no-install-recommends build-essential dpkg-dev
+          export DEB_BUILD_PROFILES="pkg.linuxcnc.headless nodoc"
+          debian/configure no-docs
+          sudo env DEB_BUILD_PROFILES="${DEB_BUILD_PROFILES}" \
+            apt-get -P "pkg.linuxcnc.headless,nodoc" build-dep --yes \
+            --no-install-recommends .
 
       - name: Build patched LinuxCNC
         working-directory: ${{ runner.temp }}/linuxcnc
@@ -83,7 +92,10 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/rtlib-a" "${RUNNER_TEMP}/rtlib-b"
           .github/scripts/build-rip.sh \
             --with-realtime=uspace \
-            --with-extra-rtlib-dirs="${RUNNER_TEMP}/rtlib-a:${RUNNER_TEMP}/rtlib-b"
+            --with-extra-rtlib-dirs="${RUNNER_TEMP}/rtlib-a:${RUNNER_TEMP}/rtlib-b" \
+            --enable-headless \
+            --disable-build-documentation \
+            --disable-build-manpages
 
       - name: Run LinuxCNC regression suite shard
         working-directory: ${{ runner.temp }}/linuxcnc

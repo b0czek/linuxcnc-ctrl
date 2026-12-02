@@ -22,18 +22,21 @@ complete series.
 Changes under `linuxcnc-patches/` or `linuxcnc-tests/` trigger the
 [`LinuxCNC patch tests`](../.github/workflows/linuxcnc-patches.yml) workflow on
 pushes and pull requests. The workflow materializes the complete series on the
-pinned revision, builds LinuxCNC in run-in-place mode with its upstream CI
-tooling, and runs the full LinuxCNC regression suite and the tests in
-`linuxcnc-tests/` with [`linuxcnc-tests/run.sh`](../linuxcnc-tests/run.sh),
-with failure output enabled.
+pinned revision, builds a headless LinuxCNC in run-in-place mode, and runs the
+regression suite with [`linuxcnc-tests/run.sh`](../linuxcnc-tests/run.sh),
+which leaves out tests for features that are out of scope for this repository: GUIs
+and GUI tools (`tests/build/ui`, `tests/glcanon`, `tests/pyvcp`,
+`tests/tclsh-extensions`, `tests/tooledit`, `tests/ui-smoke`), older remote interfaces (`tests/halrmt`,
+`tests/linuxcncrsh`, `tests/linuxcncrsh-tcp`) and tool database programs
+(`tests/tooldb`).
 
 ## Tests
 
 The regression tests for the patches live in
 [`linuxcnc-tests/`](../linuxcnc-tests), not in the patches. Its layout mirrors
 LinuxCNC's `tests/` directory. The patches only change upstream tests whose
-expected output or setup they affect. Run both sets against a run-in-place
-build of the patched LinuxCNC:
+expected output or setup they affect. Run both sets, without the out-of-scope
+tests, against a run-in-place build of the patched LinuxCNC:
 
 ```sh
 ./linuxcnc-tests/run.sh /path/to/linuxcnc
@@ -94,15 +97,23 @@ commit on the managed branch and export commits with the repository tooling:
 ```
 
 `refresh.sh` requires a linear history rooted at `base-revision`, preserves
-existing filenames by ordinal, names newly appended patches from their commit
+existing filenames by position, names newly appended patches from their commit
 subjects, and replays the generated series before replacing any patch file. It
 then normalizes the checked-out branch to those deterministic replayed commit
 IDs, retaining its prior tip under `linuxcnc-ctrl/backups/` when the IDs
 change. It refuses to remove patches implicitly.
 
-Patch filenames begin with a sequence number. New patches must use the next
-number so their application order remains explicit. The filename order and
-commit order must match.
+Patch filenames begin with a four-digit sequence number. The filename order
+and commit order must match. Numbers are permanent:
+
+- A patch keeps its number for its whole life. The series is never renumbered.
+- Removing a patch leaves a gap. Delete the patch file, and keep its entry in
+  the patch inventory below with the heading struck through and a note saying
+  when and why it was removed, so the inventory still records what was there.
+- A removed patch's number is never reused. New patches take the number after
+  the highest number the series has ever used, including removed patches.
+  `refresh.sh` numbers an appended patch after the highest existing file, so
+  check the inventory when the removed patch was the last one.
 
 ## Patch inventory
 
@@ -285,13 +296,13 @@ arc-blend clearance endpoints, an unmarked post-G33 rapid, and repeated Stops
 with deterministic cut-side timing near the cut/retract handoff. The internal
 NML and motion fields add no public status or transport field.
 
-### 0010 — Recording canon backend for native G-code preview
+### 0010 — Support for the native G-code preview
 
-Adds `recordingcanon.cc` and `recordingcanon.hh`, a separate link-selected
-implementation of LinuxCNC's global CANON API for native offline interpreters.
-It follows the same backend boundary already used by task (`emccanon.cc`), Axis
-(`gcodemodule.cc`), and the standalone interpreter (`saicanon.cc`), leaving
-those existing implementations untouched.
+The native server records previews with its own implementation of LinuxCNC's
+CANON API (`native/server/src/gcode/recording_canon.cc`). This patch adds what
+that implementation needs inside LinuxCNC: the interpreter reports cutter
+compensation being switched on and off through the existing canon calls, and
+`tool_mmap_user()` is safe to call from several threads.
 
 ### 0011 — In-flight Single Step arming
 

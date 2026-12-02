@@ -16,10 +16,9 @@ Subject: [PATCH] availability-mcodes
  src/emc/rs274ngc/interp_internal.hh |  7 +++++
  src/emc/rs274ngc/interp_read.cc     |  9 ++++++-
  src/emc/rs274ngc/interp_remap.cc    |  2 ++
- src/emc/rs274ngc/recordingcanon.cc  |  3 +++
  src/emc/sai/saicanon.cc             |  5 ++++
  src/emc/task/emccanon.cc            | 18 +++++++++++++
- 15 files changed, 130 insertions(+), 7 deletions(-)
+ 14 files changed, 127 insertions(+), 7 deletions(-)
 
 diff --git a/docs/src/gcode/m-code.adoc b/docs/src/gcode/m-code.adoc
 index 1cb15521ad..0f3b65c8e4 100644
@@ -331,20 +330,6 @@ index b13bdc0a5e..a944478d8d 100644
              m_code == 60 ||
              m_code == 61 ||
              m_code == 62 ||
-diff --git a/src/emc/rs274ngc/recordingcanon.cc b/src/emc/rs274ngc/recordingcanon.cc
-index 235da9b7ea..9593f45c44 100644
---- a/src/emc/rs274ngc/recordingcanon.cc
-+++ b/src/emc/rs274ngc/recordingcanon.cc
-@@ -425,6 +425,9 @@ void STOP_SPINDLE_TURNING(int spindle)
-         recording::active().spindle_direction[spindle] = CANON_STOPPED;
- }
- 
-+void SET_JOINT_AVAILABILITY(int /*joint*/, int /*available*/) {}
-+void SET_SPINDLE_AVAILABILITY(int /*spindle*/, int /*available*/) {}
-+
- void USE_TOOL_LENGTH_OFFSET(const EmcPose &offset)
- {
-     tool_offset = offset;
 diff --git a/src/emc/sai/saicanon.cc b/src/emc/sai/saicanon.cc
 index c4703d40d8..4af879ae03 100644
 --- a/src/emc/sai/saicanon.cc
