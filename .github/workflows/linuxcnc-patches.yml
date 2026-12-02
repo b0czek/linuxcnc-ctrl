@@ -2,6 +2,8 @@ name: LinuxCNC patch tests
 
 on:
   push:
+    branches:
+      - main
     paths:
       - "linuxcnc-patches/**"
       - "linuxcnc-tests/**"
