@@ -285,13 +285,13 @@ arc-blend clearance endpoints, an unmarked post-G33 rapid, and repeated Stops
 with deterministic cut-side timing near the cut/retract handoff. The internal
 NML and motion fields add no public status or transport field.
 
-### 0010 — Recording canon backend for native G-code preview
+### 0010 — Support for the native G-code preview
 
-Adds `recordingcanon.cc` and `recordingcanon.hh`, a separate link-selected
-implementation of LinuxCNC's global CANON API for native offline interpreters.
-It follows the same backend boundary already used by task (`emccanon.cc`), Axis
-(`gcodemodule.cc`), and the standalone interpreter (`saicanon.cc`), leaving
-those existing implementations untouched.
+The native server records previews with its own implementation of LinuxCNC's
+CANON API (`native/server/src/gcode/recording_canon.cc`). This patch adds what
+that implementation needs inside LinuxCNC: the interpreter reports cutter
+compensation being switched on and off through the existing canon calls, and
+`tool_mmap_user()` is safe to call from several threads.
 
 ### 0011 — In-flight Single Step arming
 
