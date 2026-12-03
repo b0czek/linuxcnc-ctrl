@@ -353,12 +353,12 @@ change completes, so an abort or E-stop during a change never leaves one
 tool's offset applied with another tool loaded. M61 is refused under cutter
 radius compensation, as M6 is.
 
-The tool database protocol is v2.2. A tool-table line holds at most 510
-characters before its newline. Loading, database replies, formatting, saving
-and database notification refuse a longer line with an error instead of
-cutting it; a table loaded with a refused line is not saved over until it is
-reloaded without it, and an edit whose save or notification fails is rolled
-back in memory. A `G10` whose save fails reports "tool N: offsets not stored,
+A tool-table line holds at most 510 characters before its newline. Loading,
+formatting and saving refuse a longer line with an error instead of cutting
+it; a table loaded with a refused line is not saved over until it is reloaded
+without it, and an edit whose save fails is rolled back in memory. Tool
+database program code stays as upstream has it (protocol v2.1), since 0012
+refuses `[EMCIO]DB_PROGRAM`. A `G10` whose save fails reports "tool N: offsets not stored,
 tool table unchanged" and fails the command, so the program or MDI command
 aborts. On a random toolchanger the table is saved after every M6 and
 M61; if that save fails, the change is reported as an error ("tool table ...
