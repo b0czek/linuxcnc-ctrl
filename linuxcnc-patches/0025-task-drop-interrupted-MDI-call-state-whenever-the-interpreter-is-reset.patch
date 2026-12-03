@@ -52,10 +52,10 @@ index 3ad9855..f378a53 100644
  }
  
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 8cdd25a..f86672a 100644
+index b69a7d9..e5dc350 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -922,7 +922,7 @@ interpret_again:
+@@ -934,7 +934,7 @@ interpret_again:
  		}		// if interp len is less than max
  }
  
