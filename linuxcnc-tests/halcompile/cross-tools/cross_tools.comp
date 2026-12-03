@@ -1,6 +1,6 @@
 component cross_tools;
-pin out bit ready;
+pin out bool ready;
 function _;
 license "GPL";
 ;;
-ready = 1;
+ready_set(1);

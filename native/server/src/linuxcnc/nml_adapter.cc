@@ -11,6 +11,8 @@
 #include <thread>
 #include <utility>
 
+#include "linuxcnc_grpc/linuxcnc/command_completion_tracker.hpp"
+
 #ifdef LINUXCNC_GRPC_HAS_NML
 #include "cms.hh"
 #include "emc.hh"
@@ -25,6 +27,14 @@ static_assert(linuxcnc::server::NmlAdapter::kDigitalOutputLimit ==
               EMCMOT_MAX_DIO);
 static_assert(linuxcnc::server::NmlAdapter::kAnalogOutputLimit ==
               EMCMOT_MAX_AIO);
+static_assert(linuxcnc::server::detail::kNmlRcsStatusDone ==
+              static_cast<std::int32_t>(RCS_STATUS::DONE));
+static_assert(linuxcnc::server::detail::kNmlRcsStatusError ==
+              static_cast<std::int32_t>(RCS_STATUS::ERROR));
+static_assert(linuxcnc::server::detail::kNmlTaskStateEstop ==
+              static_cast<std::int32_t>(EMC_TASK_STATE::ESTOP));
+static_assert(linuxcnc::server::detail::kNmlTaskStateOff ==
+              static_cast<std::int32_t>(EMC_TASK_STATE::OFF));
 #endif
 
 namespace linuxcnc::server {
@@ -326,6 +336,25 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   }
   snapshot->echo_serial_number = status->echo_serial_number;
   snapshot->rcs_status = static_cast<std::int32_t>(status->status);
+  static_assert(kNmlFinishedCommands == EMC_TASK_FINISHED_COMMANDS);
+  for (std::size_t index = 0; index < kNmlFinishedCommands; ++index) {
+    auto& finished = snapshot->finished_commands[index];
+    finished.serial = status->task.finishedCommandSerial[index];
+    switch (status->task.finishedCommandResult[index]) {
+      case EMC_TASK_COMMAND_RESULT::DONE:
+        finished.result = NmlCommandEcho::Finished::Done;
+        break;
+      case EMC_TASK_COMMAND_RESULT::ERROR:
+        finished.result = NmlCommandEcho::Finished::Error;
+        break;
+      case EMC_TASK_COMMAND_RESULT::CANCELLED:
+        finished.result = NmlCommandEcho::Finished::Cancelled;
+        break;
+      case EMC_TASK_COMMAND_RESULT::NONE:
+        finished.result = NmlCommandEcho::Finished::None;
+        break;
+    }
+  }
   snapshot->task_mode = static_cast<std::int32_t>(status->task.mode);
   snapshot->task_state = static_cast<std::int32_t>(status->task.state);
   snapshot->exec_state = static_cast<std::int32_t>(status->task.execState);
@@ -390,6 +419,7 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   task.task_paused = status->task.task_paused;
   task.delay_left = status->task.delayLeft;
   task.queued_mdi_commands = status->task.queuedMDIcommands;
+  task.hold_wait = static_cast<std::int32_t>(status->task.holdWait);
 
   auto& motion = snapshot->motion_stat;
   const auto& source_traj = status->motion.traj;
@@ -475,11 +505,15 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   }
   const auto rcs_status = snapshot->rcs_status;
   NmlCommandEcho echo{snapshot->echo_serial_number,
-                      NmlCommandEcho::State::Other};
+                      NmlCommandEcho::State::Other,
+                      snapshot->finished_commands};
   if (rcs_status == static_cast<std::int32_t>(RCS_STATUS::DONE))
     echo.state = NmlCommandEcho::State::Done;
   else if (rcs_status == static_cast<std::int32_t>(RCS_STATUS::ERROR))
     echo.state = NmlCommandEcho::State::Error;
+  echo.idle = snapshot->interp_state ==
+                  static_cast<std::int32_t>(EMC_TASK_INTERP::IDLE) &&
+              snapshot->task_stat.queued_mdi_commands == 0;
   impl_->completions.observe(echo);
   return NmlStatusPoll::Updated;
 #else
@@ -537,12 +571,14 @@ CommandSubmission NmlAdapter::submit(
     // NOLINTNEXTLINE(performance-unnecessary-value-param): see above.
     std::stop_token stop_token) {
 #ifdef LINUXCNC_GRPC_HAS_NML
-  const bool safety_command = command.kind == NmlCommandKind::StopProgram ||
-                              command.kind == NmlCommandKind::Pause ||
-                              command.kind == NmlCommandKind::AbortTask;
+  const auto routing = detail::nml_command_routing(command);
+  const bool safety_command = routing.priority != CommandPriority::Normal;
+  // A command cancelled by a later Interrupt never runs its action, so undo
+  // what was reserved for it here instead.
+  auto on_cancelled = command.on_failed;
   return impl_->commands.submit_with_context(
-      [this, command = std::move(command),
-       safety_command](CommandContext& context) mutable {
+      [this, command = std::move(command), safety_command,
+       routing](CommandContext& context) mutable {
         const auto rollback = [&command] {
           if (command.on_failed) command.on_failed();
         };
@@ -571,9 +607,6 @@ CommandSubmission NmlAdapter::submit(
             }
             case NmlCommandKind::TaskPlanSynch:
               message = std::make_unique<EMC_TASK_PLAN_SYNCH>();
-              break;
-            case NmlCommandKind::ResetInterpreter:
-              message = std::make_unique<EMC_TASK_PLAN_INIT>();
               break;
             case NmlCommandKind::ProgramOpen: {
               auto value = std::make_unique<EMC_TASK_PLAN_OPEN>();
@@ -926,41 +959,17 @@ CommandSubmission NmlAdapter::submit(
             }
           }
           const int serial = command_message->serial_number;
-          context.mark_accepted(static_cast<std::uint32_t>(serial));
-          context.defer_completion();
-          impl_->completions.track(
-              serial,
-              [completed = context.mark_completed, failed = context.mark_failed,
-               on_completed = std::move(command.on_completed)]() mutable {
-                try {
-                  if (on_completed) on_completed();
-                  completed();
-                } catch (const std::exception& error) {
-                  failed(error.what());
-                } catch (...) {
-                  failed("command completion callback failed");
-                }
-              },
-              [failed = context.mark_failed,
-               on_failed =
-                   std::move(command.on_failed)](std::string error) mutable {
-                try {
-                  if (on_failed) on_failed();
-                } catch (const std::exception& rollback_error) {
-                  error += "; rollback failed: ";
-                  error += rollback_error.what();
-                } catch (...) {
-                  error += "; rollback failed";
-                }
-                failed(std::move(error));
-              });
+          detail::track_written_command(
+              &impl_->completions, context, serial, routing.completion_rule(),
+              impl_->command_completion_timeout,
+              std::move(command.on_completed), std::move(command.on_failed));
         } catch (...) {
           rollback();
           throw;
         }
       },
-      stop_token,
-      safety_command ? CommandPriority::Safety : CommandPriority::Normal);
+      stop_token, routing.priority, routing.hold_policy,
+      std::move(on_cancelled));
 #else
   (void)command;
   (void)stop_token;

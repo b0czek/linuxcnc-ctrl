@@ -19,11 +19,23 @@ namespace linuxcnc::server {
 // LinuxCNC's EMC_TASK_PLAN_OPEN::file is a LINELEN-sized C string.
 inline constexpr std::size_t kNmlProgramPathCapacity = 255;
 
+// Longest time later normal commands wait for a task-queued command when no
+// command completion timeout is configured. A configured timeout replaces it.
+inline constexpr std::chrono::seconds kNmlTaskQueuedHoldLimit{30};
+
+namespace detail {
+// LinuxCNC's RCS_STATUS and EMC_TASK_STATE values; nml_adapter.cc checks them
+// against the LinuxCNC headers.
+inline constexpr std::int32_t kNmlRcsStatusDone = 1;
+inline constexpr std::int32_t kNmlRcsStatusError = 3;
+inline constexpr std::int32_t kNmlTaskStateEstop = 1;
+inline constexpr std::int32_t kNmlTaskStateOff = 3;
+}  // namespace detail
+
 enum class NmlCommandKind {
   SetTaskMode,
   SetTaskState,
   TaskPlanSynch,
-  ResetInterpreter,
   ProgramOpen,
   ProgramClose,
   Run,
@@ -131,6 +143,7 @@ struct NmlTaskStatus {
   bool task_paused = false;
   double delay_left = 0.0;
   std::int32_t queued_mdi_commands = 0;
+  std::int32_t hold_wait = 0;
 };
 
 struct NmlJointStatus {
@@ -258,9 +271,122 @@ struct NmlCommand {
   std::function<void()> on_failed;
 };
 
+namespace detail {
+struct NmlCommandRouting {
+  CommandPriority priority = CommandPriority::Normal;
+  CommandHoldPolicy hold_policy = CommandHoldPolicy::Wait;
+  // LinuxCNC finishes this command some cycles after reading it and reports
+  // the result in its status's list of finished commands.
+  bool task_queued = false;
+  // An MDI line runs until the interpreter is idle again, also after task
+  // has read later commands.
+  bool idle_when_overtaken = false;
+
+  NmlCompletionRule completion_rule() const {
+    if (task_queued) return NmlCompletionRule::FinishedReport;
+    if (idle_when_overtaken) return NmlCompletionRule::IdleWhenOvertaken;
+    return NmlCompletionRule::EchoAdvance;
+  }
+};
+
+// Later commands wait for a task-queued command, so they reach LinuxCNC once
+// it has taken effect. Safety commands go first regardless.
+// Abort, E-stop and machine off also cancel every command still queued here,
+// so work requested before them never reaches LinuxCNC after them.
+// Resume, Step and SpindleOff keep their queue position but pass a hold: task
+// admits them during an availability operation, and a queued command cannot
+// finish while the program is paused until Resume or Step is delivered.
+inline NmlCommandRouting nml_command_routing(const NmlCommand& command) {
+  NmlCommandRouting routing;
+  switch (command.kind) {
+    case NmlCommandKind::StopProgram:
+    case NmlCommandKind::Pause:
+      routing.priority = CommandPriority::Safety;
+      break;
+    case NmlCommandKind::AbortTask:
+      routing.priority = CommandPriority::Interrupt;
+      break;
+    case NmlCommandKind::SetTaskState:
+      if (command.integer == kNmlTaskStateEstop ||
+          command.integer == kNmlTaskStateOff)
+        routing.priority = CommandPriority::Interrupt;
+      break;
+    case NmlCommandKind::Resume:
+    case NmlCommandKind::Step:
+    case NmlCommandKind::SpindleOff:
+      routing.hold_policy = CommandHoldPolicy::Bypass;
+      break;
+    case NmlCommandKind::Mdi:
+      routing.idle_when_overtaken = true;
+      break;
+    case NmlCommandKind::LoadToolTable:
+    case NmlCommandKind::SetTool:
+    case NmlCommandKind::DeleteTool:
+    case NmlCommandKind::SetJointAvailability:
+    case NmlCommandKind::SetSpindleAvailability:
+      routing.task_queued = true;
+      break;
+    default:
+      break;
+  }
+  return routing;
+}
+
+// Finishes a command already written to LinuxCNC: defers its ticket to the
+// tracker and, for a task-queued command, holds later normal commands until
+// the ticket resolves. Must run inside the command's coordinator action.
+inline void track_written_command(NmlCommandCompletionTracker* tracker,
+                                  CommandContext& context, int serial,
+                                  NmlCompletionRule rule,
+                                  std::chrono::milliseconds completion_timeout,
+                                  std::function<void()> on_completed,
+                                  std::function<void()> on_failed) {
+  context.mark_accepted(static_cast<std::uint32_t>(serial));
+  context.defer_completion();
+  std::function<void()> release_hold = [] {};
+  if (rule == NmlCompletionRule::FinishedReport) {
+    release_hold = context.hold_normal_commands(
+        completion_timeout > std::chrono::milliseconds::zero()
+            ? completion_timeout
+            : std::chrono::milliseconds(kNmlTaskQueuedHoldLimit));
+  }
+  tracker->track(
+      serial, rule,
+      [completed = context.mark_completed, failed = context.mark_failed,
+       on_completed = std::move(on_completed), release_hold]() mutable {
+        try {
+          if (on_completed) on_completed();
+          completed();
+        } catch (const std::exception& error) {
+          failed(error.what());
+        } catch (...) {
+          failed("command completion callback failed");
+        }
+        release_hold();
+      },
+      [failed = context.mark_failed, on_failed = std::move(on_failed),
+       release_hold](std::string error) mutable {
+        try {
+          if (on_failed) on_failed();
+        } catch (const std::exception& rollback_error) {
+          error += "; rollback failed: ";
+          error += rollback_error.what();
+        } catch (...) {
+          error += "; rollback failed";
+        }
+        failed(std::move(error));
+        release_hold();
+      });
+}
+
+}  // namespace detail
+
 struct NmlStatusSnapshot {
   std::int32_t echo_serial_number = 0;
   std::int32_t rcs_status = -1;
+  // Task-queued commands LinuxCNC finished recently, newest first.
+  std::array<NmlCommandEcho::FinishedCommand, kNmlFinishedCommands>
+      finished_commands{};
   std::int32_t task_mode = 0;
   std::int32_t task_state = 0;
   std::int32_t exec_state = 0;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -7,6 +8,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace linuxcnc::server {
@@ -27,11 +29,37 @@ struct NmlErrorEvent {
   std::uint32_t command_sequence = 0;
 };
 
+enum class NmlCompletionRule {
+  // A later echoed serial counts as completion. Used for commands task does
+  // not queue behind other work.
+  EchoAdvance,
+  // Tool table edits and availability changes: task finishes them after it
+  // may have read later commands and reports how in its list of finished
+  // commands. A later echoed serial says nothing about them.
+  FinishedReport,
+  // MDI: once a later command was read, the MDI command completes only when
+  // task is idle, so it is never reported done while its line still runs.
+  IdleWhenOvertaken,
+};
+
+// Number of finished commands one LinuxCNC status reports
+// (EMC_TASK_FINISHED_COMMANDS).
+inline constexpr std::size_t kNmlFinishedCommands = 8;
+
 // The command-relevant part of one LinuxCNC status read.
 struct NmlCommandEcho {
   enum class State { Other, Done, Error };
+  enum class Finished { None, Done, Error, Cancelled };
+  struct FinishedCommand {
+    std::int32_t serial = 0;
+    Finished result = Finished::None;
+  };
   std::int32_t serial = 0;
   State state = State::Other;
+  // Newest first; serial 0 marks an unused entry.
+  std::array<FinishedCommand, kNmlFinishedCommands> finished{};
+  // The interpreter is idle with no MDI commands queued.
+  bool idle = false;
 };
 
 // Resolves written NML commands from status reads and from the errors
@@ -46,8 +74,11 @@ struct NmlCommandEcho {
 // A command is rejected when an error stamped with its serial was read, even
 // if the status has already moved on to a later command, or when the status
 // echoes its serial with an error. Its failure message is the text of its
-// stamped errors. It completes when the status echoes it as done or has moved
-// past it without either.
+// stamped errors. It completes when the status echoes it as done, or, under
+// NmlCompletionRule::EchoAdvance, has moved past it without either; under
+// IdleWhenOvertaken, has moved past it and reports task idle. Under
+// FinishedReport the status's list of finished commands decides once it
+// names the command; until then a status that moved past it does not.
 class NmlCommandCompletionTracker {
  public:
   using Completion = std::function<void()>;
@@ -63,7 +94,12 @@ class NmlCommandCompletionTracker {
 
   explicit NmlCommandCompletionTracker(std::chrono::milliseconds timeout);
 
-  void track(std::int32_t serial, Completion completed, Failure failed);
+  void track(std::int32_t serial, Completion completed, Failure failed) {
+    track(serial, NmlCompletionRule::EchoAdvance, std::move(completed),
+          std::move(failed));
+  }
+  void track(std::int32_t serial, NmlCompletionRule rule, Completion completed,
+             Failure failed);
   void channel_failed();
   // Records an error read from the error channel. command_serial is the
   // serial LinuxCNC stamped on it, or zero.
@@ -75,6 +111,7 @@ class NmlCommandCompletionTracker {
  private:
   struct Pending {
     std::int32_t serial;
+    NmlCompletionRule rule;
     std::chrono::steady_clock::time_point deadline;
     std::uint64_t after_observation;
     Completion completed;
@@ -87,7 +124,14 @@ class NmlCommandCompletionTracker {
     std::chrono::steady_clock::time_point read_at;
   };
 
-  enum class Resolution { Pending, Completed, Rejected, TimedOut, Unavailable };
+  enum class Resolution {
+    Pending,
+    Completed,
+    Rejected,
+    Cancelled,
+    TimedOut,
+    Unavailable
+  };
 
   struct Ready {
     Pending pending;

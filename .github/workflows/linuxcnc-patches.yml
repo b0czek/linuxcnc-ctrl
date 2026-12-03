@@ -37,6 +37,8 @@ jobs:
             label: 2
           - shard: 2
             label: 3
+          - shard: 3
+            label: 4
 
     steps:
       - name: Check out repository
@@ -78,6 +80,7 @@ jobs:
         run: |
           set -euo pipefail
 
+          .github/scripts/use-main-ubuntu-mirror.sh
           sudo apt-get --quiet update
           sudo apt-get install --yes --no-install-recommends build-essential dpkg-dev
           export DEB_BUILD_PROFILES="pkg.linuxcnc.headless nodoc"
@@ -93,9 +96,9 @@ jobs:
           .github/scripts/build-rip.sh \
             --with-realtime=uspace \
             --with-extra-rtlib-dirs="${RUNNER_TEMP}/rtlib-a:${RUNNER_TEMP}/rtlib-b" \
-            --enable-headless \
+            --disable-gui \
             --disable-build-documentation \
-            --disable-build-manpages
+            --disable-manpages
 
       - name: Run LinuxCNC regression suite shard
         working-directory: ${{ runner.temp }}/linuxcnc

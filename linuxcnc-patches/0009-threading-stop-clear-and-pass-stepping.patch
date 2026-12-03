@@ -8,37 +8,48 @@ Give each generated G76 pass an internal identity spanning its safe approach, sy
 Split Single Step into two internal units per pass: return to the pass start while remaining at safe clearance, followed by the infeed, synchronized thread, and clearance retract together. Teach motion-level Step to preserve those same boundaries when later passes were already queued by AUTO_RUN, while ordinary unmarked motion retains source-line stepping.
 
 Preserve pass ownership on synthetic blend arcs, make marked clearance endpoints non-blendable, reset pass-step state on abort and mode changes, and extend resumable-stop coverage to cylindrical and tapered Stop-to-Step handoffs, exit tapers, arc blending, deterministic cut/retract timing, and two-step safe-approach/thread-clearance sequencing.
+
+Ported onto v2.10.0-pre2 and the ported resumable Stop, which tracks a
+finishing position-synchronized run with stop_sync_run and decides every
+hold with tpStopHolds(). stop_tc returns only as the G76 clearance target:
+tpStopHolds() holds nothing while that target is pending, an ordinary G33
+or rigid tap keeps the stop_sync_run boundary, and a not-yet-active chained
+G76 cut that continues the current synchronization also latches its pass.
+Upstream now holds the spindle override for the whole G76 cycle; the lock
+is issued inside the first pass so that the first Single Step unit is still
+the safe approach. The in-flight Single Step scenarios move to the patch
+that adds in-flight stepping.
 ---
  docs/src/gcode/g-code.adoc         |  15 +++
- src/emc/motion/command.c           |  31 ++++-
- src/emc/motion/control.c           |  25 ++--
+ src/emc/motion/command.c           |  34 ++++-
+ src/emc/motion/control.c           |  25 +++-
  src/emc/motion/motion.h            |   2 +
  src/emc/nml_intf/canon.hh          |   8 ++
  src/emc/nml_intf/emc.cc            |  12 ++
- src/emc/nml_intf/emc.hh            |   5 +-
+ src/emc/nml_intf/emc.hh            |   4 +-
  src/emc/nml_intf/emc_nml.hh        |  19 ++-
  src/emc/nml_intf/interpl.cc        |  17 ++-
  src/emc/nml_intf/interpl.hh        |   5 +
  src/emc/rs274ngc/gcodemodule.cc    |   5 +
- src/emc/rs274ngc/interp_convert.cc |  12 ++
+ src/emc/rs274ngc/interp_convert.cc |  18 ++-
  src/emc/sai/saicanon.cc            |   6 +
- src/emc/task/emccanon.cc           |  63 +++++++++-
+ src/emc/task/emccanon.cc           |  63 ++++++++-
  src/emc/task/emctask.cc            |   4 +-
  src/emc/task/emctaskmain.cc        |  74 ++++++++---
  src/emc/task/task.hh               |   2 +-
- src/emc/task/taskintf.cc           |   8 +-
+ src/emc/task/taskintf.cc           |   5 +-
  src/emc/tp/tc_types.h              |   2 +
- src/emc/tp/tp.c                    | 189 +++++++++++++++++++++++++++--
+ src/emc/tp/tp.c                    | 204 +++++++++++++++++++++++++++--
  src/emc/tp/tp.h                    |   3 +-
- src/emc/tp/tp_types.h              |  10 +-
+ src/emc/tp/tp_types.h              |  16 ++-
  tests/interp/compile/use-rs274.cc  |   5 +
- 23 files changed, 472 insertions(+), 50 deletions(-)
+ 23 files changed, 497 insertions(+), 51 deletions(-)
 
 diff --git a/docs/src/gcode/g-code.adoc b/docs/src/gcode/g-code.adoc
-index 4160cfb4a2..760cfe2384 100644
+index 6f196b6..3b3d18c 100644
 --- a/docs/src/gcode/g-code.adoc
 +++ b/docs/src/gcode/g-code.adoc
-@@ -1986,6 +1986,21 @@ pass, so a relief groove will be required at the entry unless the
+@@ -2309,6 +2309,21 @@ pass, so a relief groove will be required at the entry unless the
  beginning of the thread is past the end of the material or an entry
  taper is used.
  
@@ -61,19 +72,20 @@ index 4160cfb4a2..760cfe2384 100644
  spindle speed and will be a <<gcode:g0,rapid move>>. With a slow spindle,
  the exit move might take only a small fraction of a revolution. If the
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index efe02af73d..b6ad9c1504 100644
+index 35cf0db..a8e8ae3 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
-@@ -509,6 +509,8 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
- 	    } else if (GET_MOTION_COORD_FLAG()) {
- 		emcmotInternal->coord_tp.stopping = 0;
- 		emcmotInternal->coord_tp.stop_tc = 0;
-+		emcmotInternal->coord_tp.stop_target_pending = 0;
-+		emcmotInternal->coord_tp.stop_pass_id = 0;
- 		emcmotStatus->stopped = 0;
- 		tpAbort(&emcmotInternal->coord_tp);
- 	    } else {
-@@ -1052,7 +1054,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -545,6 +545,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    }
+ 	    emcmotInternal->coord_tp.stopping = 0;
+ 	    emcmotInternal->coord_tp.stop_sync_run = 0;
++	    emcmotInternal->coord_tp.stop_tc = 0;
++	    emcmotInternal->coord_tp.stop_target_pending = 0;
++	    emcmotInternal->coord_tp.stop_pass_id = 0;
+ 	    emcmotStatus->stopped = 0;
+ 	    /* check for coord or free space motion active */
+ 	    if (GET_MOTION_TELEOP_FLAG()) {
+@@ -1113,7 +1116,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  					emcmotStatus->enables_new,
  					issue_atspeed,
  					emcmotCommand->turn,
@@ -84,22 +96,24 @@ index efe02af73d..b6ad9c1504 100644
          //KLUDGE ignore zero length line
          if (res_addline < 0) {
              reportError(_("can't add linear move at line %d, error code %d"),
-@@ -1226,8 +1230,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1335,8 +1340,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  
  	case EMCMOT_STOP:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "STOP");
 +	    emcmotStatus->stepping = 0;
  	    emcmotInternal->coord_tp.stopping = 1;
- 	    emcmotInternal->coord_tp.stop_tc = 0;
+ 	    emcmotInternal->coord_tp.stop_sync_run = 0;
++	    emcmotInternal->coord_tp.stop_tc = 0;
 +	    emcmotInternal->coord_tp.stop_target_pending = 0;
 +	    emcmotInternal->coord_tp.stop_pass_id = 0;
  	    tpPause(&emcmotInternal->coord_tp);
  	    emcmotStatus->paused = 1;
  	    emcmotStatus->stopped = 0;
-@@ -1254,19 +1261,31 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1363,19 +1372,32 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    emcmotStatus->stepping = 0;
  	    emcmotInternal->coord_tp.stopping = 0;
- 	    emcmotInternal->coord_tp.stop_tc = 0;
+ 	    emcmotInternal->coord_tp.stop_sync_run = 0;
++	    emcmotInternal->coord_tp.stop_tc = 0;
 +	    emcmotInternal->coord_tp.stop_target_pending = 0;
 +	    emcmotInternal->coord_tp.stop_pass_id = 0;
  	    tpResume(&emcmotInternal->coord_tp);
@@ -131,9 +145,9 @@ index efe02af73d..b6ad9c1504 100644
                  emcmotStatus->paused = 1;
              } else {
  		reportError(_("MOTION: can't STEP while already executing"));
-@@ -1523,7 +1542,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1665,7 +1687,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  				emcmotStatus->enables_new,
- 				0,
+ 				issue_atspeed,
  				-1,
 -				emcmotCommand->tag)) {
 +				emcmotCommand->tag,
@@ -143,26 +157,26 @@ index efe02af73d..b6ad9c1504 100644
  		emcmotStatus->commandStatus = EMCMOT_COMMAND_BAD_EXEC;
  		tpAbort(&emcmotInternal->coord_tp);
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index 0a5d550480..160c2dcd2c 100644
+index ccd0f34..e347bf1 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
-@@ -1993,12 +1993,11 @@ static void output_to_hal(void)
-     /*
+@@ -2083,10 +2083,13 @@ static void output_to_hal(void)
       * Alternate trajectory planners only provide the established tpPause()
       * interface.  Treat a completed fallback pause as a completed Stop.  The
--     * default planner sets stop_tc while an active position-synchronized
--     * segment must finish, so do not complete Stop at an intermediate zero
--     * velocity in that case.
-+     * default planner latches stop_target_pending while a selected segment
-+     * must finish, so do not complete Stop at an intermediate zero velocity.
+      * default planner sets stop_sync_run while a position-synchronized run
+-     * must finish, so do not complete Stop at an intermediate zero velocity
+-     * in that case, such as an exact-stop boundary between two G33 moves.
++     * must finish, and latches stop_target_pending while a G76 pass must
++     * reach its marked clearance, so do not complete Stop at an intermediate
++     * zero velocity in either case, such as an exact-stop boundary between
++     * two G33 moves.
       */
      if (emcmotInternal->coord_tp.stopping &&
--            !emcmotInternal->coord_tp.stop_tc &&
 +            !emcmotInternal->coord_tp.stop_target_pending &&
+             !emcmotInternal->coord_tp.stop_sync_run &&
              fabs(emcmotStatus->current_vel) < TP_VEL_EPSILON) {
          emcmotStatus->stopped = 1;
-     }
-@@ -2224,10 +2223,20 @@ static void update_status(void)
+@@ -2314,10 +2317,20 @@ static void update_status(void)
      /* check to see if we should pause in order to implement
         single emcmotStatus->stepping */
  
@@ -188,23 +202,23 @@ index 0a5d550480..160c2dcd2c 100644
      // State Tags handling
      // Get the current executing trajectory component (the "Source of Truth")
 diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
-index 84ab8eb6ce..dfc990f853 100644
+index 1915616..ad391e1 100644
 --- a/src/emc/motion/motion.h
 +++ b/src/emc/motion/motion.h
-@@ -275,6 +275,8 @@ extern "C" {
-     double ext_offset_vel;	/* velocity for an external axis offset */
-     double ext_offset_acc;	/* acceleration for an external axis offset */
+@@ -278,6 +278,8 @@ extern "C" {
      struct state_tag_t tag;
+ 
+     int switchkins_type;        /* switchkins type requested by G12.1 */
 +    int g76_pass_id;       /* internal G76 pass ownership, zero otherwise */
 +    int g76_pass_clearance;/* 1: clearance retract, 2: approach endpoint */
      } emcmot_command_t;
  
  /*! \todo FIXME - these packed bits might be replaced with chars
 diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
-index 23ef06ec5f..9a41b2647f 100644
+index 68cf5d4..ee99e8e 100644
 --- a/src/emc/nml_intf/canon.hh
 +++ b/src/emc/nml_intf/canon.hh
-@@ -1056,6 +1056,14 @@ extern int USER_DEFINED_FUNCTION_ADD(USER_DEFINED_FUNCTION_TYPE func,
+@@ -1089,6 +1089,14 @@ extern int USER_DEFINED_FUNCTION_ADD(USER_DEFINED_FUNCTION_TYPE func,
   * last segment to be output, if it has been held to do segment merging */
  extern void FINISH(void);
  
@@ -220,10 +234,10 @@ index 23ef06ec5f..9a41b2647f 100644
  // it to the interp list in certain cases
  extern void ON_RESET(void);
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 5e69fbb997..da68282b6d 100644
+index 7a02127..891516e 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
-@@ -214,6 +214,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
+@@ -212,6 +212,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
      case EMC_TASK_PLAN_SYNCH_TYPE:
  	((EMC_TASK_PLAN_SYNCH *) buffer)->update(cms);
  	break;
@@ -233,7 +247,7 @@ index 5e69fbb997..da68282b6d 100644
      case EMC_TASK_PLAN_SET_OPTIONAL_STOP_TYPE:
  	((EMC_TASK_PLAN_SET_OPTIONAL_STOP *) buffer)->update(cms);
  	break;
-@@ -472,6 +475,8 @@ const char *emc_symbol_lookup(uint32_t type)
+@@ -473,6 +476,8 @@ const char *emc_symbol_lookup(uint32_t type)
  	return "EMC_TASK_PLAN_STEP";
      case EMC_TASK_PLAN_SYNCH_TYPE:
  	return "EMC_TASK_PLAN_SYNCH";
@@ -242,7 +256,7 @@ index 5e69fbb997..da68282b6d 100644
      case EMC_TASK_PLAN_SET_OPTIONAL_STOP_TYPE:
  	return "EMC_TASK_PLAN_SET_OPTIONAL_STOP";
      case EMC_TASK_PLAN_SET_BLOCK_DELETE_TYPE:
-@@ -757,6 +762,11 @@ void EMC_TASK_PLAN_SYNCH::update(CMS * cms)
+@@ -761,6 +766,11 @@ void EMC_TASK_PLAN_SYNCH::update(CMS * cms)
      EMC_TASK_CMD_MSG::update(cms);
  }
  
@@ -254,8 +268,8 @@ index 5e69fbb997..da68282b6d 100644
  /*
  *	NML/CMS Update function for EMC_COOLANT_CMD_MSG
  *	Automatically generated by NML CodeGen Java Applet.
-@@ -1090,6 +1100,8 @@ void EMC_TRAJ_LINEAR_MOVE::update(CMS * cms)
-     cms->update(acc);
+@@ -1099,6 +1109,8 @@ void EMC_TRAJ_LINEAR_MOVE::update(CMS * cms)
+     cms->update(vlimit_scale);
      cms->update(feed_mode);
      cms->update(indexer_jnum);
 +    cms->update(g76_pass_id);
@@ -264,10 +278,10 @@ index 5e69fbb997..da68282b6d 100644
  
  /*
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index a98ae39f20..d2ab16d3ba 100644
+index fb1faa8..c98adba 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -144,6 +144,7 @@ struct PM_CARTESIAN;
+@@ -145,6 +145,7 @@ struct PM_CARTESIAN;
  #define EMC_TASK_PLAN_OPTIONAL_STOP_TYPE             ((NMLTYPE) 519)
  #define EMC_TASK_PLAN_REVERSE_TYPE                   ((NMLTYPE) 520)
  #define EMC_TASK_PLAN_FORWARD_TYPE                   ((NMLTYPE) 521)
@@ -275,24 +289,23 @@ index a98ae39f20..d2ab16d3ba 100644
  
  #define EMC_TASK_STAT_TYPE                           ((NMLTYPE) 599)
  
-@@ -380,7 +381,9 @@ extern int emcTrajStep();
- extern int emcTrajResume();
+@@ -395,7 +396,8 @@ extern int emcTrajResume();
  extern int emcTrajDelay(double delay);
  extern int emcTrajLinearMove(const EmcPose& end, int type, double vel,
--                             double ini_maxvel, double acc, double ini_maxjerk, int indexer_jnum);
-+                             double ini_maxvel, double acc, double ini_maxjerk,
-+                             int indexer_jnum, int g76_pass_id,
-+                             int g76_pass_clearance);
+                              double ini_maxvel, double acc, double ini_maxjerk,
+-                             double vlimit_scale, int indexer_jnum);
++                             double vlimit_scale, int indexer_jnum,
++                             int g76_pass_id, int g76_pass_clearance);
  extern int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center, const PM_CARTESIAN&
-         normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk);
- extern int emcTrajSetTermCond(int cond, double tolerance);
+         normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
+         double vlimit_scale);
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index 92e21f800b..e9a2be99fa 100644
+index b41c212..6a5632c 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -746,7 +746,9 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
-         acc(0.0),
+@@ -752,7 +752,9 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
          ini_maxjerk(0.0),
+         vlimit_scale(1.0),
          feed_mode(0),
 -        indexer_jnum(0)
 +        indexer_jnum(0),
@@ -301,8 +314,8 @@ index 92e21f800b..e9a2be99fa 100644
      {};
  
      // For internal NML/CMS use only.
-@@ -759,6 +761,8 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
-     double vel, ini_maxvel, acc, ini_maxjerk;
+@@ -766,6 +768,8 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
+     double vlimit_scale;        // see emcmot_command_t
      int feed_mode;
      int indexer_jnum;
 +    int g76_pass_id;
@@ -310,7 +323,7 @@ index 92e21f800b..e9a2be99fa 100644
  };
  
  class EMC_TRAJ_CIRCULAR_MOVE:public EMC_TRAJ_CMD_MSG {
-@@ -1396,6 +1400,19 @@ class EMC_TASK_PLAN_SYNCH:public EMC_TASK_CMD_MSG {
+@@ -1445,6 +1449,19 @@ class EMC_TASK_PLAN_SYNCH:public EMC_TASK_CMD_MSG {
      void update(CMS * cms);
  };
  
@@ -331,7 +344,7 @@ index 92e21f800b..e9a2be99fa 100644
    public:
      EMC_TASK_PLAN_SET_OPTIONAL_STOP()
 diff --git a/src/emc/nml_intf/interpl.cc b/src/emc/nml_intf/interpl.cc
-index 80fd26ffb1..1c58826f25 100644
+index 2385cec..415f873 100644
 --- a/src/emc/nml_intf/interpl.cc
 +++ b/src/emc/nml_intf/interpl.cc
 @@ -30,6 +30,11 @@ void NML_INTERP_LIST::set_line_number(int line)
@@ -381,7 +394,7 @@ index 80fd26ffb1..1c58826f25 100644
  }
  
  void NML_INTERP_LIST::print()
-@@ -118,3 +128,8 @@ int NML_INTERP_LIST::get_line_number()
+@@ -128,3 +138,8 @@ int NML_INTERP_LIST::get_line_number()
  {
      return line_number;
  }
@@ -391,7 +404,7 @@ index 80fd26ffb1..1c58826f25 100644
 +    return pass_group;
 +}
 diff --git a/src/emc/nml_intf/interpl.hh b/src/emc/nml_intf/interpl.hh
-index b5ef1652a6..324db10675 100644
+index e68f0f1..52c338e 100644
 --- a/src/emc/nml_intf/interpl.hh
 +++ b/src/emc/nml_intf/interpl.hh
 @@ -26,6 +26,7 @@ class NMLmsg;
@@ -411,7 +424,7 @@ index b5ef1652a6..324db10675 100644
      int append(std::unique_ptr<NMLmsg>&& command);
      std::unique_ptr<NMLmsg> get();
      void clear();
-@@ -46,6 +49,8 @@ private:
+@@ -49,6 +52,8 @@ private:
      std::deque<NML_INTERP_LIST_NODE> linked_list;
      int next_line_number = 0;  // line number used to fill temp_node
      int line_number = 0;       // line number of node from get()
@@ -421,10 +434,10 @@ index b5ef1652a6..324db10675 100644
  };
  
 diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
-index 32aeed560b..d97d0ac765 100644
+index 91d4b7b..109cf46 100644
 --- a/src/emc/rs274ngc/gcodemodule.cc
 +++ b/src/emc/rs274ngc/gcodemodule.cc
-@@ -559,6 +559,11 @@ void WAIT_SPINDLE_ORIENT_COMPLETE(int /*s*/, double /*timeout*/) {}
+@@ -642,6 +642,11 @@ void WAIT_SPINDLE_ORIENT_COMPLETE(int /*s*/, double /*timeout*/) {}
  void PROGRAM_STOP() {}
  void PROGRAM_END() {}
  void FINISH() {}
@@ -435,16 +448,15 @@ index 32aeed560b..d97d0ac765 100644
 +void FINISH_G76_PASS(int /*line_number*/) {}
  void ON_RESET() {}
  void PALLET_SHUTTLE() {}
- void SELECT_TOOL(int tool) {selected_tool = tool;}
+ void SELECT_TOOL(int tool) {parse_state.selected_tool = tool;}
 diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
-index 373916cfb0..33a35bda2e 100644
+index 6d051a2..663668a 100644
 --- a/src/emc/rs274ngc/interp_convert.cc
 +++ b/src/emc/rs274ngc/interp_convert.cc
-@@ -5618,11 +5618,14 @@ threading_pass(setup_pointer settings, block_pointer block,
- 	       double start_y, double start_z, double zoff, double taper_dist,
+@@ -5948,11 +5948,13 @@ threading_pass(setup_pointer settings, block_pointer block,
+ 	       double taper_dist,
  	       int entry_taper, int exit_taper, double taper_pitch,
  	       double pitch, double full_threadheight, double target_z) {
-+    START_G76_PASS();
 +    FINISH_G76_APPROACH();
      STRAIGHT_TRAVERSE(block->line_number, boring?
  		      safe_x + depth - end_depth:
@@ -455,7 +467,7 @@ index 373916cfb0..33a35bda2e 100644
  	DISABLE_FEED_OVERRIDE();
  	START_SPEED_FEED_SYNCH(settings->active_spindle, taper_pitch, 0);
  	STRAIGHT_FEED(block->line_number, boring?
-@@ -5633,6 +5636,7 @@ threading_pass(setup_pointer settings, block_pointer block,
+@@ -5963,6 +5965,7 @@ threading_pass(setup_pointer settings, block_pointer block,
  		      start_y, start_z - zoff - taper_dist, AABBCC);
  	START_SPEED_FEED_SYNCH(settings->active_spindle, pitch, 0);
      } else {
@@ -463,70 +475,74 @@ index 373916cfb0..33a35bda2e 100644
  	STRAIGHT_TRAVERSE(block->line_number, boring? safe_x + depth: safe_x - depth,
  			  start_y, start_z - zoff, AABBCC); //in
  	DISABLE_FEED_OVERRIDE();
-@@ -5652,11 +5656,13 @@ threading_pass(setup_pointer settings, block_pointer block,
- 		      start_y, target_z - zoff, AABBCC); //over
+@@ -5982,11 +5985,13 @@ threading_pass(setup_pointer settings, block_pointer block,
+ 		      start_y, target_z - end_zoff, AABBCC); //over
      }
      STOP_SPEED_FEED_SYNCH();
 +    START_G76_CLEARANCE();
      STRAIGHT_TRAVERSE(block->line_number, boring?
  		      safe_x + depth - end_depth:
  		      safe_x - depth + end_depth,
- 		      start_y, target_z - zoff, AABBCC); //out
+ 		      start_y, target_z - end_zoff, AABBCC); //out
      ENABLE_FEED_OVERRIDE();
 +    FINISH_G76_PASS(block->line_number);
  }
  
- // Make one threading pass along a tapered XZ drive line.  X coordinates are
-@@ -5670,6 +5676,7 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
- 	       double full_compound_offset, double taper_dist,
- 	       int entry_taper, int exit_taper, double pitch,
- 	       double full_threadheight) {
-+    START_G76_PASS();
-     const double drive_dx = end_x - start_x;
-     const double drive_dz = end_z - start_z;
-     const double drive_length = hypot(drive_dx, drive_dz);
-@@ -5687,6 +5694,7 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
-     const double cut_start_x = pass_start_x + depth_direction * depth;
-     const double cut_end_x = pass_end_x + depth_direction * depth;
- 
+ // Geometry of one threading pass along a tapered XZ drive line.  X coordinates
+@@ -6060,10 +6065,12 @@ tapered_pass(int boring, double start_x, double start_z,
+ static void
+ tapered_threading_pass(setup_pointer settings, block_pointer block,
+ 		       const tapered_pass_geometry &g, double start_y) {
 +    FINISH_G76_APPROACH();
-     STRAIGHT_TRAVERSE(block->line_number,
- 		      cut_start_x - depth_direction * end_depth,
- 		      start_y, pass_start_z, AABBCC); // back
-@@ -5701,6 +5709,7 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
- 		  entry_end_z - pass_start_z) /
- 	    fabs(entry_end_z - pass_start_z);
+     STRAIGHT_TRAVERSE(block->line_number, g.back_x,
+ 		      start_y, g.pass_start_z, AABBCC); // back
  
+     if(g.entry) {
 +	START_G76_CUT();
  	DISABLE_FEED_OVERRIDE();
- 	START_SPEED_FEED_SYNCH(settings->active_spindle, entry_pitch, 0);
- 	STRAIGHT_FEED(block->line_number, crest_start_x,
-@@ -5709,6 +5718,7 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
- 		      start_y, entry_end_z, AABBCC); // angled in
- 	START_SPEED_FEED_SYNCH(settings->active_spindle, drive_pitch, 0);
+ 	START_SPEED_FEED_SYNCH(settings->active_spindle, g.entry_pitch, 0);
+ 	STRAIGHT_FEED(block->line_number, g.crest_start_x,
+@@ -6072,6 +6079,7 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
+ 		      start_y, g.entry_end_z, AABBCC); // angled in
+ 	START_SPEED_FEED_SYNCH(settings->active_spindle, g.drive_pitch, 0);
      } else {
 +	START_G76_CUT();
- 	STRAIGHT_TRAVERSE(block->line_number, cut_start_x,
- 			  start_y, pass_start_z, AABBCC); // in
+ 	STRAIGHT_TRAVERSE(block->line_number, g.cut_start_x,
+ 			  start_y, g.pass_start_z, AABBCC); // in
  	DISABLE_FEED_OVERRIDE();
-@@ -5735,10 +5745,12 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
- 		      start_y, pass_end_z, AABBCC); // over
+@@ -6089,9 +6097,11 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
+ 		      start_y, g.pass_end_z, AABBCC); // over
      }
      STOP_SPEED_FEED_SYNCH();
 +    START_G76_CLEARANCE();
-     STRAIGHT_TRAVERSE(block->line_number,
- 		      cut_end_x - depth_direction * end_depth,
- 		      start_y, pass_end_z, AABBCC); // out
+     STRAIGHT_TRAVERSE(block->line_number, g.out_x,
+ 		      start_y, g.pass_end_z, AABBCC); // out
      ENABLE_FEED_OVERRIDE();
 +    FINISH_G76_PASS(block->line_number);
  }
  
- int Interp::convert_threading_cycle(block_pointer block,
+ int Interp::check_tapered_threading_pass(setup_pointer settings,
+@@ -6287,9 +6297,13 @@ int Interp::convert_threading_cycle(block_pointer block,
+ 	}
+     }
+ 
+-    lock_speed_override(settings);
+-
+     for(size_t i = 0; i < passes.size(); i++) {
++	START_G76_PASS();
++	// Hold the override from the first pass on.  Issued inside that pass
++	// so that its first Single Step unit is the safe approach, not this
++	// command alone.
++	if(i == 0)
++	    lock_speed_override(settings);
+ 	if(tapered_drive_line) {
+ 	    tapered_threading_pass(settings, block, tapered_passes[i], start_y);
+ 	} else {
 diff --git a/src/emc/sai/saicanon.cc b/src/emc/sai/saicanon.cc
-index b349f4952d..c4703d40d8 100644
+index 73a77d2..faeae9f 100644
 --- a/src/emc/sai/saicanon.cc
 +++ b/src/emc/sai/saicanon.cc
-@@ -1072,6 +1072,12 @@ void FINISH(void) {
+@@ -1103,6 +1103,12 @@ void FINISH(void) {
      PRINT("FINISH()\n");
  }
  
@@ -540,10 +556,10 @@ index b349f4952d..c4703d40d8 100644
  {
      PRINT("ON_RESET()\n");
 diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
-index e5d71a60e8..ad1352a7d4 100644
+index 92c2d99..513c932 100644
 --- a/src/emc/task/emccanon.cc
 +++ b/src/emc/task/emccanon.cc
-@@ -149,6 +149,56 @@ struct JerkData{
+@@ -159,6 +159,56 @@ struct JerkData{
  static PM_QUATERNION quat(1, 0, 0, 0);
  
  static void flush_segments(void);
@@ -600,7 +616,7 @@ index e5d71a60e8..ad1352a7d4 100644
  
  
  /**
-@@ -1047,6 +1097,8 @@ struct pt {
+@@ -870,6 +920,8 @@ struct pt {
      double x, y, z, a, b, c, u, v, w;
      int line_no;
      StateTag tag;
@@ -609,7 +625,7 @@ index e5d71a60e8..ad1352a7d4 100644
  };
  
  static std::vector<struct pt> chained_points;
-@@ -1092,6 +1144,8 @@ static void flush_segments(void) {
+@@ -915,6 +967,8 @@ static void flush_segments(void) {
  
      auto linearMoveMsg = std::make_unique<EMC_TRAJ_LINEAR_MOVE>();
      linearMoveMsg->feed_mode = canon.feed_mode;
@@ -618,7 +634,7 @@ index e5d71a60e8..ad1352a7d4 100644
  
      // now x, y, z, and b are in absolute mm or degree units
      linearMoveMsg->end.tran.x = TO_EXT_LEN(x);
-@@ -1191,7 +1245,8 @@ see_segment(int line_number,
+@@ -1015,7 +1069,8 @@ see_segment(int line_number,
      if(!chained_points.empty() && !linkable(x, y, z, a, b, c, u, v, w)) {
          flush_segments();
      }
@@ -628,7 +644,7 @@ index e5d71a60e8..ad1352a7d4 100644
      chained_points.push_back(pos);
      if(changed_abc || changed_uvw) {
          flush_segments();
-@@ -1204,6 +1259,10 @@ void FINISH() {
+@@ -1028,6 +1083,10 @@ void FINISH() {
  
  void ON_RESET() {
      drop_segments();
@@ -638,8 +654,8 @@ index e5d71a60e8..ad1352a7d4 100644
 +    motion_g76_pass_clearance = 0;
  }
  
- 
-@@ -1294,6 +1353,8 @@ void STRAIGHT_TRAVERSE(int line_number,
+ void SELECT_KINS_TYPE(int switchkins_type)
+@@ -1131,6 +1190,8 @@ void STRAIGHT_TRAVERSE(int line_number,
      auto linearMoveMsg = std::make_unique<EMC_TRAJ_LINEAR_MOVE>();
  
      linearMoveMsg->feed_mode = 0;
@@ -649,10 +665,10 @@ index e5d71a60e8..ad1352a7d4 100644
          linearMoveMsg->type = EMC_MOTION_TYPE_INDEXROTARY;
      else
 diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
-index d5c060f669..e0fe4e3616 100644
+index 55fb417..90cc136 100644
 --- a/src/emc/task/emctask.cc
 +++ b/src/emc/task/emctask.cc
-@@ -249,8 +249,7 @@ int emcTaskAbort()
+@@ -264,8 +264,7 @@ int emcTaskAbort()
      emcStatus->task.command[0] = 0;
      emcStatus->task.callLevel = 0;
  
@@ -662,16 +678,16 @@ index d5c060f669..e0fe4e3616 100644
  
      // now queue up command to resynch interpreter
      emcTaskQueueTaskPlanSynchCmd();
-@@ -791,4 +790,3 @@ int emcAbortCleanup(EMC_ABORT reason, const char *message)
+@@ -854,4 +853,3 @@ int emcAbortCleanup(EMC_ABORT reason, const char *message)
  	print_interp_error(status);
      return status;
  }
 -
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 64b5497e58..beb6d565d6 100644
+index ec76402..14f26b5 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -462,6 +462,22 @@ static int programStartLine = 0;	// which line to run program from
+@@ -503,6 +503,22 @@ static int programStartLine = 0;	// which line to run program from
  int stepping = 0;
  int steppingWait = 0;
  static int steppedLine = 0;
@@ -694,7 +710,7 @@ index 64b5497e58..beb6d565d6 100644
  
  // Variables to handle MDI call interrupts
  // Depth of call level before interrupted MDI call
-@@ -788,8 +804,7 @@ static void emcTaskResumeInterpreter()
+@@ -873,8 +889,7 @@ static void emcTaskResumeInterpreter()
          emcStatus->task.interpState = interpResumeState;
      }
      emcStatus->motion.traj.single_stepping = 0;
@@ -704,7 +720,7 @@ index 64b5497e58..beb6d565d6 100644
  }
  
  static void emcTaskStepInterpreter()
-@@ -1420,6 +1435,10 @@ static int emcTaskPlan(void)
+@@ -1576,6 +1591,10 @@ static int emcTaskPlan(void)
  		    emcStatus->motion.traj.single_stepping = 1;
  		    stepping = 1;	// set stepping mode in case it's not
  		    steppingWait = 0;	// clear the wait
@@ -715,7 +731,7 @@ index 64b5497e58..beb6d565d6 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1572,6 +1591,10 @@ static int emcTaskPlan(void)
+@@ -1728,6 +1747,10 @@ static int emcTaskPlan(void)
  		    emcStatus->motion.traj.single_stepping = 1;
  		    stepping = 1;	// set stepping mode in case it's not
  		    steppingWait = 0;	// clear the wait
@@ -726,7 +742,7 @@ index 64b5497e58..beb6d565d6 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1824,6 +1847,11 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
+@@ -1985,6 +2008,11 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
  
@@ -738,10 +754,10 @@ index 64b5497e58..beb6d565d6 100644
      case EMC_TRAJ_DELAY_TYPE:
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
-@@ -2065,7 +2093,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
-         retval = emcTrajLinearMove(emcTrajLinearMoveMsg->end,
+@@ -2290,7 +2318,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                                     emcTrajLinearMoveMsg->type, emcTrajLinearMoveMsg->vel,
                                     emcTrajLinearMoveMsg->ini_maxvel, emcTrajLinearMoveMsg->acc, emcTrajLinearMoveMsg->ini_maxjerk,
+                                    emcTrajLinearMoveMsg->vlimit_scale,
 -                                   emcTrajLinearMoveMsg->indexer_jnum);
 +                                   emcTrajLinearMoveMsg->indexer_jnum,
 +                                   emcTrajLinearMoveMsg->g76_pass_id,
@@ -749,16 +765,16 @@ index 64b5497e58..beb6d565d6 100644
  	break;
  
      case EMC_TRAJ_CIRCULAR_MOVE_TYPE:
-@@ -2401,6 +2431,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
- 	} else { // we can honour the modeswitch
- 	    if (mode_msg->mode != emcStatus->task.mode) {
+@@ -2661,6 +2691,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	    if (mode_msg->mode != emcStatus->task.mode ||
+ 		    mode_msg->mode != EMC_TASK_MODE::MANUAL) {
  		emcTaskStopClear();
 +		emcStatus->motion.traj.single_stepping = 0;
 +		emcTaskResetSteppingState();
  	    }
  	    if (mode_msg->mode == EMC_TASK_MODE::MANUAL &&
  		emcStatus->task.mode != EMC_TASK_MODE::MANUAL) {
-@@ -2434,8 +2466,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2694,8 +2726,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  		emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  		emcStatus->motion.traj.single_stepping = 0;
@@ -768,7 +784,7 @@ index 64b5497e58..beb6d565d6 100644
  
  		// now queue up command to resynch interpreter
  		emcTaskQueueTaskPlanSynchCmd();
-@@ -2448,6 +2479,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2708,6 +2739,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	state_msg = reinterpret_cast<EMC_TASK_SET_STATE *>(cmd);
  	if (state_msg->state != EMC_TASK_STATE::ON) {
  	    emcTaskStopClear();
@@ -777,7 +793,7 @@ index 64b5497e58..beb6d565d6 100644
  	}
  	retval = emcTaskSetState(state_msg->state);
  	break;
-@@ -2532,8 +2565,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2792,8 +2825,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_PLAN_EXECUTE_TYPE:
  	emcStatus->motion.traj.single_stepping = 0;
@@ -787,7 +803,7 @@ index 64b5497e58..beb6d565d6 100644
  	execute_msg = reinterpret_cast<EMC_TASK_PLAN_EXECUTE *>(cmd);
          if (!all_homed() && !no_force_homing) { //!no_force_homing = force homing before MDI
              emcOperatorError(_("Can't issue MDI command when not homed"));
-@@ -2628,8 +2660,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2888,8 +2920,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
              break;
          }
  	emcStatus->motion.traj.single_stepping = 0;
@@ -797,7 +813,7 @@ index 64b5497e58..beb6d565d6 100644
  	if (!taskplanopen && emcStatus->task.file[0] != 0) {
  	    emcTaskPlanOpen(emcStatus->task.file);
  	}
-@@ -2697,6 +2728,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2958,6 +2989,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	}
  	break;
  
@@ -808,7 +824,7 @@ index 64b5497e58..beb6d565d6 100644
      case EMC_TASK_PLAN_SET_OPTIONAL_STOP_TYPE:
  	os_msg = reinterpret_cast<EMC_TASK_PLAN_SET_OPTIONAL_STOP *>(cmd);
  	emcTaskPlanSetOptionalStop(os_msg->state);
-@@ -2800,6 +2835,7 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3066,6 +3101,7 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
      case EMC_TASK_PLAN_END_TYPE:
      case EMC_TASK_PLAN_INIT_TYPE:
      case EMC_TASK_PLAN_SYNCH_TYPE:
@@ -816,7 +832,7 @@ index 64b5497e58..beb6d565d6 100644
      case EMC_TASK_PLAN_EXECUTE_TYPE:
      case EMC_TASK_PLAN_OPTIONAL_STOP_TYPE:
  	return EMC_TASK_EXEC::DONE;
-@@ -2841,11 +2877,18 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3118,11 +3154,18 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
  #define STEPPING_CHECK()                                                   \
  if (stepping) {                                                            \
    if (! steppingWait) {                                                    \
@@ -838,7 +854,7 @@ index 64b5497e58..beb6d565d6 100644
        break;                                                               \
      }                                                                      \
    }                                                                        \
-@@ -2906,8 +2949,7 @@ static int emcTaskExecute(void)
+@@ -3184,8 +3227,7 @@ static int emcTaskExecute(void)
  	emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  	emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  	emcStatus->motion.traj.single_stepping = 0;
@@ -848,15 +864,15 @@ index 64b5497e58..beb6d565d6 100644
  
  	// now queue up command to resynch interpreter
  	emcTaskQueueTaskPlanSynchCmd();
-@@ -2929,6 +2971,7 @@ static int emcTaskExecute(void)
- 		if (0 != emcTaskCommand) {
+@@ -3207,6 +3249,7 @@ static int emcTaskExecute(void)
+ 		if (NULL != emcTaskCommand) {
  		    emcTaskEager = 1;
  		    emcStatus->task.currentLine = interp_list.get_line_number();
 +		    currentPassGroup = interp_list.get_pass_group();
- 		    emcStatus->task.callLevel = emcTaskPlanLevel();
- 		    // and set it for all subsystems which use queued ids
- 		    emcTrajSetMotionId(emcStatus->task.currentLine);
-@@ -3754,8 +3797,7 @@ int main(int argc, char *argv[])
+ 		    // callLevel is set by emcTaskUpdate() from the executing
+ 		    // move's StateTag; the interpreter's live level at dequeue
+ 		    // time leads motion by the whole read-ahead queue.
+@@ -4203,8 +4246,7 @@ int main(int argc, char *argv[])
  	    emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  	    emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  		emcStatus->motion.traj.single_stepping = 0;
@@ -867,7 +883,7 @@ index 64b5497e58..beb6d565d6 100644
  	    // now queue up command to resynch interpreter
  	    emcTaskQueueTaskPlanSynchCmd();
 diff --git a/src/emc/task/task.hh b/src/emc/task/task.hh
-index d8c619cdb5..79dbeb68bc 100644
+index d8c619c..79dbeb6 100644
 --- a/src/emc/task/task.hh
 +++ b/src/emc/task/task.hh
 @@ -22,6 +22,7 @@
@@ -884,25 +900,22 @@ index d8c619cdb5..79dbeb68bc 100644
  #endif
 -
 diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
-index 86fdd15940..4796832331 100644
+index 3f66a0b..3328659 100644
 --- a/src/emc/task/taskintf.cc
 +++ b/src/emc/task/taskintf.cc
-@@ -1499,8 +1499,10 @@ int emcTrajSetTermCond(int cond, double tolerance)
-     return usrmotWriteEmcmotCommand(&emcmotCommand);
+@@ -1576,7 +1576,8 @@ int emcTrajSetTermCond(int cond, double tolerance)
  }
  
--int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk, 
--                      int indexer_jnum)
-+int emcTrajLinearMove(const EmcPose& end, int type, double vel,
-+                      double ini_maxvel, double acc, double ini_maxjerk,
-+                      int indexer_jnum, int g76_pass_id,
+ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
+-                      double vlimit_scale, int indexer_jnum)
++                      double vlimit_scale, int indexer_jnum, int g76_pass_id,
 +                      int g76_pass_clearance)
  {
  #ifdef ISNAN_TRAP
      if (std::isnan(end.tran.x) || std::isnan(end.tran.y) || std::isnan(end.tran.z) ||
-@@ -1523,6 +1525,8 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
-     emcmotCommand.acc = acc;
+@@ -1600,6 +1601,8 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
      emcmotCommand.ini_maxjerk = ini_maxjerk;
+     emcmotCommand.vlimit_scale = vlimit_scale;
      emcmotCommand.turn = indexer_jnum;
 +    emcmotCommand.g76_pass_id = g76_pass_id;
 +    emcmotCommand.g76_pass_clearance = g76_pass_clearance;
@@ -910,10 +923,10 @@ index 86fdd15940..4796832331 100644
      return usrmotWriteEmcmotCommand(&emcmotCommand);
  }
 diff --git a/src/emc/tp/tc_types.h b/src/emc/tp/tc_types.h
-index c1767d5613..17ebe59d7c 100644
+index 47018b2..bd8ad13 100644
 --- a/src/emc/tp/tc_types.h
 +++ b/src/emc/tp/tc_types.h
-@@ -167,6 +167,8 @@ typedef struct {
+@@ -168,6 +168,8 @@ typedef struct {
                              // TC_RIGIDTAP (coords.rigidtap)
      int active;            // this motion is being executed
      int canon_motion_type;  // this motion is due to which canon function?
@@ -923,34 +936,40 @@ index c1767d5613..17ebe59d7c 100644
                              // this segment (g64 mode)
  
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index e48127c5a9..00a06f1a75 100644
+index e481a43..a9dfacc 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
-@@ -254,7 +254,7 @@ STATIC double tpGetFeedScale(TP_STRUCT const * const tp,
-         (tp->pausing &&
-          (tc->synchronized == TC_SYNC_NONE ||
-           tc->synchronized == TC_SYNC_VELOCITY)) ||
--        (tp->stopping && tc != tp->stop_tc);
-+        (tp->stopping && !tp->stop_target_pending);
-     bool aborting = tp->aborting;
-     if (pausing)  {
-         tc_debug_print("pausing\n");
-@@ -342,7 +342,10 @@ STATIC inline double tpGetRealFinalVel(TP_STRUCT const * const tp,
+@@ -240,10 +240,12 @@ STATIC int tpGetMachineActiveLimit(double * const act_limit, PmCartesian const *
+  * does a blend arc that the trapezoidal planner inserts at the end of the
+  * run: it carries the run's last stretch into the following move. Every
+  * other segment is held.
++ * While a G76 Stop target is pending, nothing is held until the pass's marked
++ * clearance retract has completed.
+  */
+ STATIC bool tpStopHolds(TP_STRUCT const * const tp,
+         TC_STRUCT const * const tc) {
+-    if (!tp->stopping) {
++    if (!tp->stopping || tp->stop_target_pending) {
+         return false;
+     }
+     bool synchronized = tc->synchronized == TC_SYNC_POSITION ||
+@@ -355,7 +357,10 @@ STATIC inline double tpGetRealFinalVel(TP_STRUCT const * const tp,
       * If the term_cond gets changed out from under us, detect this and force final velocity to zero
       */
  
 -    if (emcmotStatus->stepping || tc->term_cond != TC_TERM_COND_TANGENT || tp->reverse_run) {
 +    if ((emcmotStatus->stepping && !tp->stepping_to_pass_clearance) ||
-+            (tp->stopping && tc == tp->stop_tc) ||
++            (tp->stop_pass_id && tc == tp->stop_tc) ||
 +            (tp->stepping_to_pass_clearance && tc == tp->step_tc) ||
 +            tc->term_cond != TC_TERM_COND_TANGENT || tp->reverse_run) {
          return 0.0;
      }
  
-@@ -496,6 +499,12 @@ int tpClear(TP_STRUCT * const tp)
+@@ -486,6 +491,13 @@ int tpClear(TP_STRUCT * const tp)
      tp->pausing = 0;
      tp->stopping = 0;
-     tp->stop_tc = 0;
+     tp->stop_sync_run = 0;
++    tp->stop_tc = 0;
 +    tp->stop_target_pending = 0;
 +    tp->stop_pass_id = 0;
 +    tp->step_tc = 0;
@@ -960,7 +979,7 @@ index e48127c5a9..00a06f1a75 100644
      tp->reverse_run = 0;
      tp->synchronized = 0;
      tp->uu_per_rev = 0.0;
-@@ -914,6 +923,8 @@ STATIC int tpInitBlendArcFromPrev(TP_STRUCT const * const tp,
+@@ -908,6 +920,8 @@ STATIC int tpInitBlendArcFromPrev(TP_STRUCT const * const tp,
  
      // copy state tag from previous segment during blend motion
      blend_tc->tag = prev_tc->tag;
@@ -969,7 +988,7 @@ index e48127c5a9..00a06f1a75 100644
  
      return TP_ERR_OK;
  }
-@@ -1579,6 +1590,23 @@ tp_err_t tpCreateLineLineBlend(TP_STRUCT * const tp, TC_STRUCT * const prev_tc,
+@@ -1573,6 +1587,23 @@ tp_err_t tpCreateLineLineBlend(TP_STRUCT * const tp, TC_STRUCT * const prev_tc,
   */
  STATIC inline int tpAddSegmentToQueue(TP_STRUCT * const tp, TC_STRUCT * const tc, int inc_id) {
  
@@ -993,7 +1012,7 @@ index e48127c5a9..00a06f1a75 100644
      tc->id = tp->nextId;
      if (tcqPut(&tp->queue, tc) == -1) {
          rtapi_print_msg(RTAPI_MSG_ERR, "tcqPut failed.\n");
-@@ -1588,6 +1616,20 @@ STATIC inline int tpAddSegmentToQueue(TP_STRUCT * const tp, TC_STRUCT * const tc
+@@ -1582,6 +1613,20 @@ STATIC inline int tpAddSegmentToQueue(TP_STRUCT * const tp, TC_STRUCT * const tc
          tp->nextId++;
      }
  
@@ -1014,39 +1033,39 @@ index e48127c5a9..00a06f1a75 100644
      // Store end of current move as new final goal of TP
      // KLUDGE: endpoint is garbage for rigid tap since it's supposed to retract past the start point.
      if (tc->motion_type != TC_RIGIDTAP) {
-@@ -1611,6 +1653,10 @@ STATIC int handleModeChange(TC_STRUCT * const prev_tc, TC_STRUCT * const tc)
+@@ -1605,6 +1650,10 @@ STATIC int handleModeChange(TC_STRUCT * const prev_tc, TC_STRUCT * const tc)
          tp_debug_print("Blending disabled: can't blend between rapid and feed motions\n");
          tcSetTermCond(prev_tc, tc, TC_TERM_COND_STOP);
      }
-+    if (prev_tc->g76_pass_clearance == 1) {
-+        tp_debug_print("Blending disabled: G76 pass clearance endpoint\n");
++    if (prev_tc->g76_pass_clearance) {
++        tp_debug_print("Blending disabled: G76 pass clearance or approach endpoint\n");
 +        tcSetTermCond(prev_tc, tc, TC_TERM_COND_STOP);
 +    }
      if (prev_tc->synchronized != TC_SYNC_POSITION &&
              tc->synchronized == TC_SYNC_POSITION) {
          tp_debug_print("Blending disabled: changing spindle sync mode from %d to %d\n",
-@@ -2108,6 +2154,10 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
+@@ -2102,6 +2151,10 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
          tp_debug_print(" queue empty\n");
          return NO_BLEND;
      }
-+    if (prev_tc->g76_pass_clearance == 1) {
-+        tp_debug_print(" G76 pass clearance is an exact endpoint\n");
++    if (prev_tc->g76_pass_clearance) {
++        tp_debug_print(" G76 pass clearance or approach is an exact endpoint\n");
 +        return NO_BLEND;
 +    }
      if (prev_tc->progress > prev_tc->target / 2.0) {
          tp_debug_print(" prev_tc progress (%f) is too large, aborting blend arc\n", prev_tc->progress);
          return NO_BLEND;
-@@ -2156,7 +2206,8 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
- 
+@@ -2151,7 +2204,8 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
  int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
-             double vel, double ini_maxvel, double acc, double ini_maxjerk, unsigned char enables,
+             double vel, double ini_maxvel, double acc, double ini_maxjerk,
+             double vlimit_scale, unsigned char enables,
 -            char atspeed, int indexer_jnum, struct state_tag_t tag)
 +            char atspeed, int indexer_jnum, struct state_tag_t tag,
 +            int g76_pass_id, int g76_pass_clearance)
  {
      if (tpErrorCheck(tp) < 0) {
          return TP_ERR_FAIL;
-@@ -2172,12 +2223,17 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
+@@ -2167,12 +2221,18 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
              enables,
              atspeed);
      tc.tag = tag;
@@ -1058,22 +1077,14 @@ index e48127c5a9..00a06f1a75 100644
  
      // Copy over state data from the trajectory planner
      tcSetupState(&tc, tp);
-+    if (tc.g76_pass_clearance == 1) {
++    // Step stops at these, so no blend may trim them.
++    if (tc.g76_pass_clearance) {
 +        tc.term_cond = TC_TERM_COND_STOP;
 +    }
  
      // Copy in motion parameters
      tcSetupMotion(&tc,
-@@ -2840,7 +2896,7 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_
-         (tp->pausing &&
-          (tc->synchronized == TC_SYNC_NONE ||
-           tc->synchronized == TC_SYNC_VELOCITY)) ||
--        (tp->stopping && tc != tp->stop_tc);
-+        (tp->stopping && !tp->stop_target_pending);
-     bool is_aborting = tp->aborting;
- 
-     /*
-@@ -3319,7 +3375,7 @@ STATIC void tpHandleEmptyQueue(TP_STRUCT * const tp)
+@@ -3370,7 +3430,7 @@ STATIC void tpHandleEmptyQueue(TP_STRUCT * const tp)
  
      tpUpdateMovementStatus(tp, NULL);
  
@@ -1082,7 +1093,7 @@ index e48127c5a9..00a06f1a75 100644
          tpResume(tp);
      }
  }
-@@ -3381,6 +3437,17 @@ STATIC int tpCompleteSegment(TP_STRUCT * const tp,
+@@ -3432,6 +3492,17 @@ STATIC int tpCompleteSegment(TP_STRUCT * const tp,
      // Clean up Ruckig planner resources
      tcCleanupRuckig(tc);
  
@@ -1100,7 +1111,7 @@ index e48127c5a9..00a06f1a75 100644
      //TODO make progress to match target?
      // done with this move
      if (tp->reverse_run) {
-@@ -4143,22 +4210,31 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
+@@ -4314,6 +4385,10 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
      if(!tc) {
          if (tp->stopping) {
              tpHandleEmptyQueue(tp);
@@ -1109,8 +1120,9 @@ index e48127c5a9..00a06f1a75 100644
 +                return TP_ERR_WAITING;
 +            }
              if (tp->stopping) {
+                 tp->stop_sync_run = 0;
                  tp->pausing = 1;
-                 emcmotStatus->stopped = 1;
+@@ -4321,6 +4396,11 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
              }
              return TP_ERR_WAITING;
          }
@@ -1122,19 +1134,7 @@ index e48127c5a9..00a06f1a75 100644
          tpHandleEmptyQueue(tp);
          return TP_ERR_WAITING;
      }
- 
--    if (tp->stopping && tc != tp->stop_tc) {
-+    if (tp->stopping && !tp->stop_target_pending) {
-         tp->pausing = 1;
-     }
- 
-     if (((tp->pausing && tc->synchronized != TC_SYNC_POSITION) ||
--         (tp->stopping && tc != tp->stop_tc)) &&
-+         (tp->stopping && !tp->stop_target_pending)) &&
-             fabs(emcmotStatus->current_vel) < TP_VEL_EPSILON) {
-         emcmotStatus->stopped = 1;
-     }
-@@ -4263,6 +4339,42 @@ int tpSetSpindleSync(TP_STRUCT * const tp, int spindle, double sync, int mode) {
+@@ -4469,6 +4549,42 @@ int tpSetSpindleSync(TP_STRUCT * const tp, int spindle, double sync, int mode) {
      return TP_ERR_OK;
  }
  
@@ -1177,7 +1177,7 @@ index e48127c5a9..00a06f1a75 100644
  int tpPause(TP_STRUCT * const tp)
  {
      if (0 == tp) {
-@@ -4270,12 +4382,59 @@ int tpPause(TP_STRUCT * const tp)
+@@ -4476,22 +4592,75 @@ int tpPause(TP_STRUCT * const tp)
      }
  
      if (tp->stopping) {
@@ -1186,37 +1186,56 @@ index e48127c5a9..00a06f1a75 100644
 +        tp->step_pass_id = 0;
 +        tp->stepping_to_pass_clearance = 0;
          TC_STRUCT *tc = tcqItem(&tp->queue, 0);
--        if (tc && tc->active && tc->synchronized == TC_SYNC_POSITION) {
+         /*
+-         * A position-synchronized head is let finish when it is active, and
+-         * also when it is not yet active but continues a synchronization
+-         * already in effect: tpRunCycle() activates the next chained G33 one
+-         * servo period after the previous one is popped, and a Stop handled
+-         * in that period must not halt the thread.
++         * A G76 cut that has passed spindle index, or its explicitly marked
++         * retract, extends Stop to that pass's clearance. This also covers
++         * the handoff cycle where the marked retract has become queue head
++         * but is not active yet, and a chained cut (an entry taper followed
++         * by the drive line) that is not yet active but continues the
++         * synchronization already in effect. If task has not delivered the
++         * retract yet, retain the pass ID and bind the exact target as soon
++         * as it enters the TP queue.
+          */
+-        if (tc && tc->synchronized == TC_SYNC_POSITION &&
 +        bool in_g76_cut_or_clearance = tc && tc->g76_pass_id &&
-+            ((tc->active && tc->synchronized == TC_SYNC_POSITION &&
++            ((tc->synchronized == TC_SYNC_POSITION &&
++              (tc->active || emcmotStatus->spindleSync) &&
 +              tp->spindle.waiting_for_index != tc->id) ||
 +             tc->g76_pass_clearance == 1);
 +        if (in_g76_cut_or_clearance) {
-+            /*
-+             * Only a G76 cut that has passed spindle index, or an explicitly
-+             * marked retract, may extend Stop to its pass clearance. This
-+             * also covers the handoff cycle where the marked retract has
-+             * become queue head but is not active yet.
-+             * If task has not delivered the retract yet, retain the pass ID
-+             * and bind the exact target as soon as it enters the TP queue.
-+             */
 +            tp->stop_pass_id = tc->g76_pass_id;
 +            tp->stop_tc = tpFindG76PassClearance(tp, tp->stop_pass_id);
 +            tp->stop_target_pending = 1;
++            tp->stop_sync_run = 0;
 +            tp->pausing = 0;
-+        } else if (tc && tc->active && !tc->g76_pass_id &&
-+                tc->synchronized == TC_SYNC_POSITION) {
-+            /* Preserve the established G33 and rigid-tap Stop boundary. */
++        } else if (tc && !tc->g76_pass_id &&
++                tc->synchronized == TC_SYNC_POSITION &&
+                 (tc->active || emcmotStatus->spindleSync)) {
++            /*
++             * Preserve the established G33 and rigid-tap Stop boundary. A
++             * position-synchronized head is let finish when it is active, and
++             * also when it is not yet active but continues a synchronization
++             * already in effect: tpRunCycle() activates the next chained G33
++             * one servo period after the previous one is popped, and a Stop
++             * handled in that period must not halt the thread.
++             */
 +            tp->stop_pass_id = 0;
-             tp->stop_tc = tc;
-+            tp->stop_target_pending = 1;
++            tp->stop_tc = 0;
++            tp->stop_target_pending = 0;
+             tp->stop_sync_run = 1;
              tp->pausing = 0;
          } else {
 +            tp->stop_pass_id = 0;
-             tp->stop_tc = 0;
++            tp->stop_tc = 0;
 +            tp->stop_target_pending = 0;
-+            tp->pausing = 1;
-+        }
+             tp->stop_sync_run = 0;
+             tp->pausing = 1;
+         }
 +    } else if (emcmotStatus->stepping &&
 +            tp->stepping_to_pass_clearance) {
 +        /*
@@ -1235,13 +1254,16 @@ index e48127c5a9..00a06f1a75 100644
 +            tp->step_target_pending = 0;
 +            tp->step_pass_id = 0;
 +            tp->stepping_to_pass_clearance = 0;
-             tp->pausing = 1;
-         }
++            tp->pausing = 1;
++        }
      } else {
-@@ -4292,6 +4451,16 @@ int tpResume(TP_STRUCT * const tp)
+         tp->pausing = 1;
+     }
+@@ -4506,6 +4675,17 @@ int tpResume(TP_STRUCT * const tp)
      tp->pausing = 0;
      tp->stopping = 0;
-     tp->stop_tc = 0;
+     tp->stop_sync_run = 0;
++    tp->stop_tc = 0;
 +    tp->stop_target_pending = 0;
 +    tp->stop_pass_id = 0;
 +    tp->step_tc = 0;
@@ -1255,7 +1277,7 @@ index e48127c5a9..00a06f1a75 100644
      emcmotStatus->stopped = 0;
      return TP_ERR_OK;
  }
-@@ -4304,6 +4473,10 @@ int tpAbort(TP_STRUCT * const tp)
+@@ -4518,6 +4698,10 @@ int tpAbort(TP_STRUCT * const tp)
  
      if (!tp->aborting) {
          /* const to abort, signal a pause and set our abort flag */
@@ -1267,24 +1289,24 @@ index e48127c5a9..00a06f1a75 100644
          tp->aborting = 1;
      }
 diff --git a/src/emc/tp/tp.h b/src/emc/tp/tp.h
-index e00b457ad2..c89f3608f6 100644
+index 7d2eff1..f0a85a8 100644
 --- a/src/emc/tp/tp.h
 +++ b/src/emc/tp/tp.h
-@@ -57,7 +57,8 @@ int tpAddRigidTap(TP_STRUCT * const tp,
-         struct state_tag_t tag);
+@@ -58,7 +58,8 @@ int tpAddRigidTap(TP_STRUCT * const tp,
  int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
- 	      double vel, double ini_maxvel, double acc, double ini_maxjerk, unsigned char enables,
+ 	      double vel, double ini_maxvel, double acc, double ini_maxjerk,
+               double vlimit_scale, unsigned char enables,
 -	      char atspeed, int indexrotary, struct state_tag_t tag);
 +	      char atspeed, int indexrotary, struct state_tag_t tag,
 +	      int g76_pass_id, int g76_pass_clearance);
  int tpAddCircle(TP_STRUCT * const tp, EmcPose end, PmCartesian center,
  		PmCartesian normal, int turn, int canon_motion_type, double vel,
- 		double ini_maxvel, double acc, double ini_maxjerk, unsigned char enables,
+ 		double ini_maxvel, double acc, double ini_maxjerk,
 diff --git a/src/emc/tp/tp_types.h b/src/emc/tp/tp_types.h
-index 8d8aa3a362..15be0f3127 100644
+index d11e695..2963bcc 100644
 --- a/src/emc/tp/tp_types.h
 +++ b/src/emc/tp/tp_types.h
-@@ -137,11 +137,17 @@ typedef struct {
+@@ -150,8 +150,8 @@ typedef struct {
      syncdio_t syncdio; //record tpSetDout's here
  
      /*
@@ -1294,7 +1316,17 @@ index 8d8aa3a362..15be0f3127 100644
 +     * trajectory planners retain every established member offset.
       */
      int stopping;
-     TC_STRUCT *stop_tc;
+     /*
+@@ -160,6 +160,18 @@ typedef struct {
+      * queue or the queue empties.
+      */
+     int stop_sync_run;
++    /*
++     * G76 Stop target: the marked clearance retract of the pass that was
++     * cutting when Stop arrived. stop_target_pending stays set until that
++     * retract completes; stop_tc is bound once the retract is queued.
++     */
++    TC_STRUCT *stop_tc;
 +    int stop_target_pending;
 +    int stop_pass_id;
 +    TC_STRUCT *step_tc;
@@ -1305,7 +1337,7 @@ index 8d8aa3a362..15be0f3127 100644
  } TP_STRUCT;
  
 diff --git a/tests/interp/compile/use-rs274.cc b/tests/interp/compile/use-rs274.cc
-index 4a55bad0de..a5a795f475 100644
+index e30cc2f..6afd929 100644
 --- a/tests/interp/compile/use-rs274.cc
 +++ b/tests/interp/compile/use-rs274.cc
 @@ -258,6 +258,11 @@ int GET_EXTERNAL_DIGITAL_INPUT(int index, int def) { return 0; }

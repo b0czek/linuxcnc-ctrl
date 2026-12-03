@@ -18,3 +18,5 @@ and reacquisition (including a fresh encoder handshake), X/Z/C Machine Off/On
 while released C feedback moves externally, and JOG_STOP during acknowledgment
 and volatile acquisition homing waits. Released motion state remains frozen
 while the raw HAL feedback pin stays live.
+The slowtask case acquires joints whose homes end between two status reads of
+a slow task cycle: task must still see that the home ran.

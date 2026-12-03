@@ -10,11 +10,11 @@ with open(sys.argv[1], encoding="utf-8") as output:
         if len(fields) < 5:
             continue
         if fields[-1] in samples:
-            if fields[1] != "s64" or fields[2] != "RO":
+            if fields[1] != "sint" or fields[2] != "RO":
                 raise SystemExit("sample counter has an unexpected type")
             samples[fields[-1]].append(int(fields[-2], 0))
         if fields[-1] in resets:
-            resets[fields[-1]] = fields[1] == "bit" and fields[2] == "RW"
+            resets[fields[-1]] = fields[1] == "bool" and fields[2] == "RW"
         if fields[-1].startswith("period-statistics-boundary-thread-name-41x."):
             unpublished.append(fields[-1])
 

@@ -22,9 +22,10 @@ readonly SHARD_INDEX="${SHARD_INDEX:-0}"
 
 cd -- "${LINUXCNC_DIR}"
 
-# linuxcnc-tests/resumable-stop is the longest test; it gets the first shard
-# to itself. Everything else is hashed across the remaining shards.
+# linuxcnc-tests/resumable-stop/* are the longest tests (about 2.5 minutes
+# each); spread them one per shard. Everything else is hashed across shards.
 selected=()
+resumable_index=0
 while IFS= read -r -d '' test_path; do
   name="${test_path#"${TESTS_DIR}/"}"
   [[ "${name}" == "${test_path}" ]] || name="linuxcnc-tests/${name}"
@@ -33,18 +34,17 @@ while IFS= read -r -d '' test_path; do
   case "${name}" in
     tests/build/ui/* | tests/glcanon/* | tests/halrmt/* | \
       tests/linuxcncrsh/* | tests/linuxcncrsh-tcp/* | \
-      tests/pyvcp/* | tests/tclsh-extensions/* | tests/tooldb/* | \
-      tests/tooledit/* | tests/ui-smoke/*)
+      tests/pyvcp/* | tests/tooldb/* | tests/tooledit/* | \
+      tests/ui-smoke/*)
       continue
       ;;
   esac
-  if ((SHARD_COUNT == 1)); then
-    shard=0
-  elif [[ "${name}" == linuxcnc-tests/resumable-stop/* ]]; then
-    shard=0
+  if [[ "${name}" == linuxcnc-tests/resumable-stop/* ]]; then
+    shard=$((resumable_index % SHARD_COUNT))
+    resumable_index=$((resumable_index + 1))
   else
     checksum="$(printf '%s' "${name}" | cksum)"
-    shard=$((1 + ${checksum%% *} % (SHARD_COUNT - 1)))
+    shard=$((${checksum%% *} % SHARD_COUNT))
   fi
   if ((shard == SHARD_INDEX)); then
     selected+=("${test_path}")

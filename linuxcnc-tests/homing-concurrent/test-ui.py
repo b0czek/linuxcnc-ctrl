@@ -17,24 +17,24 @@ command = linuxcnc.command()
 status = linuxcnc.stat()
 errors = linuxcnc.error_channel()
 component = hal.component("homing-concurrent-test")
-for joint in range(5):
-    component.newpin("is-unlocked-%d" % joint, hal.HAL_BIT, hal.HAL_OUT)
-component.newpin("joint-0-home-switch", hal.HAL_BIT, hal.HAL_OUT)
+for joint in range(7):
+    component.newpin("is-unlocked-%d" % joint, hal.HAL_BOOL, hal.HAL_OUT)
+component.newpin("joint-5-home-switch", hal.HAL_BOOL, hal.HAL_OUT)
 component.ready()
-for joint in range(5):
+for joint in range(7):
     signal = "homing-concurrent-test-unlocked-%d" % joint
-    hal.new_sig(signal, hal.HAL_BIT)
+    hal.new_sig(signal, hal.HAL_BOOL)
     hal.connect(
         "homing-concurrent-test.is-unlocked-%d" % joint,
         signal,
     )
     hal.connect("joint.%d.is-unlocked" % joint, signal)
-hal.new_sig("homing-concurrent-test-joint-0-home-switch", hal.HAL_BIT)
+hal.new_sig("homing-concurrent-test-joint-5-home-switch", hal.HAL_BOOL)
 hal.connect(
-    "homing-concurrent-test.joint-0-home-switch",
-    "homing-concurrent-test-joint-0-home-switch",
+    "homing-concurrent-test.joint-5-home-switch",
+    "homing-concurrent-test-joint-5-home-switch",
 )
-hal.connect("joint.0.home-sw-in", "homing-concurrent-test-joint-0-home-switch")
+hal.connect("joint.5.home-sw-in", "homing-concurrent-test-joint-5-home-switch")
 
 
 def wait(predicate, description, timeout=TIMEOUT, poll_interval=0.01):
@@ -155,24 +155,42 @@ wait(
 )
 assert state(1) == HOME_UNLOCK_WAIT and homing(1)
 
-# A per-joint homing error is also isolated from an independent home.
-component["joint-0-home-switch"] = True
-issue(lambda: command.home(0))
-wait(
-    lambda: state(0) == HOME_IDLE and not homing(0) and not status.joint[0]["homed"],
-    "joint 0 homing error cleanup",
-)
-wait_error("Cannot home while shared home switch is closed j=0")
-assert state(1) == HOME_UNLOCK_WAIT and homing(1)
-component["joint-0-home-switch"] = False
-
 # HOME ALL and synchronized groups cannot be mixed into independent homing.
 issue(lambda: command.home(-1), linuxcnc.RCS_ERROR)
 wait_error("Homing sequence not possible")
 issue(lambda: command.home(3), linuxcnc.RCS_ERROR)
 wait_error("Homing sequence not possible")
 
+# A joint whose home input may be tripped by another joint (HOME_IS_SHARED
+# or HOME_IGNORE_LIMITS) cannot start while another joint is homing.
+for joint in (5, 6):
+    issue(lambda: command.home(joint), linuxcnc.RCS_ERROR)
+    wait_error("Cannot home joint %d while joint 1 is homing" % joint)
+    assert state(joint) == HOME_IDLE and not homing(joint)
+assert state(1) == HOME_UNLOCK_WAIT and homing(1)
+
 finish_joint(1)
+
+# Upstream's closed shared home switch check still applies.
+component["joint-5-home-switch"] = True
+issue(lambda: command.home(5))
+wait(
+    lambda: state(5) == HOME_IDLE and not homing(5) and not status.joint[5]["homed"],
+    "joint 5 homing error cleanup",
+)
+wait_error("Cannot home while shared home switch is closed j=5")
+component["joint-5-home-switch"] = False
+
+# While such a joint homes, no other joint can start homing.
+for joint in (5, 6):
+    issue(lambda: command.home(joint))
+    wait_for_start(joint)
+    for other in (0, 5 if joint == 6 else 6):
+        issue(lambda: command.home(other), linuxcnc.RCS_ERROR)
+        wait_error("Cannot home joint %d while joint %d is homing" % (other, joint))
+        assert state(other) == HOME_IDLE and not homing(other)
+    finish_joint(joint)
+
 issue(lambda: command.home(0))
 wait_for_start(0)
 finish_joint(0)
@@ -202,7 +220,7 @@ wait_for_start(2)
 assert all(state(joint) == HOME_IDLE for joint in (3, 4))
 finish_joint(2, wait_for_published_completion=False)
 finish_synchronized_group()
-wait(lambda: all(status.homed[:5]), "HOME ALL completion")
+wait(lambda: all(status.homed[:7]), "HOME ALL completion")
 wait(
     lambda: status.motion_mode == linuxcnc.TRAJ_MODE_TELEOP,
     "automatic teleop transition",

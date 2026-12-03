@@ -10,13 +10,17 @@ NmlCommandCompletionTracker::NmlCommandCompletionTracker(
     : timeout_(timeout) {}
 
 void NmlCommandCompletionTracker::track(std::int32_t serial,
+                                        NmlCompletionRule rule,
                                         Completion completed, Failure failed) {
   const auto now = std::chrono::steady_clock::now();
   Pending pending{serial,
+                  rule,
                   timeout_ == std::chrono::milliseconds::zero()
                       ? std::chrono::steady_clock::time_point::max()
                       : now + timeout_,
-                  0, std::move(completed), std::move(failed)};
+                  0,
+                  std::move(completed),
+                  std::move(failed)};
   {
     std::lock_guard lock(mutex_);
     if (channel_healthy_) {
@@ -99,7 +103,29 @@ NmlCommandCompletionTracker::Resolution NmlCommandCompletionTracker::resolve(
       *reason += error.message;
     }
     if (stamped) return Resolution::Rejected;
-    if (latest_.serial != pending.serial) return Resolution::Completed;
+    if (pending.rule == NmlCompletionRule::FinishedReport) {
+      for (const auto& finished : latest_.finished) {
+        if (finished.serial != pending.serial) continue;
+        switch (finished.result) {
+          case NmlCommandEcho::Finished::Done:
+            return Resolution::Completed;
+          case NmlCommandEcho::Finished::Error:
+            return Resolution::Rejected;
+          case NmlCommandEcho::Finished::Cancelled:
+            return Resolution::Cancelled;
+          case NmlCommandEcho::Finished::None:
+            break;
+        }
+      }
+    }
+    if (latest_.serial != pending.serial) {
+      if (pending.rule == NmlCompletionRule::EchoAdvance ||
+          (pending.rule == NmlCompletionRule::IdleWhenOvertaken &&
+           latest_.idle))
+        return Resolution::Completed;
+      return now >= pending.deadline ? Resolution::TimedOut
+                                     : Resolution::Pending;
+    }
     if (latest_.state == NmlCommandEcho::State::Done)
       return Resolution::Completed;
     if (latest_.state == NmlCommandEcho::State::Error)
@@ -150,6 +176,11 @@ void NmlCommandCompletionTracker::finish(const Ready& ready) {
     case Resolution::Rejected:
       ready.pending.failed(ready.reason.empty() ? kRejectedMessage
                                                 : ready.reason);
+      break;
+    case Resolution::Cancelled:
+      ready.pending.failed(
+          "LinuxCNC dropped the command before it ran: an abort, E-stop or "
+          "machine off came first");
       break;
     case Resolution::TimedOut:
       ready.pending.failed("timed out waiting for LinuxCNC command completion");

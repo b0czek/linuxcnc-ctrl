@@ -461,6 +461,221 @@ void verify_abort_handler_errors(linuxcnc::v1::MachineService::Stub* machine) {
   (void)errors->Finish();
 }
 
+void live_require(bool condition, const char* description) {
+  if (condition) return;
+  std::cerr << "live check failed: " << description << "\n";
+  std::abort();
+}
+
+namespace {
+
+bool tool_exists(linuxcnc::v1::MachineService::Stub* machine, int tool_no) {
+  const auto status = get_status_with_retry(machine);
+  for (const auto& tool : status.status().tool_table()) {
+    if (tool.tool_no() == tool_no) return true;
+  }
+  return false;
+}
+
+void create_live_tool(linuxcnc::v1::MachineService::Stub* machine, int tool_no,
+                      int pocket_no) {
+  ExecuteCommandRequest create;
+  auto* tool = create.mutable_set_tool()->mutable_tool();
+  tool->set_tool_no(tool_no);
+  tool->set_pocket_no(pocket_no);
+  (void)execute_completed(machine, std::move(create));
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!tool_exists(machine, tool_no) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  live_require(tool_exists(machine, tool_no), "the live test tool is created");
+}
+
+// Issues a tool delete that LinuxCNC queues behind a running dwell, so that it
+// is still unresolved when the caller sends its next command.
+class QueuedToolDelete {
+ public:
+  QueuedToolDelete(linuxcnc::v1::MachineService::Stub* machine, int tool_no,
+                   const std::function<void()>& before_delete = {}) {
+    ExecuteCommandRequest dwell;
+    dwell.mutable_mdi()->set_command("G4 P1");
+    (void)execute_accepted(machine, std::move(dwell));
+    if (before_delete) before_delete();
+    worker_ = std::thread([this, machine, tool_no] {
+      ExecuteCommandRequest request;
+      request.set_wait_policy(linuxcnc::v1::WAIT_POLICY_COMPLETED);
+      request.mutable_delete_tool()->set_tool_no(tool_no);
+      grpc::ClientContext context;
+      context.set_deadline(std::chrono::system_clock::now() +
+                           std::chrono::seconds(10));
+      status_ = machine->ExecuteCommand(&context, request, &response_);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  }
+
+  const ExecuteCommandResponse& wait() {
+    worker_.join();
+    live_require(status_.ok(), "the queued tool delete RPC finishes");
+    return response_;
+  }
+
+ private:
+  std::thread worker_;
+  grpc::Status status_;
+  ExecuteCommandResponse response_;
+};
+
+}  // namespace
+
+void verify_overtaken_mdi_completion(
+    linuxcnc::v1::MachineService::Stub* machine) {
+  ExecuteCommandRequest mdi_mode;
+  mdi_mode.mutable_set_task_mode()->set_mode(linuxcnc::v1::TASK_MODE_MDI);
+  (void)execute_completed(machine, std::move(mdi_mode));
+
+  // A feed override change read while the dwell runs must not make the MDI
+  // command report done before the dwell ends.
+  const auto started = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::duration mdi_took{};
+  std::thread mdi([&] {
+    ExecuteCommandRequest dwell;
+    dwell.mutable_mdi()->set_command("G4 P1");
+    (void)execute_completed(machine, std::move(dwell));
+    mdi_took = std::chrono::steady_clock::now() - started;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  ExecuteCommandRequest feed;
+  feed.mutable_set_feed_rate()->set_scale(1.0);
+  (void)execute_completed(machine, std::move(feed));
+  mdi.join();
+  live_require(mdi_took >= std::chrono::milliseconds(900),
+               "an overtaken MDI command completes only after it ran");
+}
+
+void verify_task_queued_command_ordering(
+    linuxcnc::v1::MachineService::Stub* machine) {
+  constexpr int kMissingTool = 9999;
+  constexpr int kLiveTool = 78;
+  constexpr int kLivePocket = 44;
+
+  // The next command waits for the queued command, so a refusal is reported
+  // by the command that was refused.
+  {
+    QueuedToolDelete refused(machine, kMissingTool);
+    ExecuteCommandRequest next;
+    next.mutable_set_debug_level()->set_level(0);
+    const auto next_response = execute_completed(machine, std::move(next));
+    live_require(next_response.status() == linuxcnc::v1::RCS_STATUS_DONE,
+                 "the command after a refused command succeeds");
+    const auto& response = refused.wait();
+    live_require(response.status() == linuxcnc::v1::RCS_STATUS_ERROR,
+                 "the refused tool delete reports its own failure");
+    live_require(response.error().message() ==
+                     "can't delete tool 9999: it is not in the tool table",
+                 "the refusal carries the error LinuxCNC raised running it");
+  }
+
+  // Abort passes the hold. It discards the queued delete, which must not be
+  // reported as done, and cancels the MDI command held behind it, which must
+  // not run after the abort.
+  create_live_tool(machine, kLiveTool, kLivePocket);
+  {
+    QueuedToolDelete overtaken(machine, kLiveTool);
+    ExecuteCommandResponse held_response;
+    grpc::Status held_status;
+    std::thread held([&] {
+      ExecuteCommandRequest request;
+      request.set_wait_policy(linuxcnc::v1::WAIT_POLICY_COMPLETED);
+      request.mutable_mdi()->set_command("G4 P0.2");
+      grpc::ClientContext context;
+      context.set_deadline(std::chrono::system_clock::now() +
+                           std::chrono::seconds(10));
+      held_status = machine->ExecuteCommand(&context, request, &held_response);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    ExecuteCommandRequest abort;
+    abort.mutable_abort_task();
+    const auto started = std::chrono::steady_clock::now();
+    (void)execute_accepted(machine, std::move(abort));
+    live_require(std::chrono::steady_clock::now() - started <
+                     std::chrono::milliseconds(500),
+                 "abort is not delayed by the queued command");
+    const auto& response = overtaken.wait();
+    live_require(
+        response.status() == linuxcnc::v1::RCS_STATUS_ERROR &&
+            response.error().message().find("dropped") != std::string::npos,
+        "a delete discarded by abort is reported as dropped");
+    live_require(tool_exists(machine, kLiveTool),
+                 "the discarded delete left the tool in place");
+    held.join();
+    live_require(held_status.ok(), "the held MDI command is answered");
+    live_require(
+        held_response.status() == linuxcnc::v1::RCS_STATUS_ERROR &&
+            held_response.error().message().find(
+                "cancelled before reaching LinuxCNC") != std::string::npos,
+        "abort cancels the command held behind the queued delete");
+  }
+
+  // E-stop passes the hold in the same way.
+  {
+    QueuedToolDelete overtaken(machine, kLiveTool);
+    ExecuteCommandRequest estop;
+    estop.mutable_set_state()->set_state(linuxcnc::v1::TASK_STATE_ESTOP);
+    const auto started = std::chrono::steady_clock::now();
+    (void)execute_accepted(machine, std::move(estop));
+    live_require(std::chrono::steady_clock::now() - started <
+                     std::chrono::milliseconds(500),
+                 "E-stop is not delayed by the queued command");
+    const auto& response = overtaken.wait();
+    live_require(
+        response.status() == linuxcnc::v1::RCS_STATUS_ERROR &&
+            response.error().message().find("dropped") != std::string::npos,
+        "a delete discarded by E-stop is reported as dropped");
+    live_require(tool_exists(machine, kLiveTool),
+                 "the delete discarded by E-stop left the tool in place");
+  }
+  for (const auto state :
+       {linuxcnc::v1::TASK_STATE_ESTOP_RESET, linuxcnc::v1::TASK_STATE_ON}) {
+    ExecuteCommandRequest request;
+    request.mutable_set_state()->set_state(state);
+    (void)execute_completed(machine, std::move(request));
+  }
+  ExecuteCommandRequest mdi_mode;
+  mdi_mode.mutable_set_task_mode()->set_mode(linuxcnc::v1::TASK_MODE_MDI);
+  (void)execute_completed(machine, std::move(mdi_mode));
+
+  // A command queued during a pause cannot finish until Resume, so Resume has
+  // to pass the hold. The delete stays queued in LinuxCNC, runs afterwards and
+  // is reported done, although Resume was read after it.
+  {
+    QueuedToolDelete paused(machine, kLiveTool, [machine] {
+      ExecuteCommandRequest pause;
+      pause.mutable_pause_program();
+      (void)execute_accepted(machine, std::move(pause));
+    });
+    ExecuteCommandRequest resume;
+    resume.mutable_resume_program();
+    const auto started = std::chrono::steady_clock::now();
+    (void)execute_accepted(machine, std::move(resume));
+    live_require(std::chrono::steady_clock::now() - started <
+                     std::chrono::milliseconds(500),
+                 "Resume is not delayed by the queued command");
+    const auto& response = paused.wait();
+    live_require(response.status() == linuxcnc::v1::RCS_STATUS_DONE,
+                 "a delete overtaken by Resume is reported done once it ran");
+  }
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (tool_exists(machine, kLiveTool) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  live_require(!tool_exists(machine, kLiveTool),
+               "the delete reported done removed the tool");
+}
+
 void verify_priority_admission(linuxcnc::v1::MachineService::Stub* machine) {
   constexpr int kSubmitters = 256;
   std::atomic<int> ready{0};

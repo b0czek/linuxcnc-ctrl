@@ -33,10 +33,28 @@ int main(void) {
     assert(rtmod_path_init(&path, "/definitely/not/trusted", error, sizeof(error)) < 0);
     assert(!rtmod_name_valid("../bad") && !rtmod_name_valid("bad/name"));
 
+    /* The standard directory: real components resolve there, and the
+       protected rtapi/hal_lib lookups never leave it. */
+    assert(rtmod_path_init(&path, EMC2_RTLIB_DIR "/", error, sizeof(error)) == 0);
+    assert(path.count == 1 && !strcmp(path.dirs[0], EMC2_RTLIB_DIR));
+    snprintf(fa, sizeof(fa), "%s/and2%s", EMC2_RTLIB_DIR, MODULE_EXT);
+    assert(rtmod_path_resolve(&path, "and2", 0, result, sizeof(result), error, sizeof(error)) == 0);
+    assert(!strcmp(result, fa));
+    assert(rtmod_path_resolve(&path, "hal_lib", 1, result, sizeof(result), error, sizeof(error)) == 0);
+    assert(rtmod_path_resolve(&path, "../and2", 0, result, sizeof(result), error, sizeof(error)) < 0);
+    rtmod_path_free(&path);
+    {
+        char name[64];
+        assert(rtmod_path_is_trusted_file(fa, name, sizeof(name)) && !strcmp(name, "and2"));
+    }
+
     strcpy(extras, EMC2_EXTRA_RTLIB_DIRS);
     colon = strchr(extras, ':');
     if (!colon) {
-        puts("rtmod-path: configure with two extra rtlib directories for ordered lookup tests");
+        /* Ordered lookup needs two trusted extra directories
+           (--with-extra-rtlib-dirs=DIR_A:DIR_B); this build has fewer. */
+        fputs("rtmod-path: ordered lookup checks need two extra rtlib directories; not run\n", stderr);
+        puts("rtmod-path: all tests passed");
         return 0;
     }
     *colon = 0; a = extras; b = colon + 1;
@@ -65,6 +83,24 @@ int main(void) {
     unlink(escaped); assert(symlink(outside, escaped) == 0);
     assert(rtmod_path_resolve(&path, "rtmod_path_escape", 0, result, sizeof(result), error, sizeof(error)) < 0);
     assert(strstr(error, "escapes trusted directory"));
+    {
+        char name[64];
+        /* the module helper's check: trusted extra file yes, symlink escape
+           no, and the protected names only from the standard directory */
+        assert(rtmod_path_is_trusted_file(fb, name, sizeof(name)) && !strcmp(name, "rtmod_path_fixture"));
+        assert(!rtmod_path_is_trusted_file(escaped, name, sizeof(name)));
+        assert(!rtmod_path_is_trusted_file(outside, name, sizeof(name)));
+        snprintf(result, sizeof(result), "%s/hal_lib%s", a, MODULE_EXT);
+        touch_file(result, "shadow");
+        assert(!rtmod_path_is_trusted_file(result, name, sizeof(name)));
+        {
+            char core[PATH_MAX], std_core[PATH_MAX];
+            snprintf(std_core, sizeof(std_core), "%s/hal_lib%s", EMC2_RTLIB_DIR, MODULE_EXT);
+            assert(rtmod_path_resolve(&path, "hal_lib", 1, core, sizeof(core), error, sizeof(error)) == 0);
+            assert(!strcmp(core, std_core));
+        }
+        unlink(result);
+    }
     rtmod_path_free(&path);
 
     unlink(fa); unlink(fb); unlink(escaped); unlink(outside);

@@ -292,9 +292,6 @@ class MachineServiceImpl final : public MachineService::CallbackService,
       case ExecuteCommandRequest::kTaskPlanSynch:
         command.kind = NmlCommandKind::TaskPlanSynch;
         break;
-      case ExecuteCommandRequest::kResetInterpreter:
-        command.kind = NmlCommandKind::ResetInterpreter;
-        break;
       case ExecuteCommandRequest::kProgramOpen:
         command.kind = NmlCommandKind::ProgramOpen;
         if (!workspaces_ ||

@@ -62,7 +62,7 @@ c.state(linuxcnc.STATE_ON); done()
 c.teleop_enable(0); done()
 if case != 'fault':
     acquire('joint.0')
-if case not in ('fault', 'joghome'):
+if case not in ('fault', 'joghome', 'slowtask'):
     acquire('joint.1')
 if case == 'joghome':
     c.set_joint_availability(1, True)
@@ -70,6 +70,12 @@ if case == 'joghome':
     pin('joint.1.availability-ack', 1)
     wait(lambda: hal.get_value('joint.1.index-enable'), 'runtime homing index')
     pin('joint.1.index-enable', 0)
+    done()
+if case == 'slowtask':
+    # an unhomed joint is homed when acquired at runtime
+    c.set_joint_availability(1, True)
+    wait(lambda: hal.get_value('joint.1.availability-request'), 'runtime acquisition')
+    pin('joint.1.availability-ack', 1)
     done()
 c.home(2); done()
 wait(lambda: s.homed[2], 'home ordinary joint')

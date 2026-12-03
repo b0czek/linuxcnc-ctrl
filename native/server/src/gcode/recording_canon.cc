@@ -22,6 +22,7 @@ struct Session::Impl {
   EmcPose position{};
   EmcPose probe_position{};
   CANON_UNITS units = CANON_UNITS_INCHES;
+  int axis_mask = 0x7;
   std::vector<CANON_TOOL_TABLE> tools;
   std::size_t max_events = 0;
   std::size_t max_bytes = 0;
@@ -174,6 +175,7 @@ Session::Session(SessionConfig config) : impl(std::make_unique<Impl>()) {
   assert(!active_session && "recording canon Sessions may not overlap");
   active_session = impl.get();
   impl->units = config.units;
+  impl->axis_mask = config.axis_mask;
   impl->tools = std::move(config.tools);
   impl->max_events = config.max_events;
   impl->max_bytes = config.max_bytes;
@@ -320,6 +322,9 @@ void SET_XY_ROTATION(double degrees) {
   recording::record(recording::XyRotation{degrees});
 }
 
+void HOME_CYCLE() {}
+void HOME_CYCLE_JOINT(int) {}
+
 void CANON_UPDATE_END_POINT(double x, double y, double z, double a, double b,
                             double c, double u, double v, double w) {
   recording::active().position = recording::pose(x, y, z, a, b, c, u, v, w);
@@ -337,7 +342,8 @@ void SET_TRAVERSE_RATE(double rate) {
 void SET_FEED_REFERENCE(CANON_FEED_REFERENCE) {}
 void SET_FEED_MODE(int, int) {}
 
-void SET_MOTION_CONTROL_MODE(CANON_MOTION_MODE mode, double tolerance) {
+void SET_MOTION_CONTROL_MODE(CANON_MOTION_MODE mode, double tolerance, int,
+                             double) {
   auto& state = recording::active();
   state.motion_mode = mode;
   state.motion_tolerance = tolerance;
@@ -384,7 +390,7 @@ void SET_SPINDLE_SPEED(int spindle, double speed) {
     recording::active().spindle_speed[spindle] = speed;
 }
 
-void STOP_SPINDLE_TURNING(int spindle) {
+void STOP_SPINDLE_TURNING(int spindle, int) {
   if (recording::valid_spindle(spindle))
     recording::active().spindle_direction[spindle] = CANON_STOPPED;
 }
@@ -429,6 +435,7 @@ void DISABLE_FEED_OVERRIDE() {}
 void ENABLE_FEED_OVERRIDE() {}
 void DISABLE_SPEED_OVERRIDE(int) {}
 void ENABLE_SPEED_OVERRIDE(int) {}
+void LOCK_SPEED_OVERRIDE(int) {}
 void DISABLE_FEED_HOLD() {}
 void ENABLE_FEED_HOLD() {}
 void FLOOD_OFF() { recording::active().flood = false; }
@@ -472,6 +479,8 @@ double GET_EXTERNAL_ANGLE_UNITS() { return 1.0; }
 CANON_UNITS GET_EXTERNAL_LENGTH_UNIT_TYPE() {
   return recording::active().units;
 }
+double GET_EXTERNAL_AXIS_MAX_VELOCITY(int) { return 0.0; }
+double GET_EXTERNAL_SPINDLE_MAX_VELOCITY(int) { return 0.0; }
 double GET_EXTERNAL_FEED_RATE() { return recording::active().feed_rate; }
 double GET_EXTERNAL_TRAVERSE_RATE() {
   return recording::active().traverse_rate;
@@ -481,6 +490,8 @@ int GET_EXTERNAL_MIST() { return recording::active().mist; }
 CANON_MOTION_MODE GET_EXTERNAL_MOTION_CONTROL_MODE() {
   return recording::active().motion_mode;
 }
+int GET_EXTERNAL_KINS_TYPE() { return 0; }
+int GET_EXTERNAL_KINS_TYPE_FLAGS(int) { return -1; }
 double GET_EXTERNAL_MOTION_CONTROL_TOLERANCE() {
   return recording::active().motion_tolerance;
 }
@@ -585,7 +596,7 @@ int GET_EXTERNAL_DIGITAL_INPUT(int, int default_value) { return default_value; }
 double GET_EXTERNAL_ANALOG_INPUT(int, double default_value) {
   return default_value;
 }
-int GET_EXTERNAL_AXIS_MASK() { return 7; }
+int GET_EXTERNAL_AXIS_MASK() { return recording::active().axis_mask; }
 
 int USER_DEFINED_FUNCTION_ADD(USER_DEFINED_FUNCTION_TYPE function, int index) {
   if (index < 0 || index >= USER_DEFINED_FUNCTION_NUM) return -1;
@@ -604,4 +615,5 @@ void CANON_ERROR(const char*, ...) {}
 int GET_EXTERNAL_OFFSET_APPLIED() { return 0; }
 EmcPose GET_EXTERNAL_OFFSETS() { return {}; }
 void UPDATE_TAG(const StateTag&) {}
+void SELECT_KINS_TYPE(int) {}
 void INTERP_ABORT(int, const char*) {}

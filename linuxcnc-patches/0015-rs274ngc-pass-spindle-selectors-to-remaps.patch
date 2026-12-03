@@ -9,7 +9,7 @@ Subject: [PATCH] rs274ngc: pass spindle selectors to remaps
  2 files changed, 21 insertions(+), 6 deletions(-)
 
 diff --git a/docs/src/remap/remap.adoc b/docs/src/remap/remap.adoc
-index b263f1e959..5bb208e611 100644
+index 642e4c7..e332924 100644
 --- a/docs/src/remap/remap.adoc
 +++ b/docs/src/remap/remap.adoc
 @@ -324,7 +324,7 @@ there is the somewhat easier way of <<remap:python-o-word-procs,calling Python f
@@ -41,10 +41,10 @@ index b263f1e959..5bb208e611 100644
  `>`::
    The `>` (greater-than) character specifies that the current feed must be greater than zero,
 diff --git a/src/emc/rs274ngc/interp_remap.cc b/src/emc/rs274ngc/interp_remap.cc
-index c33df5a316..b13bdc0a5e 100644
+index 286ee98..cf192c1 100644
 --- a/src/emc/rs274ngc/interp_remap.cc
 +++ b/src/emc/rs274ngc/interp_remap.cc
-@@ -206,6 +206,7 @@ int Interp::convert_remapped_code(block_pointer /*block*/,
+@@ -204,6 +204,7 @@ int Interp::convert_remapped_code(block_pointer /*block*/,
  // 4. handle '>' as to require a positive feed.
  // 5. handle '^' as to require a positive speed.
  // 6. handle 'N' as to add the line number.
@@ -52,7 +52,7 @@ index c33df5a316..b13bdc0a5e 100644
  //
  // return INTERP_ERROR and propagate appropriate message if any errors so far
  // else return INTERP_OK
-@@ -332,6 +333,10 @@ int Interp::add_parameters(setup_pointer settings,
+@@ -330,6 +331,10 @@ int Interp::add_parameters(setup_pointer settings,
  	case 'x' : PARAM('x',"x",block->x_flag,block->x_number); break;
  	case 'y' : PARAM('y',"y",block->y_flag,block->y_number); break;
  	case 'z' : PARAM('z',"z",block->z_flag,block->z_number); break;
@@ -63,7 +63,7 @@ index c33df5a316..b13bdc0a5e 100644
  	case '-' : break; // ignore - backwards compatibility
  	default: ;
  	}
-@@ -367,10 +372,12 @@ int Interp::add_parameters(setup_pointer settings,
+@@ -365,10 +370,12 @@ int Interp::add_parameters(setup_pointer settings,
      }
  
      // ^...require positive speed
@@ -79,7 +79,7 @@ index c33df5a316..b13bdc0a5e 100644
          }
          else {
              tail += "S>0,";
-@@ -461,7 +468,7 @@ int Interp::parse_remap(const char *inistring, int lineno)
+@@ -459,7 +466,7 @@ int Interp::parse_remap(const char *inistring, int lineno)
  	}
  	if (!strncasecmp(kw,"argspec",kwlen)) {
  	    size_t pos = strspn (arg,

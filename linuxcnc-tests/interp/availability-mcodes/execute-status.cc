@@ -3,6 +3,9 @@
 #include <cassert>
 #include <cstdlib>
 int _task = 0;
+// taskclass.o reports tool-table errors to the operator; milltask and rs274
+// provide this, a standalone interpreter driver has to.
+int emcOperatorError(const char *, ...) { return 0; }
 InterpBase *pinterp;
 int main(int argc, char **argv) {
     assert(argc == 4);

@@ -98,14 +98,16 @@ c.mdi('M55 P1')
 wait(lambda: not hal.get_value('joint.1.availability-request'), 'MDI M55')
 pin('joint.1.availability-ack', 0); done()
 c.mode(linuxcnc.MODE_AUTO); done()
-# Abort must terminate AUTO at the barrier, both before ACK and during homing.
-for during_home in (False, True):
+# Abort must terminate AUTO at the barrier, both before ACK and during homing;
+# Machine Off cancels acquisition homing the same way.
+for during_home, cancel in ((False, c.abort), (True, c.abort),
+                            (True, lambda: c.state(linuxcnc.STATE_OFF))):
     run('homing.ngc')
     wait(lambda: hal.get_value('joint.2.availability-request'), 'abort AUTO request')
     if during_home:
         pin('joint.2.availability-ack', 1)
         wait(lambda: abs(hal.get_value('joint.2.vel-cmd')) > .1, 'AUTO homing motion')
-    c.abort()
+    cancel()
     wait(lambda: not hal.get_value('joint.2.availability-request'), 'AUTO abort output')
     pin('joint.2.availability-ack', 0)
     done(); idle()
@@ -136,6 +138,75 @@ for state, switch in [(7,1),(10,0),(12,1)]:
     pin('joint.2.home-sw-in',switch)
 done(); idle()
 assert s.joint[2]['available'] and abs(s.joint_position[0]-5)<.001
+# Stop during M54 acquisition homing behaves like Stop during G28.2: it is
+# accepted, stays STOPPING until homing ends, and holds the next block.
+c.mode(linuxcnc.MODE_MDI); done()
+c.mdi('M55 P2')
+wait(lambda: not hal.get_value('joint.2.availability-request'), 'release Z')
+pin('joint.2.availability-ack', 0); done()
+assert not s.joint[2]['homed']
+pin('joint.2.home-sw-in', 0)
+c.mode(linuxcnc.MODE_AUTO); done()
+run('homing.ngc')
+wait(lambda: hal.get_value('joint.2.availability-request'), 'Stop M54 request')
+pin('joint.2.availability-ack', 1)
+wait(lambda: s.exec_state == getattr(linuxcnc, 'EXEC_WAITING_FOR_HOMING', 12) and
+     s.joint[2]['homing'], 'M54 queued homing cycle')
+c.program_stop()
+wait(lambda: s.stop_state == linuxcnc.STOP_STOPPING, 'Stop during M54 homing')
+for state, switch in [(7,1),(10,0),(12,1)]:
+    wait(lambda: hal.get_value('joint.2.home-state') == state, 'stopping home phase')
+    assert s.stop_state == linuxcnc.STOP_STOPPING, 'Stop ended before homing'
+    pin('joint.2.home-sw-in',switch)
+wait(lambda: s.stop_state == linuxcnc.STOP_STOPPED, 'Stop after M54 homing')
+assert s.joint[2]['available'] and s.task_mode == linuxcnc.MODE_AUTO
+time.sleep(.1); s.poll()
+assert abs(s.joint_position[0]-4)<.001, 'continued after M54 while stopped'
+c.auto(linuxcnc.AUTO_RESUME)
+idle()
+assert abs(s.joint_position[0]-5)<.001
+# Stop or Pause before the ACK of an unhomed joint: the handshake already
+# under way runs to its ACK first (Stop stays STOPPING until then), but like
+# a queued G28.2 the acquisition home starts only after Resume. Time held
+# exceeds AVAILABILITY_TIMEOUT, which does not run then.
+for hold in (c.program_stop, lambda: c.auto(linuxcnc.AUTO_PAUSE)):
+    c.mode(linuxcnc.MODE_MDI); done()
+    c.mdi('M55 P2')
+    wait(lambda: not hal.get_value('joint.2.availability-request'), 'release Z before hold')
+    pin('joint.2.availability-ack', 0); done()
+    pin('joint.2.home-sw-in', 0)
+    c.mode(linuxcnc.MODE_AUTO); done()
+    run('homing.ngc')
+    wait(lambda: hal.get_value('joint.2.availability-request'), 'held M54 request')
+    hold()
+    if hold == c.program_stop:
+        wait(lambda: s.stop_state == linuxcnc.STOP_STOPPING
+             and s.hold_wait == linuxcnc.HOLD_WAIT_AVAILABILITY, 'Stop before ACK')
+        time.sleep(.3); s.poll()
+        assert s.stop_state == linuxcnc.STOP_STOPPING, 'Stop did not wait for the ACK'
+    else:
+        wait(lambda: s.interp_state == linuxcnc.INTERP_PAUSED
+             and s.hold_wait == linuxcnc.HOLD_WAIT_AVAILABILITY, 'Pause before ACK')
+    pin('joint.2.availability-ack', 1)
+    if hold == c.program_stop:
+        wait(lambda: s.stop_state == linuxcnc.STOP_STOPPED, 'Stop after ACK')
+    wait(lambda: s.hold_wait == linuxcnc.HOLD_WAIT_NONE, 'hold wait after ACK')
+    time.sleep(2.5); s.poll()
+    assert not s.joint[2]['homing'] and hal.get_value('joint.2.home-state') == 0, \
+        'acquisition homing started while held'
+    assert abs(hal.get_value('joint.2.vel-cmd')) < 1e-9, 'Z moved while held'
+    assert s.joint[2]['availability_fault'] == 0, 'acquisition timed out while held'
+    assert hal.get_value('joint.2.availability-request')
+    assert not s.joint[2]['available']
+    assert abs(s.joint_position[0]-4)<.001, 'continued after M54 while held'
+    c.auto(linuxcnc.AUTO_RESUME)
+    for state, switch in [(7,1),(10,0),(12,1)]:
+        wait(lambda: hal.get_value('joint.2.home-state') == state, 'home phase after Resume')
+        assert abs(s.joint_position[0]-4)<.001, 'continued before homing finished'
+        pin('joint.2.home-sw-in',switch)
+    idle()
+    assert s.joint[2]['available'] and abs(s.joint_position[0]-5)<.001
+    assert s.stop_state == linuxcnc.STOP_IDLE and not s.task_paused
 run('timeout.ngc')
 wait(lambda: s.spindle[0]['availability_fault'] != 0, 'timeout propagation')
 assert abs(s.joint_position[0]-6)<.001, 'continued after failed acquisition'
