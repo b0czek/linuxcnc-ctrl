@@ -21,9 +21,10 @@ before, a full entry failed the parse. The preview's lathe tool shape
 reads diameter, angles and orientation by position, not as the last
 four fields. The tool-table default moves into upstream's
 CANON_TOOL_TABLE_INIT, and the deleted EMC_TOOL_STAT::operator= is not
-restored. tests/tool-wear-task covers the task path on a lathe, the
-db-g10-offset test covers G10 L3 notifying a v2.2 db program, and a
-renderer test covers wear in the preview.
+restored. tests/tool-wear-task covers the task path on a lathe, and a
+renderer test covers wear in the preview. Tool database program code
+stays as upstream has it (protocol v2.1), since the tool CRUD patch
+makes task refuse [EMCIO]DB_PROGRAM.
 
 Fixes from review of the port:
 
@@ -41,18 +42,16 @@ Fixes from review of the port:
 - M61 with cutter radius compensation on is refused before any state
   changes, as M6 is.
 - A tool line may hold at most 510 characters before its newline.
-  Loading a table, reading an entry, reading a database reply,
-  formatting, saving and notifying a database program refuse a longer
-  line with an error instead of cutting a number short; the formatter no
-  longer overruns its buffer. A table loaded with refused lines is not
-  saved over until it is reloaded without them.
-- A tool edit whose save or database notification fails is rolled back
-  in memory.
+  Loading a table, reading an entry, formatting and saving refuse a
+  longer line with an error instead of cutting a number short; the
+  formatter no longer overruns its buffer. A table loaded with refused
+  lines is not saved over until it is reloaded without them.
+- A tool edit whose save fails is rolled back in memory.
 - GET_EXTERNAL_TOOL_TABLE returns an initialized entry for an
   out-of-range index.
 - The preview clears its stored tool offset between parses.
-- New tests: tool-wear-abort, tool-wear-restart, interp/tool-line-length
-  and tooldb/db-line-length, with more cases in the existing ones. The
+- New tests: tool-wear-abort, tool-wear-restart and
+  interp/tool-line-length, with more cases in the existing ones. The
   G-code documentation states that G10 L10/L11 set geometry without
   regard to stored wear and that nothing is applied after a restart
   until G43, M6 or M61.
@@ -64,9 +63,7 @@ Fixes from review of the port:
  docs/src/gcode/m-code.adoc                    |  13 +-
  docs/src/gcode/overview.adoc                  |  15 +-
  docs/src/gcode/tool-compensation.adoc         |  28 ++-
- docs/src/tooldatabase/tooldatabase.adoc       |   7 +-
  lib/python/rs274/glcanon_scene.py             |   4 +-
- lib/python/tooldb.py                          |   2 +-
  src/emc/ini/linuxcnc_check_ini.py             |   1 -
  src/emc/ini/update_ini.py                     |   1 -
  src/emc/nml_intf/canon.hh                     |   8 +-
@@ -89,11 +86,10 @@ Fixes from review of the port:
  src/emc/task/emccanon.cc                      |  61 ++++--
  src/emc/task/emctask.cc                       |   4 +
  src/emc/task/emctaskmain.cc                   |  31 ++-
- src/emc/task/taskclass.cc                     | 113 ++++++++---
+ src/emc/task/taskclass.cc                     | 106 ++++++++--
  src/emc/task/taskclass.hh                     |   7 +-
  src/emc/tooldata/tooldata.hh                  |   4 +-
  src/emc/tooldata/tooldata_common.cc           | 184 +++++++++++++-----
- src/emc/tooldata/tooldata_db.cc               |  77 +++++---
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  29 ++-
  tests/ccomp/lathe-comp/expected               |   4 +
  tests/ccomp/mill-g90g91g92/expected           |   1 +
@@ -116,7 +112,7 @@ Fixes from review of the port:
  tests/toolchanger/m61/test-ui.py              |  28 ++-
  .../nonrandom/expected-gcode-output           |  12 +-
  .../random/expected-gcode-output              |  12 +-
- 59 files changed, 941 insertions(+), 286 deletions(-)
+ 56 files changed, 880 insertions(+), 254 deletions(-)
 
 diff --git a/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini b/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini
 index 37daf10..bbcdfc2 100644
@@ -465,38 +461,6 @@ index 1a64946..4959eda 100644
  LinuxCNC can pull tooldata updates from the data source by UI (user-interface) commands (Python example: `linuxcnc.command().load_tool_table()`) or by the G-code: `G10L0`.
  
  .Random Location Tool Changers
-diff --git a/docs/src/tooldatabase/tooldatabase.adoc b/docs/src/tooldatabase/tooldatabase.adoc
-index 0fab019..04d7c54 100644
---- a/docs/src/tooldatabase/tooldatabase.adoc
-+++ b/docs/src/tooldatabase/tooldatabase.adoc
-@@ -32,15 +32,16 @@ The *db_program* may be implemented in any language currently supported in Linux
- as long as it conforms to the interface messages received on stdin and replied on stdout.
- A *db_program* could manage data from a flat file, a relational database (SQLite for example), or other data sources.
- 
--=== *db_program* operation (v2.1)
-+=== *db_program* operation (v2.2)
- 
- When a *db_progam* is specified, operation is as follows:
- 
- . At startup, LinuxCNC starts the *db_program* and connects to its stdin and stdout.
--. The *db_program* must respond by writing a single line acknowledgement consisting of a version string (e.g., "v2.1").
-+. The *db_program* must respond by writing a single line acknowledgement consisting of the version string "v2.2".
-   No tools will be available if the version is not compatible with the LinuxCNC database interface version.
- . Upon a successful acknowledgement, LinuxCNC issues a 'g' (*get*) command to request all tools.
-   The *db_program* must respond with a sequence of replies to identify each available tool.
-+  Each reply line may be at most 510 characters long, not counting its newline; a longer reply is refused and that tool is left out of the tool data.
-   The textual reply format is identical to the text line format used in conventional tool table files.
-   A final response of "FINI" terminates the reply.
- . The *db_program* then enters an event wait loop to receive commands that indicate that tool data has been changed by LinuxCNC.
-@@ -56,7 +57,7 @@ The "'NAK'" message signifies a lack of synchronization between the *db_program*
- 
- The commands issued for tool data changes are:
- 
--* "p" put data changes caused by G10L1, G10L10, G10L11 G-codes.  The tool data line will include all elements of a tool table text line.
-+* "p" put data changes caused by G10L1, G10L3, G10L10, G10L11 G-codes.  The tool data line will include all elements of a tool table text line, including wear fields.
- * "l" spindle_load (T__n__M6). The tool data line includes only the 'T' and 'P' items identifying the relevant tool number and pocket number.
- * "u" spindle_unload (T0M6).  The tool data line includes only the 'T' and 'P' items identifying the relevant tool number and pocket number.
- 
 diff --git a/lib/python/rs274/glcanon_scene.py b/lib/python/rs274/glcanon_scene.py
 index 72c5160..4db7b53 100644
 --- a/lib/python/rs274/glcanon_scene.py
@@ -512,19 +476,6 @@ index 72c5160..4db7b53 100644
          w = 3/8.
          radius = ctx.to_internal_linear_unit(diameter) / 2.
          mvp = ctx.mv.mvp()
-diff --git a/lib/python/tooldb.py b/lib/python/tooldb.py
-index 8ce720a..55a5dfe 100644
---- a/lib/python/tooldb.py
-+++ b/lib/python/tooldb.py
-@@ -8,7 +8,7 @@ import traceback
- #  2) all writes to stdout go to host
- #     (caller: use stderr for debug prints)
- #-----------------------------------------------------------
--DB_VERSION = 'v2.1'
-+DB_VERSION = 'v2.2'
- 
- #-----------------------------------------------------------
- # functions for import by user
 diff --git a/src/emc/ini/linuxcnc_check_ini.py b/src/emc/ini/linuxcnc_check_ini.py
 index 79acb0b..d780715 100755
 --- a/src/emc/ini/linuxcnc_check_ini.py
@@ -1575,7 +1526,7 @@ index 3e73c7b..ec76402 100644
  
  	    emcAbortCleanup(EMC_ABORT::MOTION_OR_IO_RCS_ERROR);
 diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
-index 6694667..0d076c8 100644
+index 6694667..1d72ad6 100644
 --- a/src/emc/task/taskclass.cc
 +++ b/src/emc/task/taskclass.cc
 @@ -114,12 +114,44 @@ int emcToolPrepare(int tool) { return task_methods->emcToolPrepare(tool); }
@@ -1756,36 +1707,22 @@ index 6694667..0d076c8 100644
      tdata.diameter = d;
      tdata.frontangle = f;
      tdata.backangle = b;
-@@ -583,17 +633,24 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset, double di
-     if (tooldata_put(tdata,idx) != IDX_OK) {
+@@ -584,7 +634,13 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset, double di
          UNEXPECTED_MSG;
      }
--    if (0 != tooldata_save(tooltable_filename)) {
+     if (0 != tooldata_save(tooltable_filename)) {
 -        emcioStatus.status = RCS_STATUS::ERROR;
--    }
--    if (db_mode == tooldb_t::DB_ACTIVE) {
-+    bool stored = (0 == tooldata_save(tooltable_filename));
-+    if (stored && db_mode == tooldb_t::DB_ACTIVE) {
-         // tooldata_save() does not write tool table entries in db mode,
-         // so the db_program must be notified to persist the new offsets
-         int pno = idx; // for random_toolchanger
-         if (!random_toolchanger) { pno = tdata.pocketno; }
-         if (tooldata_db_notify(TOOL_OFFSET,toolno,pno,tdata)) {
-+            stored = false;
-+        }
-+    }
-+    if (!stored) {
 +        // what could not be stored is not kept: the table in memory goes
-+        // back to what the file (or the db program) still has
++        // back to what the file still has
 +        if (tooldata_put(previous,idx) != IDX_OK) {
-             UNEXPECTED_MSG;
-         }
++            UNEXPECTED_MSG;
++        }
 +        emcOperatorError("tool %d: offsets not stored, tool table unchanged", toolno);
 +        return -1;
      }
- 
-     return 0;
-@@ -608,7 +665,10 @@ int Task::emcToolSetNumber(int number)//EMC_TOOL_SET_NUMBER
+     if (db_mode == tooldb_t::DB_ACTIVE) {
+         // tooldata_save() does not write tool table entries in db mode,
+@@ -608,7 +664,10 @@ int Task::emcToolSetNumber(int number)//EMC_TOOL_SET_NUMBER
      if (tooldata_get(&tdata,idx) != IDX_OK) {
          UNEXPECTED_MSG;
      }
@@ -1797,7 +1734,7 @@ index 6694667..0d076c8 100644
  
      idx=0; // update spindle (fix legacy behavior)
      if (tooldata_get(&tdata,idx) != IDX_OK) {
-@@ -667,13 +727,20 @@ int Task::read_tool_inputs(void)
+@@ -667,13 +726,20 @@ int Task::read_tool_inputs(void)
               emcioStatus.tool.toolFromPocket = hal_set_si32(iocontrol_data->tool_from_pocket, 0);
          }
          hal_set_si32(iocontrol_data->tool_number, emcioStatus.tool.toolInSpindle); //likewise in HAL
@@ -2166,138 +2103,6 @@ index 3447f4d..ceefe9b 100644
 +    }
      return 0;
  } //tooldata_save()
-diff --git a/src/emc/tooldata/tooldata_db.cc b/src/emc/tooldata/tooldata_db.cc
-index 4a5f885..963f4a5 100644
---- a/src/emc/tooldata/tooldata_db.cc
-+++ b/src/emc/tooldata/tooldata_db.cc
-@@ -27,7 +27,7 @@
- #include "tooldata.hh"
- #include <sys/poll.h>
- 
--#define DB_VERSION "v2.1"
-+#define DB_VERSION "v2.2"
- #define MAX_DB_PROGRAM_ARGS 10
- #define UNEXPECTED_MSG fprintf(stderr,"UNEXPECTED %s %d\n",__FILE__,__LINE__);
- 
-@@ -145,32 +145,53 @@ static int send_request(char *cmd)
-     return 0;
- } // send_request()
- 
-+// read_reply(): a reply too long for a tool line, consumed and refused
-+#define READ_REPLY_REFUSED (-2)
-+
- static int read_reply(char reply[],int len)
- {
--    char buffer[CANON_TOOL_ENTRY_LEN];
-+    // The reply pipe is in packet mode (O_DIRECT): a read() returns one
-+    // packet, one write() of the db program, and discards what does not fit
-+    // the buffer. So read into a buffer that holds any packet, then refuse
-+    // a reply too long for a tool line instead of cutting it. A write longer
-+    // than PIPE_BUF arrives as several packets: read them all, up to the one
-+    // that ends the line, so the next reply stays in step.
-+    char buffer[PIPE_BUF + 1];
-     int count = 0;
--    buffer[count] = 0;
-+    bool too_long = false;
-     if (!db_live) {
-         fprintf(stderr,"read_reply: db not active\n");
-         return -1;
-     }
--    if ( !readready() ) {
--        fprintf(stderr,"!!!! tooldata_db:read_reply fail: timeout_ms=%d\n"
--               ,READ_TIMEOUT_MS);
--        return -1;
--    }
--    count = read(PARENT_READ_FD, buffer, sizeof(buffer)-1);
--    if (count > 1) {
-+    while (1) {
-+        if ( !readready() ) {
-+            fprintf(stderr,"!!!! tooldata_db:read_reply fail: timeout_ms=%d\n"
-+                   ,READ_TIMEOUT_MS);
-+            return -1;
-+        }
-+        count = read(PARENT_READ_FD, buffer, PIPE_BUF);
-+        if (count < 1) {
-+            fprintf(stderr,"read_reply IO Error count=%d\n",count);
-+            return -1;
-+        }
-         buffer[count] = 0;
--        // strip \n
--        if (buffer[strlen(buffer)-1] =='\n') {
--            buffer[strlen(buffer)-1] = 0;
-+        if (buffer[count-1] == '\n') {
-+            buffer[--count] = 0;
-+            break;
-         }
--    } else {
-+        if (count < PIPE_BUF) break; // a last reply without its newline
-+        too_long = true;             // the line goes on in the next packet
-+    }
-+    if (too_long || count > CANON_TOOL_LINE_MAX) {
-+        fprintf(stderr,"read_reply: reply longer than %d characters refused: %.40s...\n",
-+                CANON_TOOL_LINE_MAX, buffer);
-+        return READ_REPLY_REFUSED;
-+    }
-+    if (count < 1 || count >= len) {
-         fprintf(stderr,"read_reply IO Error count=%d\n",count);
-         return -1;
-     }
--    snprintf(reply,len,"%s",buffer);
-+    memcpy(reply, buffer, count + 1);
-     if (strstr(reply,"NAK")) {
-         fprintf(stderr,"!!!! %s\n",reply);
-     }
-@@ -211,7 +232,13 @@ int tooldata_db_getall() {
-     //int ct=1;
-     while (1) {
-         char reply[CANON_TOOL_ENTRY_LEN];
--        if (read_reply(reply,sizeof(reply)) <0) {
-+        int got = read_reply(reply,sizeof(reply));
-+        if (got == READ_REPLY_REFUSED) {
-+            // that tool is left out, as a refused table file line is;
-+            // the db program keeps it, and the replies stay in step
-+            continue;
-+        }
-+        if (got <0) {
-             //fprintf(stderr,"%5d ??????replylen=%lu active=%d\n"
-             //        ,getpid(),strlen(reply),db_live);
-             return -1;
-@@ -316,16 +343,16 @@ int tooldata_db_notify(tool_notify_t ntype,
-     notifydata.pocketno = pocketno;
-     switch (ntype) {
-     case SPINDLE_LOAD: // 'l' command
--         tooldata_format_toolline(pocketno,
--                                  1, // ignore_zero_values
--                                  notifydata, buffer);
-+         if (tooldata_format_toolline(pocketno,
-+                                      1, // ignore_zero_values
-+                                      notifydata, buffer)) {return -1;}
-          snprintf(msg,sizeof(msg),"l %s\n",buffer);
-          if (db_debug) {fprintf(stderr,"SPINDLE_LOAD:%s\n",msg);}
-          break;
-     case SPINDLE_UNLOAD: // 'u' command
--         tooldata_format_toolline(pocketno,
--                                  1, // ignore_zero_values
--                                  notifydata, buffer);
-+         if (tooldata_format_toolline(pocketno,
-+                                      1, // ignore_zero_values
-+                                      notifydata, buffer)) {return -1;}
-          snprintf(msg,sizeof(msg),"u %s\n",buffer);
-          if (db_debug) {fprintf(stderr,"SPINDLE_UNLOAD:%s\n",msg);}
-          break;
-@@ -333,9 +360,9 @@ int tooldata_db_notify(tool_notify_t ntype,
-          notifydata          = tdata;  // from caller
-          notifydata.toolno   = toolno;
-          notifydata.pocketno = pocketno;
--         tooldata_format_toolline(pocketno,
--                                  0, // do not ignore_zero_values
--                                  notifydata, buffer);
-+         if (tooldata_format_toolline(pocketno,
-+                                      0, // do not ignore_zero_values
-+                                      notifydata, buffer)) {return -1;}
-          snprintf(msg,sizeof(msg),"p %s\n",buffer);
-          if (db_debug) {fprintf(stderr,"PUT:   %s\n",msg);}
-          break;
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
 index 9261f61..6a0b6d7 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
