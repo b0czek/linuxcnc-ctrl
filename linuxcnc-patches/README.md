@@ -359,10 +359,10 @@ Tests: `thread-period-stats`, `thread-period-stats-arithmetic`.
 - `EMC_OPERATOR_ERROR` gains `command_serial`: the serial of the command that
   raised the error, or 0 for errors not caused by a client command.
 - `EMC_TASK_STAT` gains `finishedCommandSerial[8]` and
-  `finishedCommandResult[8]`. These list the last eight tool-table edits and
-  availability changes to finish, newest first, as done, failed or dropped
-  (by abort, E-stop or machine off). Those commands finish after later ones
-  may have been read, so `echo_serial_number` cannot report them.
+  `finishedCommandResult[8]`: the last eight commands that task queues
+  and finishes later, newest first, as done, failed or dropped
+  (by abort, E-stop or machine off). `echo_serial_number` only reports the
+  newest command, so it cannot report these.
 
 Transport: `LinuxCNCError.command_sequence`. The server uses both to give each
 command its own result.
