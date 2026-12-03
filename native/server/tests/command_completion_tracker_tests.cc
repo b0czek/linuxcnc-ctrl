@@ -107,6 +107,53 @@ void stamped_error_read_before_tracking_is_claimed_test() {
   assert(outcome.failure == "Must be in MDI mode to issue MDI command");
 }
 
+void track_mdi(NmlCommandCompletionTracker& tracker, std::int32_t serial,
+               Outcome& outcome) {
+  tracker.track(
+      serial, NmlCompletionRule::IdleWhenOvertaken,
+      [&outcome] { outcome.completed = true; },
+      [&outcome](std::string error) { outcome.failure = std::move(error); });
+}
+
+NmlCommandEcho echo(std::int32_t serial, State state, bool idle) {
+  NmlCommandEcho value{serial, state};
+  value.idle = idle;
+  return value;
+}
+
+void overtaken_mdi_waits_for_idle_test() {
+  // A later command (an override change, Pause) is read while the MDI line
+  // still runs: the MDI command is not done until task is idle again.
+  IdleTracker idle;
+  auto& tracker = idle.tracker;
+  Outcome mdi;
+  track_mdi(tracker, 7, mdi);
+  tracker.observe(echo(7, State::Other, false));
+  tracker.observe(echo(8, State::Done, false));
+  assert(mdi.pending());
+  tracker.observe(echo(8, State::Done, true));
+  assert(mdi.completed && !mdi.failure);
+}
+
+void mdi_echoed_done_completes_test() {
+  IdleTracker idle;
+  auto& tracker = idle.tracker;
+  Outcome mdi;
+  track_mdi(tracker, 7, mdi);
+  tracker.observe(echo(7, State::Done, true));
+  assert(mdi.completed && !mdi.failure);
+}
+
+void overtaken_mdi_stamped_error_rejects_test() {
+  IdleTracker idle;
+  auto& tracker = idle.tracker;
+  Outcome mdi;
+  track_mdi(tracker, 7, mdi);
+  tracker.error_read(7, "Unknown g code used");
+  tracker.observe(echo(8, State::Done, false));
+  assert(mdi.failure == "Unknown g code used");
+}
+
 }  // namespace
 
 int main() {
@@ -115,5 +162,8 @@ int main() {
   back_to_back_rejection_keeps_its_reason_test();
   unstamped_errors_do_not_resolve_commands_test();
   stamped_error_read_before_tracking_is_claimed_test();
+  overtaken_mdi_waits_for_idle_test();
+  mdi_echoed_done_completes_test();
+  overtaken_mdi_stamped_error_rejects_test();
   return 0;
 }

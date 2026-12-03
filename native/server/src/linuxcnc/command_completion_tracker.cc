@@ -119,7 +119,9 @@ NmlCommandCompletionTracker::Resolution NmlCommandCompletionTracker::resolve(
       }
     }
     if (latest_.serial != pending.serial) {
-      if (pending.rule == NmlCompletionRule::EchoAdvance)
+      if (pending.rule == NmlCompletionRule::EchoAdvance ||
+          (pending.rule == NmlCompletionRule::IdleWhenOvertaken &&
+           latest_.idle))
         return Resolution::Completed;
       return now >= pending.deadline ? Resolution::TimedOut
                                      : Resolution::Pending;

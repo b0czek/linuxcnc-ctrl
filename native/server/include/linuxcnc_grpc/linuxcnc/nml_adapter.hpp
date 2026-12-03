@@ -278,6 +278,15 @@ struct NmlCommandRouting {
   // LinuxCNC finishes this command some cycles after reading it and reports
   // the result in its status's list of finished commands.
   bool task_queued = false;
+  // An MDI line runs until the interpreter is idle again, also after task
+  // has read later commands.
+  bool idle_when_overtaken = false;
+
+  NmlCompletionRule completion_rule() const {
+    if (task_queued) return NmlCompletionRule::FinishedReport;
+    if (idle_when_overtaken) return NmlCompletionRule::IdleWhenOvertaken;
+    return NmlCompletionRule::EchoAdvance;
+  }
 };
 
 // Later commands wait for a task-queued command, so they reach LinuxCNC once
@@ -307,6 +316,9 @@ inline NmlCommandRouting nml_command_routing(const NmlCommand& command) {
     case NmlCommandKind::SpindleOff:
       routing.hold_policy = CommandHoldPolicy::Bypass;
       break;
+    case NmlCommandKind::Mdi:
+      routing.idle_when_overtaken = true;
+      break;
     case NmlCommandKind::LoadToolTable:
     case NmlCommandKind::SetTool:
     case NmlCommandKind::DeleteTool:
@@ -325,23 +337,21 @@ inline NmlCommandRouting nml_command_routing(const NmlCommand& command) {
 // the ticket resolves. Must run inside the command's coordinator action.
 inline void track_written_command(NmlCommandCompletionTracker* tracker,
                                   CommandContext& context, int serial,
-                                  bool task_queued,
+                                  NmlCompletionRule rule,
                                   std::chrono::milliseconds completion_timeout,
                                   std::function<void()> on_completed,
                                   std::function<void()> on_failed) {
   context.mark_accepted(static_cast<std::uint32_t>(serial));
   context.defer_completion();
   std::function<void()> release_hold = [] {};
-  if (task_queued) {
+  if (rule == NmlCompletionRule::FinishedReport) {
     release_hold = context.hold_normal_commands(
         completion_timeout > std::chrono::milliseconds::zero()
             ? completion_timeout
             : std::chrono::milliseconds(kNmlTaskQueuedHoldLimit));
   }
   tracker->track(
-      serial,
-      task_queued ? NmlCompletionRule::FinishedReport
-                  : NmlCompletionRule::EchoAdvance,
+      serial, rule,
       [completed = context.mark_completed, failed = context.mark_failed,
        on_completed = std::move(on_completed), release_hold]() mutable {
         try {

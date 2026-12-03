@@ -48,6 +48,8 @@ void verify_abort_handler_errors(linuxcnc::v1::MachineService::Stub* machine);
 // Unlike assert(), stays active when NDEBUG is defined.
 void live_require(bool condition, const char* description);
 // Requires MDI mode with the machine on, and leaves it that way.
+void verify_overtaken_mdi_completion(
+    linuxcnc::v1::MachineService::Stub* machine);
 void verify_task_queued_command_ordering(
     linuxcnc::v1::MachineService::Stub* machine);
 void verify_priority_admission(linuxcnc::v1::MachineService::Stub* machine);

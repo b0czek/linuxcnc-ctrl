@@ -529,6 +529,31 @@ class QueuedToolDelete {
 
 }  // namespace
 
+void verify_overtaken_mdi_completion(
+    linuxcnc::v1::MachineService::Stub* machine) {
+  ExecuteCommandRequest mdi_mode;
+  mdi_mode.mutable_set_task_mode()->set_mode(linuxcnc::v1::TASK_MODE_MDI);
+  (void)execute_completed(machine, std::move(mdi_mode));
+
+  // A feed override change read while the dwell runs must not make the MDI
+  // command report done before the dwell ends.
+  const auto started = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::duration mdi_took{};
+  std::thread mdi([&] {
+    ExecuteCommandRequest dwell;
+    dwell.mutable_mdi()->set_command("G4 P1");
+    (void)execute_completed(machine, std::move(dwell));
+    mdi_took = std::chrono::steady_clock::now() - started;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  ExecuteCommandRequest feed;
+  feed.mutable_set_feed_rate()->set_scale(1.0);
+  (void)execute_completed(machine, std::move(feed));
+  mdi.join();
+  live_require(mdi_took >= std::chrono::milliseconds(900),
+               "an overtaken MDI command completes only after it ran");
+}
+
 void verify_task_queued_command_ordering(
     linuxcnc::v1::MachineService::Stub* machine) {
   constexpr int kMissingTool = 9999;
