@@ -627,31 +627,60 @@ void queued_command_success_releases_hold_test() {
           "the second queued command completes");
 }
 
-void queued_command_superseded_by_safety_test() {
+NmlCommandEcho finished_status(int echo, int finished_serial,
+                               NmlCommandEcho::Finished result) {
+  auto status = task_status(echo, detail::kNmlRcsStatusDone);
+  status.finished[0] = {finished_serial, result};
+  return status;
+}
+
+void queued_command_overtaken_by_safety_test() {
   TrackedCommands commands;
   const auto queued = commands.write(10, true);
   require(commands.log.wait_for(10), "the queued command is written");
   const auto held = commands.write(12, false);
-  const auto abort = commands.write(11, false, CommandPriority::Safety);
+  const auto pause = commands.write(11, false, CommandPriority::Safety);
   require(commands.log.wait_for(11), "the safety command passes the hold");
   std::this_thread::sleep_for(kSettle);
   require(commands.log.writes() == std::vector<int>({10, 11}),
           "the normal command stays held behind the queued command");
 
   commands.tracker.observe(task_status(11, detail::kNmlRcsStatusDone));
-  const auto superseded = finished(queued, "the overtaken command resolves");
-  require(superseded.state == CommandState::Failed,
-          "an overtaken queued command is not reported complete");
-  require(superseded.error.find("outcome is unknown") != std::string::npos,
-          "the error says the outcome is unknown");
-  require(commands.completed_callbacks == 1,
-          "only the safety command completed");
-  require(finished(abort, "the safety command resolves").state ==
+  require(finished(pause, "the safety command resolves").state ==
               CommandState::Completed,
           "the safety command completes");
+  std::this_thread::sleep_for(kSettle);
+  require(commands.completed_callbacks == 1,
+          "a later echo does not resolve the queued command");
+  require(commands.log.writes() == std::vector<int>({10, 11}),
+          "the normal command stays held until the queued command finishes");
+
+  commands.tracker.observe(
+      finished_status(11, 10, NmlCommandEcho::Finished::Done));
+  require(finished(queued, "the overtaken command resolves").state ==
+              CommandState::Completed,
+          "LinuxCNC's report completes the overtaken queued command");
   require(commands.log.wait_for(12), "the hold ends with the queued command");
   commands.tracker.observe(task_status(12, detail::kNmlRcsStatusDone));
   (void)finished(held, "the held command resolves");
+}
+
+void queued_command_reported_error_test() {
+  TrackedCommands commands;
+  const auto queued = commands.write(10, true);
+  const auto pause = commands.write(11, false, CommandPriority::Safety);
+  require(commands.log.wait_for(11), "both commands are written");
+  commands.tracker.observe(task_status(11, detail::kNmlRcsStatusDone));
+  (void)finished(pause, "the safety command resolves");
+
+  commands.tracker.error_read(10, "tool 7 is not in the tool table");
+  commands.tracker.observe(
+      finished_status(11, 10, NmlCommandEcho::Finished::Error));
+  const auto failed = finished(queued, "the queued command resolves");
+  require(failed.state == CommandState::Failed,
+          "a reported error fails the queued command");
+  require(failed.error == "tool 7 is not in the tool table",
+          "the failure carries the error LinuxCNC stamped with it");
 }
 
 void queued_command_abort_cancels_held_commands_test() {
@@ -663,10 +692,13 @@ void queued_command_abort_cancels_held_commands_test() {
   require(commands.log.wait_for(11), "the abort passes the hold");
   require_cancelled(held, "the command held behind the queued one is dropped");
 
-  commands.tracker.observe(task_status(11, detail::kNmlRcsStatusDone));
-  require(finished(queued, "the overtaken command resolves").state ==
-              CommandState::Failed,
-          "the overtaken queued command is not reported complete");
+  commands.tracker.observe(
+      finished_status(11, 10, NmlCommandEcho::Finished::Cancelled));
+  const auto dropped = finished(queued, "the dropped command resolves");
+  require(dropped.state == CommandState::Failed,
+          "a queued command the abort dropped is not reported complete");
+  require(dropped.error.find("dropped") != std::string::npos,
+          "the error says LinuxCNC dropped it");
   require(
       finished(abort, "the abort resolves").state == CommandState::Completed,
       "the abort completes");
@@ -734,20 +766,6 @@ void queued_command_channel_failure_releases_hold_test() {
   require(
       finished(next, "the next command resolves").state == CommandState::Failed,
       "the next command also reports the lost channel");
-}
-
-void interpreter_reset_pending_test() {
-  TrackedCommands commands;
-  commands.tracker.observe(task_status(0, detail::kNmlRcsStatusDone));
-  require(!commands.tracker.has_pending(), "nothing is pending at first");
-  const auto written = commands.write(10, false);
-  require(commands.log.wait_for(10), "the command is written");
-  require(commands.tracker.has_pending(),
-          "a written command is pending until LinuxCNC finishes it");
-  commands.tracker.observe(task_status(10, detail::kNmlRcsStatusDone));
-  (void)finished(written, "the written command resolves");
-  require(!commands.tracker.has_pending(),
-          "nothing is pending once the command resolved");
 }
 
 void command_validation_test() {
@@ -1444,13 +1462,13 @@ int main() {
   nml_command_routing_test();
   queued_command_failure_attribution_test();
   queued_command_success_releases_hold_test();
-  queued_command_superseded_by_safety_test();
+  queued_command_overtaken_by_safety_test();
+  queued_command_reported_error_test();
   queued_command_abort_cancels_held_commands_test();
   immediate_command_completes_on_later_echo_test();
   queued_command_timeout_releases_hold_test();
   queued_command_hold_outlives_silent_status_test();
   queued_command_channel_failure_releases_hold_test();
-  interpreter_reset_pending_test();
   command_validation_test();
   nml_serial_wrap_test();
   position_cursor_generation_and_replacement_test();

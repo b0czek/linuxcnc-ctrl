@@ -512,15 +512,15 @@ message WatchStatusEvent {
 
 message ExecuteCommandRequest {
   WaitPolicy wait_policy = 1;
+  // Was reset_interpreter.
+  reserved 5;
+  reserved "reset_interpreter";
   oneof command {
     SetTaskMode set_task_mode = 2;
     // E-stop and machine off, like abort_task, cancel every command still
     // waiting in this server's queue when they arrive.
     SetTaskState set_state = 3;
     EmptyCommand task_plan_synch = 4;
-    // Restores the interpreter's startup modes. Refused with an error response
-    // unless the machine is idle; abort and wait for it to stop first.
-    EmptyCommand reset_interpreter = 5;
     ProgramOpen program_open = 6;
     EmptyCommand program_close = 7;
     RunProgram run_program = 8;

@@ -36,7 +36,6 @@ enum class NmlCommandKind {
   SetTaskMode,
   SetTaskState,
   TaskPlanSynch,
-  ResetInterpreter,
   ProgramOpen,
   ProgramClose,
   Run,
@@ -276,13 +275,13 @@ namespace detail {
 struct NmlCommandRouting {
   CommandPriority priority = CommandPriority::Normal;
   CommandHoldPolicy hold_policy = CommandHoldPolicy::Wait;
-  // LinuxCNC reports this command's result some cycles after reading it, and
-  // only until it reads another command.
+  // LinuxCNC finishes this command some cycles after reading it and reports
+  // the result in its status's list of finished commands.
   bool task_queued = false;
 };
 
-// Later commands wait for a task-queued command because task reports one
-// result, for the command it read last. Safety commands go first regardless.
+// Later commands wait for a task-queued command, so they reach LinuxCNC once
+// it has taken effect. Safety commands go first regardless.
 // Abort, E-stop and machine off also cancel every command still queued here,
 // so work requested before them never reaches LinuxCNC after them.
 // Resume, Step and SpindleOff keep their queue position but pass a hold: task
@@ -341,7 +340,7 @@ inline void track_written_command(NmlCommandCompletionTracker* tracker,
   }
   tracker->track(
       serial,
-      task_queued ? NmlCompletionRule::ExactEcho
+      task_queued ? NmlCompletionRule::FinishedReport
                   : NmlCompletionRule::EchoAdvance,
       [completed = context.mark_completed, failed = context.mark_failed,
        on_completed = std::move(on_completed), release_hold]() mutable {
@@ -375,6 +374,9 @@ inline void track_written_command(NmlCommandCompletionTracker* tracker,
 struct NmlStatusSnapshot {
   std::int32_t echo_serial_number = 0;
   std::int32_t rcs_status = -1;
+  // Task-queued commands LinuxCNC finished recently, newest first.
+  std::array<NmlCommandEcho::FinishedCommand, kNmlFinishedCommands>
+      finished_commands{};
   std::int32_t task_mode = 0;
   std::int32_t task_state = 0;
   std::int32_t exec_state = 0;

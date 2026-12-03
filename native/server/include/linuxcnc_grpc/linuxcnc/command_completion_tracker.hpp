@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -32,16 +33,28 @@ enum class NmlCompletionRule {
   // A later echoed serial counts as completion. Used for commands task does
   // not queue behind other work.
   EchoAdvance,
-  // The result is only meaningful while task still echoes this serial. A later
-  // serial means the result was overwritten, so the outcome is unknown.
-  ExactEcho,
+  // Tool table edits and availability changes: task finishes them after it
+  // may have read later commands and reports how in its list of finished
+  // commands. A later echoed serial says nothing about them.
+  FinishedReport,
 };
+
+// Number of finished commands one LinuxCNC status reports
+// (EMC_TASK_FINISHED_COMMANDS).
+inline constexpr std::size_t kNmlFinishedCommands = 8;
 
 // The command-relevant part of one LinuxCNC status read.
 struct NmlCommandEcho {
   enum class State { Other, Done, Error };
+  enum class Finished { None, Done, Error, Cancelled };
+  struct FinishedCommand {
+    std::int32_t serial = 0;
+    Finished result = Finished::None;
+  };
   std::int32_t serial = 0;
   State state = State::Other;
+  // Newest first; serial 0 marks an unused entry.
+  std::array<FinishedCommand, kNmlFinishedCommands> finished{};
 };
 
 // Resolves written NML commands from status reads and from the errors
@@ -58,7 +71,8 @@ struct NmlCommandEcho {
 // echoes its serial with an error. Its failure message is the text of its
 // stamped errors. It completes when the status echoes it as done, or, under
 // NmlCompletionRule::EchoAdvance, has moved past it without either. Under
-// ExactEcho a status that moved past it leaves its outcome unknown.
+// FinishedReport the status's list of finished commands decides once it
+// names the command; until then a status that moved past it does not.
 class NmlCommandCompletionTracker {
  public:
   using Completion = std::function<void()>;
@@ -87,8 +101,6 @@ class NmlCommandCompletionTracker {
   void observe(const NmlCommandEcho& echo);
   void tick();
   bool fresh() const;
-  // Whether a written command is still waiting for LinuxCNC to finish it.
-  bool has_pending() const;
 
  private:
   struct Pending {
@@ -110,7 +122,7 @@ class NmlCommandCompletionTracker {
     Pending,
     Completed,
     Rejected,
-    Superseded,
+    Cancelled,
     TimedOut,
     Unavailable
   };

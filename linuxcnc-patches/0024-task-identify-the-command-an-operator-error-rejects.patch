@@ -1,0 +1,484 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Wed, 25 Nov 2026 12:09:21 +0100
+Subject: [PATCH] task: identify the command an operator error rejects
+
+Operator errors carry no command identity, so a client that writes a
+command and then reads the error channel cannot tell whether an error
+explains why that command was refused or was raised by something else,
+such as a running program, motion, or another client's command.
+
+Add command_serial to EMC_OPERATOR_ERROR. While emcTaskPlan() plans or
+issues a new command read from the command channel, including the
+interpreter errors raised by an MDI line it issues, operator errors carry
+that command's serial number. Errors raised elsewhere carry 0: program
+readahead, queued MDI and subroutine continuation, execution of commands
+the interpreter queued, the configured ON_ABORT_COMMAND, motion and IO
+faults, and operator messages relayed from the command channel.
+
+The abort handler runs after the abort, machine-off, E-stop, or failure
+that triggered it has taken effect, so an error it raises does not mean
+the triggering command was refused.
+
+Tool table edits and availability changes read from the command channel
+finish some cycles later: task queues a tool table edit behind earlier
+work, and an availability change waits for motion. By then task may have
+read later commands, so echo_serial_number no longer reports them. Errors
+raised while they finish carry their serial, and EMC_TASK_STAT gains
+finishedCommandSerial and finishedCommandResult: the last eight of them,
+newest first, each done, failed, or dropped by an abort, E-stop or machine
+off before it ran.
+---
+ src/emc/nml_intf/emc.cc     |   3 +
+ src/emc/nml_intf/emc.hh     |  10 +++
+ src/emc/nml_intf/emc_nml.hh |  14 ++-
+ src/emc/nml_intf/emcops.cc  |   2 +
+ src/emc/task/emctask.cc     |   4 +
+ src/emc/task/emctaskmain.cc | 169 +++++++++++++++++++++++++++++++++++-
+ src/emc/task/task.hh        |  18 ++++
+ 7 files changed, 217 insertions(+), 3 deletions(-)
+
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index 133869b..0f541d8 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -1502,6 +1502,8 @@ void EMC_TASK_STAT::update(CMS * cms)
+     cms->update((int *) &interpState, 1);
+     cms->update((int *) &stopState, 1);
+     cms->update((int *) &holdWait, 1);
++    cms->update(finishedCommandSerial, EMC_TASK_FINISHED_COMMANDS);
++    cms->update((int *) finishedCommandResult, EMC_TASK_FINISHED_COMMANDS);
+     cms->update(callLevel);
+     // Send only the frames that are in use.  With the program in the main file
+     // that is none, instead of EMC_MAX_CALL_STACK empty frames every cycle.
+@@ -1761,6 +1763,7 @@ void EMC_TRAJ_CMD_MSG::update(CMS * /*cms*/)
+ void EMC_OPERATOR_ERROR::update(CMS * cms)
+ {
+     cms->update(error, LINELEN);
++    cms->update(command_serial);
+ }
+ 
+ /*
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index 7d93f8a..f4d8a3f 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -255,6 +255,16 @@ enum class EMC_TASK_HOLD_WAIT {
+     AVAILABILITY = 5	// an M54/M55 or direct availability handshake
+ };
+ 
++// How task finished a tool table edit or availability change read from the
++// command channel. See EMC_TASK_STAT::finishedCommandSerial.
++enum class EMC_TASK_COMMAND_RESULT {
++    NONE = 0,
++    DONE = 1,
++    ERROR = 2,
++    CANCELLED = 3	// dropped by an abort, E-stop or machine off first
++};
++#define EMC_TASK_FINISHED_COMMANDS 8
++
+ // types for motion control
+ enum class EMC_TRAJ_MODE {
+     FREE = 1,	// independent-axis motion,
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index a9fc353..30e1d2c 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -41,12 +41,17 @@ class EMC_OPERATOR_ERROR:public RCS_CMD_MSG {
+   public:
+     EMC_OPERATOR_ERROR()
+       : RCS_CMD_MSG(EMC_OPERATOR_ERROR_TYPE, sizeof(EMC_OPERATOR_ERROR)),
+-        error{}
++        error{},
++        command_serial(0)
+     {};
+ 
+     // For internal NML/CMS use only.
+     void update(CMS * cms);
+     char error[LINELEN];
++    // Serial number of the command-channel command whose handling raised
++    // this error, or 0 when the error was not raised while task planned or
++    // issued a command it read from the command channel.
++    int command_serial;
+ };
+ 
+ /**
+@@ -1585,6 +1590,13 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
+     EMC_TASK_STOP_STATE stopState;
+     // While STOPPING or paused: the operation the hold waits for.
+     EMC_TASK_HOLD_WAIT holdWait;
++    // Tool table edits and availability changes read from the command
++    // channel finish some cycles later, after task may have read further
++    // commands, so echo_serial_number cannot report their result. The last
++    // EMC_TASK_FINISHED_COMMANDS of them, newest first, with how each
++    // finished; serial 0 marks an unused entry.
++    int finishedCommandSerial[EMC_TASK_FINISHED_COMMANDS];
++    EMC_TASK_COMMAND_RESULT finishedCommandResult[EMC_TASK_FINISHED_COMMANDS];
+     // Subroutine depth of the move motion is executing -- 0 if not in a
+     // subroutine.  Like motionLine, this lags the interpreter, which reads ahead.
+     int callLevel;
+diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
+index 72fd7d4..b109c91 100644
+--- a/src/emc/nml_intf/emcops.cc
++++ b/src/emc/nml_intf/emcops.cc
+@@ -143,6 +143,8 @@ EMC_TASK_STAT::EMC_TASK_STAT()
+     interpState(EMC_TASK_INTERP::IDLE),
+     stopState(EMC_TASK_STOP_STATE::IDLE),
+     holdWait(EMC_TASK_HOLD_WAIT::NONE),
++    finishedCommandSerial{},
++    finishedCommandResult{},
+     callLevel(0),
+     callStack{},
+     motionLine(0),
+diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
+index f889dd3..3ad9855 100644
+--- a/src/emc/task/emctask.cc
++++ b/src/emc/task/emctask.cc
+@@ -861,6 +861,10 @@ int emcTaskUpdate(EMC_TASK_STAT * stat)
+ 
+ int emcAbortCleanup(EMC_ABORT reason, const char *message)
+ {
++    // The configured abort handler runs after the abort, state change, or
++    // failure that triggered it has already taken effect, so its errors do
++    // not explain why a command was refused.
++    CommandErrorSerialScope background(0);
+     int status = interp.on_abort((int)reason,message);
+     if (status > INTERP_MIN_ERROR)
+ 	print_interp_error(status);
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index db1e711..8cdd25a 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -58,6 +58,8 @@
+ #include <ctype.h>		// isspace()
+ #include <libintl.h>
+ #include <locale.h>
++#include <algorithm>
++#include <vector>
+ #include "motion/usrmotintf.h"
+ #include <rtapi_string.h>	// rtapi_strlcpy()
+ #include "tooldata/tooldata.hh"
+@@ -166,11 +168,80 @@ static int emcTaskIssueCommand(NMLmsg * cmd);
+ // pending command to be sent out by emcTaskExecute()
+ std::unique_ptr<NMLmsg> emcTaskCommand;
+ 
++int emcCommandErrorSerial = 0;
++
+ // signal handling code to stop main loop
+ volatile int done;
+ static int emctask_shutdown(void);
+ extern void backtrace(int signo);
+ int _task = 1; // control preview behaviour when remapping
++// Tool table edits and availability changes read from the command channel
++// finish some cycles after task read them, when it may have read later
++// commands. Status reports how the last few finished, by the serial number of
++// the command (EMC_TASK_STAT::finishedCommandSerial).
++struct UnfinishedCommand {
++    int serial;
++    bool availability;	// else queued on interp_list
++};
++static std::vector<UnfinishedCommand> unfinished_commands;
++static int finished_command_serial[EMC_TASK_FINISHED_COMMANDS];
++static EMC_TASK_COMMAND_RESULT finished_command_result[EMC_TASK_FINISHED_COMMANDS];
++
++static void record_finished_command(int serial, EMC_TASK_COMMAND_RESULT result)
++{
++    for (int i = EMC_TASK_FINISHED_COMMANDS - 1; i > 0; i--) {
++        finished_command_serial[i] = finished_command_serial[i - 1];
++        finished_command_result[i] = finished_command_result[i - 1];
++    }
++    finished_command_serial[0] = serial;
++    finished_command_result[0] = result;
++}
++
++static void track_unfinished_command(int serial, bool availability)
++{
++    if (serial != 0) {
++        unfinished_commands.push_back({serial, availability});
++    }
++}
++
++static bool is_unfinished_command(int serial)
++{
++    return std::any_of(unfinished_commands.begin(), unfinished_commands.end(),
++                       [serial](const UnfinishedCommand &command) {
++                           return command.serial == serial;
++                       });
++}
++
++// Reports how an unfinished command finished. Later calls for it do nothing.
++static void finish_command(int serial, EMC_TASK_COMMAND_RESULT result)
++{
++    auto found = std::find_if(unfinished_commands.begin(), unfinished_commands.end(),
++                              [serial](const UnfinishedCommand &command) {
++                                  return command.serial == serial;
++                              });
++    if (serial == 0 || found == unfinished_commands.end()) {
++        return;
++    }
++    unfinished_commands.erase(found);
++    record_finished_command(serial, result);
++}
++
++static bool reports_finished_command(NMLTYPE type)
++{
++    switch (type) {
++    case EMC_TOOL_LOAD_TOOL_TABLE_TYPE:
++    case EMC_TOOL_SET_OFFSET_TYPE:
++    case EMC_TOOL_UPDATE_TYPE:
++    case EMC_TOOL_DELETE_TYPE:
++    case EMC_TOOL_SET_NUMBER_TYPE:
++    case EMC_JOINT_SET_AVAILABILITY_TYPE:
++    case EMC_SPINDLE_SET_AVAILABILITY_TYPE:
++        return true;
++    default:
++        return false;
++    }
++}
++
+ // Populated only after usrmotWriteEmcmotCommand confirms motion acceptance.
+ // The ordinary executor wait and queued PLAN_SYNCH own completion.
+ static struct {
+@@ -181,8 +252,36 @@ static struct {
+     bool cancelled = false;
+     bool failed = false;
+     bool home_issued = false;
++    // Serial of the command-channel command that requested it, or 0.
++    int serial = 0;
+ } availability_pending;
+ 
++static EMC_TASK_COMMAND_RESULT availability_cancel_result()
++{
++    return availability_pending.failed ? EMC_TASK_COMMAND_RESULT::ERROR
++                                       : EMC_TASK_COMMAND_RESULT::CANCELLED;
++}
++
++// A tracked command that left task without reaching its finish was dropped:
++// an abort clears interp_list and cancels the availability operation.
++static void finish_dropped_commands()
++{
++    auto command = unfinished_commands.begin();
++    while (command != unfinished_commands.end()) {
++        const bool held = command->availability
++            ? availability_pending.active &&
++                  availability_pending.serial == command->serial
++            : interp_list.len() != 0 || emcTaskCommand != NULL;
++        if (held) {
++            ++command;
++            continue;
++        }
++        record_finished_command(command->serial,
++                                EMC_TASK_COMMAND_RESULT::CANCELLED);
++        command = unfinished_commands.erase(command);
++    }
++}
++
+ void emcTaskCancelAvailability()
+ {
+     auto &op = availability_pending;
+@@ -220,8 +319,10 @@ static EMC_TASK_EXEC availability_completion()
+     }
+     if (fault || state != (op.available ? EMCMOT_AVAILABILITY_AVAILABLE
+                                         : EMCMOT_AVAILABILITY_DISABLED)) {
++        CommandErrorSerialScope command_errors(op.serial);
+         emcOperatorError(_("availability operation failed for %s %d"),
+                          op.spindle ? "spindle" : "joint", op.index);
++        finish_command(op.serial, EMC_TASK_COMMAND_RESULT::ERROR);
+         return EMC_TASK_EXEC::ERROR;
+     }
+     return EMC_TASK_EXEC::DONE;
+@@ -318,6 +419,7 @@ int emcOperatorError(const char *fmt, ...)
+ 
+     // force a NULL at the end for safety
+     error_msg.error[LINELEN - 1] = 0;
++    error_msg.command_serial = emcCommandErrorSerial;
+ 
+     // write it
+     rcs_print("%s\n", error_msg.error);
+@@ -656,6 +758,9 @@ extern int emcTaskMopup();
+ 
+ void readahead_reading(void)
+ {
++    // Program and queued MDI execution are not part of the command being
++    // handled in this cycle.
++    CommandErrorSerialScope background(0);
+     // While a Stop or Pause holds, only an executor remap polling a request
+     // it has started runs, until the request ends; nothing past it is read.
+     const bool held =
+@@ -840,6 +945,9 @@ static void mdi_execute_abort(void)
+ 
+ static void mdi_execute_hook(void)
+ {
++    // Program and queued MDI execution are not part of the command being
++    // handled in this cycle.
++    CommandErrorSerialScope background(0);
+     if (mdi_execute_wait && emcTaskPlanIsWait()) {
+ 	// delay reading of next line until all is done
+ 	if (interp_list.len() == 0 &&
+@@ -900,6 +1008,9 @@ static void mdi_execute_hook(void)
+ 
+ void readahead_waiting(void)
+ {
++    // Program and queued MDI execution are not part of the command being
++    // handled in this cycle.
++    CommandErrorSerialScope background(0);
+     if (emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE) {
+         return;
+     }
+@@ -1305,6 +1416,11 @@ static int emcTaskPlan(void)
+ 	return retval;
+     }
+ 
++    // Operator errors raised while planning or issuing a new command explain
++    // why it was refused, so they carry its serial number. Relayed operator
++    // messages above are not about the command that carried them.
++    CommandErrorSerialScope command_errors(type ? emcCommand->serial_number : 0);
++
+     if (type == EMC_TASK_PLAN_STOP_TYPE) {
+         return emcTaskIssueCommand(emcCommand);
+     }
+@@ -2299,6 +2415,10 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
+     if (nullptr == cmd) {
+ 	return 0;
+     }
++    // A copy of a command read from the command channel keeps its serial;
++    // commands task and the interpreter make carry 0.
++    track_unfinished_command(static_cast<RCS_CMD_MSG *>(cmd.get())->serial_number,
++                             false);
+     interp_list.append(std::move(cmd));
+ 
+     return 0;
+@@ -2416,6 +2536,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	    if (retval == 0) {
+                 availability_pending = {true, false, message->joint,
+                                         !!message->available, false};
++                availability_pending.serial = message->serial_number;
++                track_unfinished_command(message->serial_number, true);
+             }
+ 	}
+ 	break;
+@@ -2810,6 +2932,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	    if (retval == 0) {
+                 availability_pending = {true, true, message->spindle,
+                                         !!message->available, false};
++                availability_pending.serial = message->serial_number;
++                track_unfinished_command(message->serial_number, true);
+             }
+ 	}
+ 	break;
+@@ -3277,6 +3401,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	if (availability_pending.active &&
+             availability_completion() != EMC_TASK_EXEC::DONE) return -1;
+ 	retval = emcTaskPlanSynch();
++	if (availability_pending.active) {
++	    finish_command(availability_pending.serial,
++			   availability_pending.cancelled
++			   ? availability_cancel_result()
++			   : EMC_TASK_COMMAND_RESULT::DONE);
++	}
+ 	availability_pending.active = false;
+ 	// An MDI line still waiting for its queue to drain owns the wait.
+ 	if (emcStatus->task.interpState == EMC_TASK_INTERP::IDLE &&
+@@ -3582,7 +3712,15 @@ static int emcTaskExecute(void)
+ 		issuingQueuedCommand = true;
+ 		// read first: an abort while issuing clears emcTaskCommand
+ 		const NMLTYPE issued_type = emcTaskCommand->_type;
+-		const int issue_retval = emcTaskIssueCommand(emcTaskCommand.get());
++		const int issued_serial =
++		    static_cast<RCS_CMD_MSG *>(emcTaskCommand.get())->serial_number;
++		int issue_retval;
++		{
++		    // A queued command-channel command, such as a tool table
++		    // edit, owns the errors it raises when it runs.
++		    CommandErrorSerialScope command_errors(issued_serial);
++		    issue_retval = emcTaskIssueCommand(emcTaskCommand.get());
++		}
+ 		issuingQueuedCommand = false;
+ 		if (0 != issue_retval) {
+ 		    // A refused tool edit changed nothing: it fails its own
+@@ -3598,6 +3736,11 @@ static int emcTaskExecute(void)
+ 		    emcStatus->task.execState = emcTaskCheckPostconditions(emcTaskCommand.get());
+ 		    emcTaskEager = 1;
+ 		}
++		finish_command(issued_serial,
++			       issue_retval != 0 ||
++				       emcStatus->task.execState == EMC_TASK_EXEC::ERROR
++			       ? EMC_TASK_COMMAND_RESULT::ERROR
++			       : EMC_TASK_COMMAND_RESULT::DONE);
+ 		emcTaskCommand = NULL;	// reset it
+ 	    }
+ 	}
+@@ -3643,6 +3786,8 @@ static int emcTaskExecute(void)
+             }
+             if (completion == EMC_TASK_EXEC::WAITING_FOR_MOTION) break;
+             if (availability_pending.cancelled) {
++                finish_command(availability_pending.serial,
++                               availability_cancel_result());
+                 availability_pending.active = false;
+                 if (homingRestoreAfterAvailability) {
+                     homingRestoreAfterAvailability = false;
+@@ -4490,9 +4635,22 @@ int main(int argc, char *argv[])
+ 	    taskExecuteError = 0;
+ 	}
+ 	// run control cycle
+-	if (0 != emcTaskPlan()) {
++	const bool new_command =
++	    emcCommand->serial_number != emcStatus->echo_serial_number;
++	const int plan_retval = emcTaskPlan();
++	if (0 != plan_retval) {
+ 	    taskPlanError = 1;
+ 	}
++	// A tool table edit or availability change task did not queue or start
++	// finished as it was planned.
++	if (new_command && reports_finished_command(emcCommand->_type) &&
++	    !is_unfinished_command(emcCommand->serial_number) &&
++	    emcCommand->serial_number != 0) {
++	    record_finished_command(emcCommand->serial_number,
++				    plan_retval != 0
++				    ? EMC_TASK_COMMAND_RESULT::ERROR
++				    : EMC_TASK_COMMAND_RESULT::DONE);
++	}
+ 	if (0 != emcTaskExecute()) {
+ 	    taskExecuteError = 1;
+ 	}
+@@ -4645,6 +4803,13 @@ int main(int argc, char *argv[])
+ 
+ 	// update task-specific status
+ 	emcTaskUpdate(&emcStatus->task);
++	finish_dropped_commands();
++	std::copy(std::begin(finished_command_serial),
++		  std::end(finished_command_serial),
++		  emcStatus->task.finishedCommandSerial);
++	std::copy(std::begin(finished_command_result),
++		  std::end(finished_command_result),
++		  emcStatus->task.finishedCommandResult);
+ 
+ 	// handle RCS_STAT_MSG base class members explicitly, since this
+ 	// is not an NML_MODULE and they won't be set automatically
+diff --git a/src/emc/task/task.hh b/src/emc/task/task.hh
+index 4a7089e..b6feb7f 100644
+--- a/src/emc/task/task.hh
++++ b/src/emc/task/task.hh
+@@ -64,4 +64,22 @@ int emcTaskPlanCommand(char *cmd);
+ 
+ int emcTaskUpdate(EMC_TASK_STAT * stat);
+ 
++// Serial number of the command-channel command whose handling raises
++// operator errors, or 0. emcOperatorError() copies it into each error.
++extern int emcCommandErrorSerial;
++
++// Sets the serial carried by operator errors for the lifetime of the scope.
++class CommandErrorSerialScope {
++  public:
++    explicit CommandErrorSerialScope(int serial) : saved(emcCommandErrorSerial) {
++        emcCommandErrorSerial = serial;
++    }
++    ~CommandErrorSerialScope() { emcCommandErrorSerial = saved; }
++    CommandErrorSerialScope(const CommandErrorSerialScope &) = delete;
++    CommandErrorSerialScope &operator=(const CommandErrorSerialScope &) = delete;
++
++  private:
++    int saved;
++};
++
+ #endif

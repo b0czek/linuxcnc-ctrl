@@ -336,6 +336,25 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   }
   snapshot->echo_serial_number = status->echo_serial_number;
   snapshot->rcs_status = static_cast<std::int32_t>(status->status);
+  static_assert(kNmlFinishedCommands == EMC_TASK_FINISHED_COMMANDS);
+  for (std::size_t index = 0; index < kNmlFinishedCommands; ++index) {
+    auto& finished = snapshot->finished_commands[index];
+    finished.serial = status->task.finishedCommandSerial[index];
+    switch (status->task.finishedCommandResult[index]) {
+      case EMC_TASK_COMMAND_RESULT::DONE:
+        finished.result = NmlCommandEcho::Finished::Done;
+        break;
+      case EMC_TASK_COMMAND_RESULT::ERROR:
+        finished.result = NmlCommandEcho::Finished::Error;
+        break;
+      case EMC_TASK_COMMAND_RESULT::CANCELLED:
+        finished.result = NmlCommandEcho::Finished::Cancelled;
+        break;
+      case EMC_TASK_COMMAND_RESULT::NONE:
+        finished.result = NmlCommandEcho::Finished::None;
+        break;
+    }
+  }
   snapshot->task_mode = static_cast<std::int32_t>(status->task.mode);
   snapshot->task_state = static_cast<std::int32_t>(status->task.state);
   snapshot->exec_state = static_cast<std::int32_t>(status->task.execState);
@@ -486,7 +505,8 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   }
   const auto rcs_status = snapshot->rcs_status;
   NmlCommandEcho echo{snapshot->echo_serial_number,
-                      NmlCommandEcho::State::Other};
+                      NmlCommandEcho::State::Other,
+                      snapshot->finished_commands};
   if (rcs_status == static_cast<std::int32_t>(RCS_STATUS::DONE))
     echo.state = NmlCommandEcho::State::Done;
   else if (rcs_status == static_cast<std::int32_t>(RCS_STATUS::ERROR))
@@ -584,17 +604,6 @@ CommandSubmission NmlAdapter::submit(
             }
             case NmlCommandKind::TaskPlanSynch:
               message = std::make_unique<EMC_TASK_PLAN_SYNCH>();
-              break;
-            case NmlCommandKind::ResetInterpreter:
-              // LinuxCNC refuses a reset unless the machine is idle. Commands
-              // this server wrote earlier may not have reached task yet, so
-              // refuse here too rather than let task judge a stale state.
-              // Checked after every earlier command was written.
-              if (impl_->completions.has_pending())
-                throw std::runtime_error(
-                    "interpreter reset refused: earlier commands are still "
-                    "in progress; wait for them or abort first");
-              message = std::make_unique<EMC_TASK_PLAN_INIT>();
               break;
             case NmlCommandKind::ProgramOpen: {
               auto value = std::make_unique<EMC_TASK_PLAN_OPEN>();

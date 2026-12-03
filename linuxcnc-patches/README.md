@@ -275,14 +275,17 @@ spindle-state bookkeeping of later spindle commands untouched.
 
 The `linuxcnc-tests/resumable-stop` LinuxCNC regressions run as four tests
 (`general`, `threading`, `g76-stop`, `g76-step`) that share one driver, so they
-run in parallel. With patches 0009 and 0011 they hold 42 scenarios with the
-jerk-limited planner and five with the trapezoidal planner. They cover
+run in parallel. Each test's `scenarios` file lists its scenarios; they run with
+the jerk-limited planner, and entries marked `trapezoidal:` repeat a scenario
+with the trapezoidal planner. With patches 0009 and 0011 they cover
 Stop/Resume and Stop/Single-Step preserving the queued program, spindle and
 coolant handling, the at-speed wait on Resume including a stale at-speed
 signal, Pause while Resume is pending, Resume and Step refused while
-stopping, Stop waiting for a running user M-code, Pause during an in-flight Step, Abort with an in-flight Step armed, Resume of a spindle restored at S0, commands queued behind a thread, `G33` threading including a chain of
-`G33` moves and `G33`/`G95`/`G33`, `G33.1` rigid tapping, Stop during and after
-an interrupted `G28.2`, and that `STOPPED` is never reported while moving.
+stopping, Stop waiting for a running user M-code, Pause during an in-flight
+Step, Resume of a spindle restored at S0, commands queued behind a thread,
+`G33` threading including a chain of `G33` moves and `G33`/`G95`/`G33`,
+`G33.1` rigid tapping, Stop during and after an interrupted `G28.2`, and that
+`STOPPED` is never reported while moving.
 
 ### 0005 — Headless backend-only builds on top of `--disable-gui`
 
@@ -418,8 +421,8 @@ internal motion fences are active only while stepping, so uninterrupted
 `AUTO_RUN` retains task readahead. Motion-level targeting preserves the same
 safe-approach/infeed-thread-clearance sequence after Stop when later G76 passes
 were already queued during normal `AUTO_RUN`; ordinary unmarked motion retains
-source-line stepping. Twenty-five
-runtime scenarios cover direct first passes, fresh and prequeued cylindrical
+source-line stepping. Runtime
+scenarios cover direct first passes, fresh and prequeued cylindrical
 and tapered safe-approach/thread-clearance pairs, synchronized exit tapers,
 arc-blend clearance endpoints, an unmarked post-G33 rapid, and repeated Stops
 with deterministic cut-side timing near the cut/retract handoff. The internal
@@ -464,7 +467,9 @@ prequeued by readahead.
 The temporary exact boundary is restored if Step is canceled by Resume, Stop or
 Pause; Pause during an in-flight Step is an ordinary Pause. Motion's abort
 also drops an armed Step, so the planner is not paused again afterwards; task's
-second abort hides this today, so it guards a caller that aborts once. Existing paused source-line stepping and two-stage G76 stepping remain intact.
+second abort hides this today, so it guards a caller that aborts once and has
+no test. Existing paused source-line stepping and two-stage G76 stepping remain
+intact.
 Runtime scenarios arm Step during an ordinary block with three later blocks
 queued, at full speed among blocks shorter than the stopping distance (checking
 the peak deceleration through HAL), and during an active G76 cut with later
@@ -811,7 +816,38 @@ are not supported.
 Known limitation, shared with the existing thread `tmax` and `time` handling:
 a failure while creating the parameters leaves a partially created thread.
 
-### 0024 — Drop interrupted MDI call state on every interpreter reset
+### 0024 — Identify the command an operator error rejects
+
+`EMC_OPERATOR_ERROR` gains `command_serial`. While task plans or issues a new
+command read from the command channel, operator errors it raises carry that
+command's serial number. This includes the interpreter error for an MDI line
+that fails when it is issued and errors that refuse a command while LinuxCNC
+still reports it done, such as a mode switch during an AUTO program. Errors
+raised elsewhere carry 0: program readahead, queued MDI and subroutine
+continuation, execution of commands the interpreter queued, motion and IO
+faults, and operator messages relayed from the command channel. The configured
+`ON_ABORT_COMMAND` also raises its errors with 0, because it runs after the
+abort, machine-off, or E-stop that triggered it has taken effect. The field is
+serialized through NML. Python's `error_channel.poll()` keeps its two-element
+result.
+
+Tool table edits and availability changes read from the command channel finish
+some cycles later: task queues a tool table edit behind earlier work, and an
+availability change waits for motion. By then task may have read later
+commands, so `echo_serial_number` no longer reports them. Errors raised while
+they finish carry their serial, and `EMC_TASK_STAT` gains
+`finishedCommandSerial[8]` and `finishedCommandResult[8]`: the last eight of
+them, newest first, each done, failed, or dropped by an abort, E-stop or
+machine off before it ran. Status reports one that finishes as it is planned,
+such as a refused edit, the same way.
+
+The corresponding transport field is `LinuxCNCError.command_sequence`, which
+lets the server resolve a refused command with LinuxCNC's own reason. The
+server resolves tool table edits and availability changes from the finished
+commands, so a later command, such as Pause or Resume, does not hide their
+result.
+
+### 0025 — Drop interrupted MDI call state on every interpreter reset
 
 An MDI command whose remap or O-word call has to wait for its queue to drain
 leaves task with continuation state that resumes the call once the queue is
@@ -830,47 +866,6 @@ and checks that an MDI command queued behind it never runs and that MDI still
 works.
 
 This patch does not handle an `EMC_TASK_PLAN_INIT` that arrives during
-active work; 0025 refuses that. The bug is present in plain v2.10.0-pre2; the
-fix touches only upstream code paths.
-
-### 0025 — Interpreter reset only on an idle machine
-
-Upstream `EMC_TASK_PLAN_INIT` (`reset_interpreter()` in Python) re-initializes
-the interpreter at once, whatever task is doing: it reloads the INI settings
-and runs `RS274NGC_STARTUP_CODE`, so an MDI command, dwell, queued motion or
-jog that is still running suddenly sees the startup modes.
-
-Task now refuses the reset with an operator error unless the interpreter, task,
-the MDI queue and motion are all at rest and no joint is homing or availability
-change is in progress. The check runs in `emcTaskPlan()`, where task handles
-the command, so no client can start work between the check and the reset.
-Abort first, wait for the machine to stop, then reset. Right after startup task
-is busy for a few cycles, and a reset sent then is refused too. A tool table
-edit holds the interpreter until it is done, and only a reading interpreter or
-an MDI call used to release that hold; task now releases it once it is idle,
-so an edit does not leave an idle machine looking busy.
-
-`linuxcnc-tests/task/interp-reset-requires-idle` checks that resets are refused during
-an MDI move, a dwell and a jog without changing the modes, and accepted again
-once the machine is idle, including after tool edits made while idle and
-during an MDI move. The native server additionally refuses a reset while
-a command it wrote earlier is still in progress, because task may not have
-seen that command yet.
-
-### 0026 — Identify the command an operator error rejects
-
-`EMC_OPERATOR_ERROR` gains `command_serial`. While task plans or issues a new
-command read from the command channel, operator errors it raises carry that
-command's serial number. This includes the interpreter error for an MDI line
-that fails when it is issued and errors that refuse a command while LinuxCNC
-still reports it done, such as a mode switch during an AUTO program. Errors
-raised elsewhere carry 0: program readahead, queued MDI and subroutine
-continuation, execution of queued interpreter commands, motion and IO faults,
-and operator messages relayed from the command channel. The configured
-`ON_ABORT_COMMAND` also raises its errors with 0, because it runs after the
-abort, machine-off, or E-stop that triggered it has taken effect. The field is
-serialized through NML. Python's `error_channel.poll()` keeps its two-element
-result.
-
-The corresponding transport field is `LinuxCNCError.command_sequence`, which
-lets the server resolve a refused command with LinuxCNC's own reason.
+active work; as upstream, task runs it at once. The gRPC server does not offer
+an interpreter reset. The bug is present in plain v2.10.0-pre2; the fix touches
+only upstream code paths.

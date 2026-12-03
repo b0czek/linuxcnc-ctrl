@@ -547,8 +547,9 @@ void verify_task_queued_command_ordering(
     const auto& response = refused.wait();
     live_require(response.status() == linuxcnc::v1::RCS_STATUS_ERROR,
                  "the refused tool delete reports its own failure");
-    live_require(response.error().message() == "LinuxCNC rejected the command",
-                 "the refusal comes from LinuxCNC's result for that command");
+    live_require(response.error().message() ==
+                     "can't delete tool 9999: it is not in the tool table",
+                 "the refusal carries the error LinuxCNC raised running it");
   }
 
   // Abort passes the hold. It discards the queued delete, which must not be
@@ -577,8 +578,10 @@ void verify_task_queued_command_ordering(
                      std::chrono::milliseconds(500),
                  "abort is not delayed by the queued command");
     const auto& response = overtaken.wait();
-    live_require(response.status() == linuxcnc::v1::RCS_STATUS_ERROR,
-                 "a delete discarded by abort is not reported as done");
+    live_require(
+        response.status() == linuxcnc::v1::RCS_STATUS_ERROR &&
+            response.error().message().find("dropped") != std::string::npos,
+        "a delete discarded by abort is reported as dropped");
     live_require(tool_exists(machine, kLiveTool),
                  "the discarded delete left the tool in place");
     held.join();
@@ -601,8 +604,10 @@ void verify_task_queued_command_ordering(
                      std::chrono::milliseconds(500),
                  "E-stop is not delayed by the queued command");
     const auto& response = overtaken.wait();
-    live_require(response.status() == linuxcnc::v1::RCS_STATUS_ERROR,
-                 "a delete discarded by E-stop is not reported as done");
+    live_require(
+        response.status() == linuxcnc::v1::RCS_STATUS_ERROR &&
+            response.error().message().find("dropped") != std::string::npos,
+        "a delete discarded by E-stop is reported as dropped");
     live_require(tool_exists(machine, kLiveTool),
                  "the delete discarded by E-stop left the tool in place");
   }
@@ -617,8 +622,8 @@ void verify_task_queued_command_ordering(
   (void)execute_completed(machine, std::move(mdi_mode));
 
   // A command queued during a pause cannot finish until Resume, so Resume has
-  // to pass the hold. The delete stays queued in LinuxCNC and runs afterwards,
-  // but Resume replaced its result, so its outcome is reported as unknown.
+  // to pass the hold. The delete stays queued in LinuxCNC, runs afterwards and
+  // is reported done, although Resume was read after it.
   {
     QueuedToolDelete paused(machine, kLiveTool, [machine] {
       ExecuteCommandRequest pause;
@@ -633,8 +638,8 @@ void verify_task_queued_command_ordering(
                      std::chrono::milliseconds(500),
                  "Resume is not delayed by the queued command");
     const auto& response = paused.wait();
-    live_require(response.status() == linuxcnc::v1::RCS_STATUS_ERROR,
-                 "a delete overtaken by Resume is not reported as done");
+    live_require(response.status() == linuxcnc::v1::RCS_STATUS_DONE,
+                 "a delete overtaken by Resume is reported done once it ran");
   }
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -643,78 +648,7 @@ void verify_task_queued_command_ordering(
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   live_require(!tool_exists(machine, kLiveTool),
-               "the delete still queued in LinuxCNC runs after Resume");
-}
-
-namespace {
-
-void expect_reset_refused(linuxcnc::v1::MachineService::Stub* machine,
-                          const std::string& reason) {
-  ExecuteCommandRequest reset;
-  reset.set_wait_policy(linuxcnc::v1::WAIT_POLICY_COMPLETED);
-  reset.mutable_reset_interpreter();
-  grpc::ClientContext context;
-  context.set_deadline(std::chrono::system_clock::now() +
-                       std::chrono::seconds(5));
-  ExecuteCommandResponse response;
-  live_require(machine->ExecuteCommand(&context, reset, &response).ok(),
-               "the refused reset is answered");
-  live_require(response.status() == linuxcnc::v1::RCS_STATUS_ERROR,
-               "a reset of a busy machine is refused");
-  live_require(response.error().message().find(reason) != std::string::npos,
-               "the refusal says why");
-}
-
-}  // namespace
-
-void verify_interpreter_reset_requires_idle(
-    linuxcnc::v1::MachineService::Stub* machine) {
-  const auto mdi = [](const char* line) {
-    ExecuteCommandRequest request;
-    request.mutable_mdi()->set_command(line);
-    return request;
-  };
-  const auto distance_mode = [](const GetStatusResponse& response) {
-    return response.status().task().active_g_codes().distance_mode();
-  };
-  const auto wait_for = [&](const char* description, auto&& condition) {
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (condition(get_status_with_retry(machine))) return;
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    live_require(false, description);
-  };
-
-  (void)execute_completed(machine, mdi("G91"));
-  (void)execute_accepted(machine, mdi("G1 X5 F60"));
-  wait_for("the move starts", [](const GetStatusResponse& response) {
-    return response.status().motion().traj().current_velocity() > 0.0;
-  });
-
-  expect_reset_refused(machine, "refused");
-  const auto refused = get_status_with_retry(machine);
-  live_require(refused.status().motion().traj().current_velocity() > 0.0,
-               "the move keeps running after the refusal");
-  live_require(distance_mode(refused) == 910, "the refusal keeps the modes");
-
-  ExecuteCommandRequest abort;
-  abort.mutable_abort_task();
-  (void)execute_completed(machine, std::move(abort));
-  wait_for("the abort reaches idle", [](const GetStatusResponse& response) {
-    const auto& task = response.status().task();
-    const auto& traj = response.status().motion().traj();
-    return task.interp_state() == linuxcnc::v1::INTERP_STATE_IDLE &&
-           task.exec_state() == linuxcnc::v1::EXEC_STATE_DONE &&
-           traj.queue() == 0 && traj.in_position() &&
-           traj.current_velocity() == 0.0;
-  });
-  ExecuteCommandRequest reset;
-  reset.mutable_reset_interpreter();
-  (void)execute_completed(machine, std::move(reset));
-  wait_for("the reset restores the modes",
-           [&](const GetStatusResponse& s) { return distance_mode(s) == 900; });
+               "the delete reported done removed the tool");
 }
 
 void verify_priority_admission(linuxcnc::v1::MachineService::Stub* machine) {
