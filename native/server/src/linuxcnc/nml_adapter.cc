@@ -511,6 +511,9 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
     echo.state = NmlCommandEcho::State::Done;
   else if (rcs_status == static_cast<std::int32_t>(RCS_STATUS::ERROR))
     echo.state = NmlCommandEcho::State::Error;
+  echo.idle = snapshot->interp_state ==
+                  static_cast<std::int32_t>(EMC_TASK_INTERP::IDLE) &&
+              snapshot->task_stat.queued_mdi_commands == 0;
   impl_->completions.observe(echo);
   return NmlStatusPoll::Updated;
 #else
@@ -957,7 +960,7 @@ CommandSubmission NmlAdapter::submit(
           }
           const int serial = command_message->serial_number;
           detail::track_written_command(
-              &impl_->completions, context, serial, routing.task_queued,
+              &impl_->completions, context, serial, routing.completion_rule(),
               impl_->command_completion_timeout,
               std::move(command.on_completed), std::move(command.on_failed));
         } catch (...) {

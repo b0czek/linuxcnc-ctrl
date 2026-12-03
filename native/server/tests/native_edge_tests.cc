@@ -565,8 +565,10 @@ class TrackedCommands {
     return submitted(coordinator.submit_with_context(
         [this, serial, task_queued](CommandContext& context) {
           detail::track_written_command(
-              &tracker, context, serial, task_queued, timeout,
-              [this] { ++completed_callbacks; },
+              &tracker, context, serial,
+              task_queued ? NmlCompletionRule::FinishedReport
+                          : NmlCompletionRule::EchoAdvance,
+              timeout, [this] { ++completed_callbacks; },
               [this] { ++failed_callbacks; });
           // Logged once tracked, so a status the test publishes after seeing
           // this entry counts as newer than the write.
