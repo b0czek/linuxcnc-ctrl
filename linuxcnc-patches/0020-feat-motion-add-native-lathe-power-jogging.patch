@@ -98,10 +98,10 @@ index 7b572d7..acdd1b5 100644
  	emc/tp/sp_scurve.c \
  	emc/tp/ruckig_wrapper.c
 diff --git a/src/emc/motion-logger/motion-logger.c b/src/emc/motion-logger/motion-logger.c
-index f5f508f..fc79c42 100644
+index 4c5da32..ee94aea 100644
 --- a/src/emc/motion-logger/motion-logger.c
 +++ b/src/emc/motion-logger/motion-logger.c
-@@ -661,6 +661,12 @@ int main(int argc, char* argv[]) {
+@@ -657,6 +657,12 @@ int main(int argc, char* argv[]) {
                            c->spindle, c->available);
                  break;
  
@@ -292,7 +292,7 @@ index 5d61f0b..f1ce1d7 100644
  
  #ifdef __cplusplus
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index c40ebd6..944bb31 100644
+index 5948f92..6cd29b3 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
 @@ -157,6 +157,19 @@ STATIC int spindle_range_is_available(int first, int last)
@@ -315,7 +315,7 @@ index c40ebd6..944bb31 100644
  /* limits_ok() returns 1 if none of the hard limits are set,
     0 if any are set. Called on a linear and circular move. */
  STATIC int limits_ok(void)
-@@ -950,6 +963,22 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -946,6 +959,22 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    joint->min_ferror = emcmotCommand->minFerror;
  	    break;
  
@@ -339,7 +339,7 @@ index c40ebd6..944bb31 100644
  	    /* do a continuous jog, implemented as an incremental jog to the
  	       limit.  When the user lets go of the button an abort will
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index c75c227..f0e6a18 100644
+index 629247f..2d668eb 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -2013,7 +2013,14 @@ static void get_pos_cmds(long period)
@@ -402,10 +402,10 @@ index 8993290..43efa8c 100644
      sp_scurve_cleanup();
      /* free shared memory */
 diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
-index bed4351..51719c1 100644
+index a51371f..172ce6d 100644
 --- a/src/emc/motion/motion.h
 +++ b/src/emc/motion/motion.h
-@@ -184,6 +184,7 @@ extern "C" {
+@@ -183,6 +183,7 @@ extern "C" {
          EMCMOT_SET_SPINDLE_AVAILABILITY_CONFIG,
          EMCMOT_SET_JOINT_AVAILABILITY,
          EMCMOT_SET_SPINDLE_AVAILABILITY,
@@ -413,7 +413,7 @@ index bed4351..51719c1 100644
  
      } cmd_code_t;
  
-@@ -239,6 +240,8 @@ extern "C" {
+@@ -238,6 +239,8 @@ extern "C" {
  	int joint;		/* which joint index to use for below */
  	int axis;		/* which axis index to use for below */
  	int spindle; 	/* which spindle to use */
@@ -607,7 +607,7 @@ index 0000000..293e1d0
 +
 +#endif
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 54d973c..133869b 100644
+index 483cad5..2d2696f 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -65,6 +65,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
@@ -620,7 +620,7 @@ index 54d973c..133869b 100644
      case EMC_JOG_INCR_TYPE:
  	((EMC_JOG_INCR *) buffer)->update(cms);
  	break;
-@@ -386,6 +389,8 @@ const char *emc_symbol_lookup(uint32_t type)
+@@ -383,6 +386,8 @@ const char *emc_symbol_lookup(uint32_t type)
  	return "EMC_JOINT_SET_AVAILABILITY";
      case EMC_JOG_CONT_TYPE:
  	return "EMC_JOG_CONT";
@@ -629,7 +629,7 @@ index 54d973c..133869b 100644
      case EMC_JOG_INCR_TYPE:
  	return "EMC_JOG_INCR";
      case EMC_JOG_ABS_TYPE:
-@@ -973,6 +978,15 @@ void EMC_STAT::update(CMS * cms)
+@@ -968,6 +973,15 @@ void EMC_STAT::update(CMS * cms)
      cms->update(debug);
  }
  
@@ -646,7 +646,7 @@ index 54d973c..133869b 100644
  *	NML/CMS Update function for EMC_JOG_CONT
  */
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index 94d6a19..7d93f8a 100644
+index b3dba7a..3fa4d41 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
 @@ -75,6 +75,7 @@ struct PM_CARTESIAN;
@@ -657,7 +657,7 @@ index 94d6a19..7d93f8a 100644
  
  #define EMC_JOINT_STAT_TYPE                          ((NMLTYPE) 198)
  #define EMC_AXIS_STAT_TYPE                           ((NMLTYPE) 199)
-@@ -357,6 +358,7 @@ extern int emcJointOverrideLimits(int joint);
+@@ -356,6 +357,7 @@ extern int emcJointOverrideLimits(int joint);
  extern int emcJointLoadComp(int joint, const char *file, int type);
  extern int emcJogStop(int nr, int jjogmode);
  extern int emcJogCont(int nr, double vel, int jjogmode);
@@ -666,7 +666,7 @@ index 94d6a19..7d93f8a 100644
  extern int emcJogAbs(int nr, double pos, double vel, int jjogmode);
  
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index feab3fb..a9fc353 100644
+index c4f9417..83f8e24 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
 @@ -367,6 +367,17 @@ class EMC_JOINT_SET_AVAILABILITY:public EMC_JOINT_CMD_MSG {
@@ -688,10 +688,10 @@ index feab3fb..a9fc353 100644
    public:
      EMC_JOG_CONT()
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 900c430..db1e711 100644
+index 62c81f9..6e2d8f2 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -1529,6 +1529,7 @@ static int emcTaskPlan(void)
+@@ -1559,6 +1559,7 @@ static int emcTaskPlan(void)
  	    case EMC_JOINT_HOME_TYPE:
  	    case EMC_JOINT_UNHOME_TYPE:
  	    case EMC_JOG_CONT_TYPE:
@@ -699,7 +699,7 @@ index 900c430..db1e711 100644
  	    case EMC_JOG_INCR_TYPE:
  	    case EMC_JOG_ABS_TYPE:
  	    case EMC_JOG_STOP_TYPE:
-@@ -2433,6 +2434,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2463,6 +2464,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                              jog_stop_msg->jjogmode);
  	break;
  
@@ -714,7 +714,7 @@ index 900c430..db1e711 100644
  	jog_incr_msg = reinterpret_cast<EMC_JOG_INCR *>(cmd);
  	retval = emcJogIncr(jog_incr_msg->joint_or_axis,
 diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
-index 27418ce..98f2ca9 100644
+index 903d850..874c02f 100644
 --- a/src/emc/task/taskintf.cc
 +++ b/src/emc/task/taskintf.cc
 @@ -904,6 +904,18 @@ int emcJogCont(int nr, double vel, int jjogmode)

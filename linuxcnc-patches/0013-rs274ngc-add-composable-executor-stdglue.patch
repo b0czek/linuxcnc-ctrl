@@ -30,16 +30,16 @@ instead of continuing the unwound call.
  src/emc/rs274ngc/interpmodule.cc              |   7 +
  src/emc/rs274ngc/rs274ngc_pre.cc              |   9 +
  src/emc/task/emctask.cc                       |  12 +
- src/emc/task/emctaskmain.cc                   |  55 +++-
+ src/emc/task/emctaskmain.cc                   |  66 ++++-
  src/emc/task/task.hh                          |   4 +
  src/emc/usr_intf/axis/extensions/emcmodule.cc |   1 +
- 14 files changed, 580 insertions(+), 15 deletions(-)
+ 14 files changed, 587 insertions(+), 19 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
-index 1c871cf..2131b07 100644
+index 02a1277..10ee6ad 100644
 --- a/docs/src/config/python-interface.adoc
 +++ b/docs/src/config/python-interface.adoc
-@@ -219,7 +219,8 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+@@ -221,7 +221,8 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
    another subsystem runs to its end first, and Abort is the way out. One of
    `HOLD_WAIT_NONE`, `HOLD_WAIT_HOMING` (a queued `G28.2`), `HOLD_WAIT_IO` (a
    tool change or other I/O command), `HOLD_WAIT_SYSTEM_COMMAND` (a user
@@ -493,10 +493,10 @@ index 8457e40..0991d4f 100644
 -
 -
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index d035390..67c8d34 100644
+index 27caf00..a19f213 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -247,7 +247,8 @@ enum class EMC_TASK_HOLD_WAIT {
+@@ -246,7 +246,8 @@ enum class EMC_TASK_HOLD_WAIT {
      NONE = 0,
      HOMING = 1,		// a queued G28.2 homing cycle
      IO = 2,		// a tool change or other I/O controller command
@@ -762,10 +762,10 @@ index 90cc136..d2634e9 100644
  {
      waitFlag = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 6c57192..0d3448c 100644
+index 99d7552..a9f1f3b 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -577,7 +577,12 @@ extern int emcTaskMopup();
+@@ -578,7 +578,12 @@ extern int emcTaskMopup();
  
  void readahead_reading(void)
  {
@@ -779,7 +779,7 @@ index 6c57192..0d3448c 100644
          return;
      }
      int readRetval;
-@@ -596,6 +601,11 @@ interpret_again:
+@@ -597,6 +602,11 @@ interpret_again:
  			    goto interpret_again;
  			 }
  		    } else {
@@ -791,7 +791,7 @@ index 6c57192..0d3448c 100644
  			readRetval = emcTaskPlanRead();
  			/*! \todo MGS FIXME
  			   This if() actually evaluates to if (readRetval != INTERP_OK)...
-@@ -633,8 +643,18 @@ interpret_again:
+@@ -634,8 +644,18 @@ interpret_again:
  				// the discarded commands may include a tool
  				// offset canon already took on
  				CANON_RESYNC_TOOL_OFFSET();
@@ -812,7 +812,7 @@ index 6c57192..0d3448c 100644
  			    } else if (execRetval == -1
  				    || execRetval == INTERP_EXIT ) {
  				emcStatus->task.interpState =
-@@ -766,11 +786,14 @@ static void mdi_execute_hook(void)
+@@ -767,11 +787,14 @@ static void mdi_execute_hook(void)
  	return;
      }
  
@@ -828,18 +828,43 @@ index 6c57192..0d3448c 100644
  	emcStatus->motion.traj.queue == 0 &&
  	emcStatus->io.status == RCS_STATUS::DONE &&
  	!mdi_execute_wait &&
-@@ -880,6 +903,10 @@ static bool emcTaskStopAllowsIssue(const NMLmsg *cmd)
-         return !reinterpret_cast<const EMC_MOTION_SET_DOUT *>(cmd)->now;
+@@ -851,15 +874,17 @@ static bool allow_while_idle_type() {
+  * the hold lets it finish. Until motion has come to rest, commands that only
+  * add to the coordinated motion queue may still be issued: the planner holds
+  * whatever it does not let finish, and a synchronized run or a latched G76
+- * pass may need its remaining segments. Every other command (spindle,
+- * coolant, I/O, dwell, tool change, homing, program end, a G76 pass-group
+- * fence ...) waits until after Resume, so that it neither runs behind the
+- * output state a Stop records and restores nor runs out of program order.
++ * pass may need its remaining segments. The poll of an executor request
++ * already under way also runs. Every other command (spindle, coolant, I/O,
++ * dwell, tool change, homing, program end, a G76 pass-group fence ...) waits
++ * until after Resume, so that it neither runs behind the output state a Stop
++ * records and restores nor runs out of program order.
+  */
+ static bool emcTaskHoldAllowsFetch()
+ {
+     return emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED ||
+-        !emcStatus->motion.traj.stopped;
++        !emcStatus->motion.traj.stopped ||
++        emcTaskPlanExecutorPollPending();
+ }
+ 
+ static bool emcTaskHoldAllowsIssue(const NMLmsg *cmd)
+@@ -886,6 +911,12 @@ static bool emcTaskHoldAllowsIssue(const NMLmsg *cmd)
      case EMC_MOTION_SET_AOUT_TYPE:
-         return !reinterpret_cast<const EMC_MOTION_SET_AOUT *>(cmd)->now;
+         return moving &&
+             !reinterpret_cast<const EMC_MOTION_SET_AOUT *>(cmd)->now;
 +    case EMC_TRAJ_DELAY_TYPE:
 +    case EMC_TASK_PLAN_SYNCH_TYPE:
-+        // The poll of an executor request already under way.
++    case EMC_TASK_PLAN_EXECUTE_TYPE:
++        // The poll of an executor request already under way; in MDI the
++        // remap continues through a queued execute.
 +        return emcTaskPlanExecutorPollPending();
      default:
          return false;
      }
-@@ -1024,6 +1051,9 @@ static void emcTaskStopResume()
+@@ -1055,6 +1086,9 @@ static void emcTaskStopResume()
   */
  static EMC_TASK_HOLD_WAIT emcTaskHoldWait()
  {
@@ -849,7 +874,7 @@ index 6c57192..0d3448c 100644
      if (emcStatus->task.execState == EMC_TASK_EXEC::WAITING_FOR_HOMING) {
          return EMC_TASK_HOLD_WAIT::HOMING;
      }
-@@ -1728,6 +1758,9 @@ static int emcTaskPlan(void)
+@@ -1754,6 +1788,9 @@ static int emcTaskPlan(void)
  
  		}		// switch (type) in ON, AUTO, PAUSED
  
@@ -859,7 +884,7 @@ index 6c57192..0d3448c 100644
  		break;		// EMC_TASK_INTERP::PAUSED
  
  	    case EMC_TASK_INTERP::WAITING:
-@@ -2892,8 +2925,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2914,8 +2951,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
              retval = -1;
              break;
          }
@@ -873,17 +898,7 @@ index 6c57192..0d3448c 100644
  
  	if (execute_msg->command[0] != 0) {
  	    char * command = execute_msg->command;
-@@ -3295,7 +3331,8 @@ static int emcTaskExecute(void)
-     case EMC_TASK_EXEC::DONE:
- 	STEPPING_CHECK();
- 	if (!emcStatus->motion.traj.queueFull &&
--	    emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED &&
-+	    (emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED ||
-+	     emcTaskPlanExecutorPollPending()) &&
- 	    emcStatus->task.stopState != EMC_TASK_STOP_STATE::STOPPED &&
- 	    emcStatus->task.stopState != EMC_TASK_STOP_STATE::STARTING) {
- 	    if (NULL == emcTaskCommand) {
-@@ -3601,7 +3638,9 @@ static int emcTaskExecute(void)
+@@ -3617,7 +3657,9 @@ static int emcTaskExecute(void)
  
      case EMC_TASK_EXEC::WAITING_FOR_DELAY:
  	STEPPING_CHECK();

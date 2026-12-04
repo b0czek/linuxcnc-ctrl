@@ -50,8 +50,9 @@ at-speed and checks that the feed still waits for at-speed after Resume.
 The g33-chain scenario stops during the first of two consecutive G33 moves
 and checks that Stop lets both finish before STOPPED, and that after Resume
 Z stays put and nothing moves faster than the following feed.
-The step-resume-stopping scenario sends Step and then Resume while Stop waits
-for G33 and checks that the program then runs on without single-stepping.
+The resume-stopping-refused and step-stopping-refused scenarios send Resume
+or Step while Stop waits for G33 and check that it is refused, not remembered:
+the program stays STOPPED until the next Resume.
 The g95-between-g33 scenario stops during a G95 move between two G33 moves
 and checks that the second G33 waits for a fresh spindle index after Resume.
 The command-after-sync scenario stops during a G33 followed by M5, an S-word
@@ -68,12 +69,14 @@ Resume waits for at-speed, rapid-no-atspeed checks that an interrupted rapid
 also waits and that the feed after it still waits for the program's M3
 barrier, and queued-g33 drops and restores at-speed after Resume as a
 spindle would while spinning up.
+The pause-then-stop scenario checks that Pause leaves spindle, mist and
+flood coolant on, that Stop while paused switches them off without moving
+the axis, and that Resume switches them back on and waits for spindle
+at-speed before the feed continues.
 The pause-starting scenario pauses while Resume waits in STARTING and checks
 that the program returns to STOPPED with the spindle off and stays there when
-at-speed arrives, then resumes normally; pause-latched-resume pauses after a
-Resume latched while Stop waits for G33 and checks that the program stays
-STOPPED once G33 ends. The resume-s0 scenario checks that Resume does not
-wait for at-speed for a spindle restored at S0.
+at-speed arrives, then resumes normally. The resume-s0 scenario checks that
+Resume does not wait for at-speed for a spindle restored at S0.
 The spindle-state scenario checks that an S-word for a spindle stopped by M5
 leaves it stopped after a Stop and Resume of the other spindle.
 The G76 scenarios check that Stop executes only the

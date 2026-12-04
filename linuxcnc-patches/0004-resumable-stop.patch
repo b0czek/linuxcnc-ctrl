@@ -3,54 +3,93 @@ From: Dariusz Majnert <dariusz@users.noreply.github.com>
 Date: Wed, 1 Jul 2026 00:57:53 +0200
 Subject: [PATCH] emc: add resumable Stop for active AUTO programs
 
-Add a dedicated task and trajectory Stop operation that preserves interpreter and motion queues. Stop safely completes position-synchronized motion, snapshots spindle and coolant outputs, and restores them before resuming queued motion, while still waiting for interrupted orientation to complete. Expose the command and Stop state through Python and HALUI; Node bindings are maintained in the consumer repository.
+Add EMC_TASK_PLAN_STOP, a Stop that keeps the interpreter and motion
+queues so that Run, Resume or Single Step continue the program. Expose it
+through Python (command.program_stop(), stat.stop_state, stat.hold_wait)
+and halui.program.stop.
 
-Ported to v2.10.0-pre2. Differences from the patch on the old base:
+Stop is a hold plus a park:
 
-- Upstream M5 arms motion's next-feed at-speed barrier and EMCMOT_SPINDLE_OFF now overwrites atspeed_next_feed. Stop turns spindles off with EMCMOT_SPINDLE_AT_SPEED_PRESERVE, which SPINDLE_OFF now honours as SPINDLE_ON already did, so a barrier armed before Stop still holds the next feed after Resume.
-- Stop is accepted while task waits for a queued G28.2 homing cycle (motion is dipped into FREE, so task.mode reads MANUAL). The homing cycle runs to completion before Stop reaches STOPPED.
-- The trajectory planner judged rest from emcmotStatus->current_vel after tpUpdateInitialStatus() had zeroed it, so STOPPED was reported, and spindle and coolant switched off, while a feed was still decelerating. It now uses the segment velocities.
-- motion-logger logs EMCMOT_STOP.
-- Stop turns spindles off and on with a PRESERVE request whose at-speed field and state no longer stay behind in the shared motion command, so a later S-word change still arms the next feed's at-speed wait and cannot switch on another spindle.
-- While stopping, the planner does not start a held segment from rest. Starting it consumed a pending at-speed wait, or began a G33 index search, while Stop had the spindle off; the feed then resumed without waiting, or the thread locked on during coast-down and the axis raced to catch up after Resume.
-- Stop lets the whole run of position-synchronized segments that share one spindle synchronization finish, not only the segment active when it arrived, including a segment that is at the head of the queue but not active yet. Halting at the start of the next G33 left the axis behind the turning spindle and Resume lunged to catch up. The run is tracked by a flag (stop_sync_run), not by a pointer into the segment queue. A blend arc at the end of such a run is finished as well.
-- When Stop comes to rest it clears the spindle synchronization, so a G33 that follows velocity-synchronized motion waits for a fresh index pulse after Resume instead of making up the revolutions turned meanwhile.
-- Resume or Run during a Stop always leaves single-step mode entered by an earlier Step.
-- EMCMOT_ABORT ends a Stop in every motion mode.
-- motion-logger logs EMCMOT_STOP.
-- tests/resumable-stop gains the scenarios dwell-atspeed, homing, homing-interrupted, speed-change-atspeed, queued-feed-atspeed, g33-chain, g95-between-g33, spindle-state and step-resume-stopping, fails if STOPPED is reported while moving, re-runs four scenarios under the trapezoidal planner, and its checkresult now fails when the scenario count is wrong.
+- Hold. Stop holds the program exactly as Pause does: the interpreter
+  pauses (interp_state PAUSED) and motion decelerates on the path. What
+  cannot stop part way runs to its end first: a run of position-
+  synchronized segments sharing one spindle synchronization (G33, G33.1,
+  rigid tap, and a blend arc at the end of such a run), a queued G28.2
+  homing cycle, an I/O command, and a user M-code program. hold_wait
+  names what the hold waits for; nothing in it has a timeout, Abort is the
+  way out. Until motion has come to rest task still issues queued
+  commands that only add to the motion queue, so that a synchronized run
+  gets its remaining segments; everything else waits until Resume and then
+  runs in program order.
+- Park. Once the hold is at rest and waits for nothing, Stop saves the
+  spindle (on/off, speed, CSS, an orientation in progress) and coolant
+  state, switches them off and reports STOPPED. Run, Resume or Single Step
+  restore them (STARTING) and continue motion only once every restored
+  spindle reports at-speed sampled after the restore. Stop while paused
+  parks in place; Pause never parks. A second Stop or a Pause during
+  STARTING parks again. Resume, Run and Step are refused while STOPPING.
+  A G4 dwell is frozen while a Stop is in progress.
+
+Planner (tpPause()):
+
+- The hold is the only pause: a position-synchronized head that is active,
+  or not yet active but continues a synchronization in effect, starts a
+  sync run that the hold lets finish (stop_sync_run); every other segment
+  is held at feed scale 0 and is not started from rest, so a pending
+  at-speed wait or index search is not consumed while the spindle is off.
+- The hold outlasts an empty queue, so motion queued during the hold does
+  not run past it; Resume, Abort (in every motion mode) and task-level
+  single stepping release it.
+- Rest is judged from the segment velocities of the previous cycle
+  (emcmotStatus->current_vel is already zeroed) and reported in
+  EMC_TRAJ_STAT.stopped; alternate planners get the same report from
+  motion. At rest the spindle synchronization is forgotten, so the next
+  G33 waits for a fresh index pulse after Resume.
+- Position-synchronized threading and rigid tapping run on the trapezoidal
+  planner, since their speed limit follows spindle feedback and can be zero.
+
+Spindle commands from Stop use EMCMOT_SPINDLE_AT_SPEED_PRESERVE, which
+neither overwrites a next-feed at-speed barrier the program armed nor
+leaves its state behind in the shared motion command, and counts restores
+so that task waits for an at-speed sampled after the restore.
+
+tests/resumable-stop (linuxcnc-tests/ in linuxcnc-ctrl) covers ordinary,
+threading, rigid tap, dwell, orientation, homing, multi-spindle, CSS,
+at-speed, Pause/Stop interplay and abort scenarios, also under the
+trapezoidal planner.
 ---
- docs/src/config/python-interface.adoc         |  20 +
+ docs/src/config/python-interface.adoc         |  25 +
  docs/src/gui/halui.adoc                       |   3 +-
  docs/src/man/man1/halui.1.adoc                |   5 +-
- src/emc/motion-logger/motion-logger.c         |   4 +
- src/emc/motion/command.c                      |  45 +-
- src/emc/motion/control.c                      |  21 +
+ src/emc/motion/command.c                      |  34 +-
+ src/emc/motion/control.c                      |  22 +
  src/emc/motion/motion.c                       |   1 +
- src/emc/motion/motion.h                       |   7 +
- src/emc/nml_intf/emc.cc                       |  25 +
- src/emc/nml_intf/emc.hh                       |  23 +
- src/emc/nml_intf/emc_nml.hh                   |  24 +
+ src/emc/motion/motion.h                       |   6 +
+ src/emc/nml_intf/emc.cc                       |  15 +
+ src/emc/nml_intf/emc.hh                       |  21 +
+ src/emc/nml_intf/emc_nml.hh                   |  15 +
  src/emc/nml_intf/emcops.cc                    |   5 +
- src/emc/task/emctaskmain.cc                   | 468 +++++++++++++++++-
- src/emc/task/taskintf.cc                      |  67 ++-
- src/emc/tp/tp.c                               | 144 +++++-
- src/emc/tp/tp_types.h                         |  12 +
+ src/emc/task/emctaskmain.cc                   | 499 +++++++++++++++++-
+ src/emc/task/taskintf.cc                      |  60 ++-
+ src/emc/tp/tp.c                               | 141 ++++-
+ src/emc/tp/tp_types.h                         |  11 +
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  19 +
  src/emc/usr_intf/halui.cc                     |   9 +-
- 18 files changed, 877 insertions(+), 25 deletions(-)
+ 17 files changed, 857 insertions(+), 34 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
-index 25d5762..5153f11 100644
+index 25d5762..191bde1 100644
 --- a/docs/src/config/python-interface.adoc
 +++ b/docs/src/config/python-interface.adoc
-@@ -209,6 +209,18 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+@@ -209,6 +209,20 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
    current state of RS274NGC interpreter. One of
    INTERP_IDLE, INTERP_READING, INTERP_PAUSED, INTERP_WAITING.
  
 +*stop_state*:: '(returns integer)' -
-+  current resumable Stop state. One of `STOP_IDLE`, `STOP_STOPPING`,
-+  `STOP_STOPPED`, `STOP_STARTING`.
++  current resumable Stop state. One of `STOP_IDLE`, `STOP_STOPPING` (held,
++  coming to rest), `STOP_STOPPED` (at rest, spindle and coolant off),
++  `STOP_STARTING` (spindle and coolant restored, waiting for spindle
++  at-speed).
 +
 +*hold_wait*:: '(returns integer)' -
 +  while a Stop is `STOP_STOPPING` or the program is paused, the operation the
@@ -63,15 +102,18 @@ index 25d5762..5153f11 100644
  *interpreter_errcode*:: '(returns integer)' -
    current RS274NGC interpreter return code. One of
    INTERP_OK, INTERP_EXIT, INTERP_EXECUTE_FINISH, INTERP_ENDFILE,
-@@ -640,6 +652,14 @@ c.tool_offset(toolno, z_offset,  x_offset, diameter, frontangle, backangle, orie
+@@ -640,6 +654,17 @@ c.tool_offset(toolno, z_offset,  x_offset, diameter, frontangle, backangle, orie
  `abort()`::
    send EMC_TASK_ABORT message.
  
 +`program_stop()`::
-+  stop an active AUTO program without clearing its interpreter or motion
-+  queues. The program can be continued with Run, Resume, or Single Step.
-+  Position-synchronized motion (`G33`, `G33.1`) and a queued `G28.2` homing
-+  cycle run to completion before the program holds.
++  hold an active AUTO program as Pause does, then, once it has come to rest,
++  switch spindle and coolant off. Run, Resume or Single Step switch them back
++  on, wait for spindle at-speed and continue the program. Stop while paused
++  switches them off where the program is held.
++  Position-synchronized motion (`G33`, `G33.1`, rigid tapping) and a queued
++  `G28.2` homing cycle run to completion before the program holds, as for
++  Pause.
 +  The command is rejected when no AUTO program is active; use `abort()` when
 +  execution must be terminated.
 +
@@ -108,71 +150,43 @@ index 6e84da6..c172f57 100644
  
  === Mode
  
-diff --git a/src/emc/motion-logger/motion-logger.c b/src/emc/motion-logger/motion-logger.c
-index 36b77e5..24d0fea 100644
---- a/src/emc/motion-logger/motion-logger.c
-+++ b/src/emc/motion-logger/motion-logger.c
-@@ -364,6 +364,10 @@ int main(int argc, char* argv[]) {
-                 log_print("PAUSE\n");
-                 break;
- 
-+            case EMCMOT_STOP:
-+                log_print("STOP\n");
-+                break;
-+
-             case EMCMOT_RESUME:
-                 log_print("RESUME\n");
-                 break;
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index e2ecb07..35cf0db 100644
+index e2ecb07..06542ad 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
-@@ -536,6 +536,16 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -536,6 +536,15 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    rtapi_print_msg(RTAPI_MSG_DBG, "ABORT");
  	    /* the override release is queued behind the cycle, drop it here */
  	    emcmotStatus->enables_new &= ~SS_LOCKED;
-+	    /* End a resumable Stop in every mode: one issued during a queued
-+	       G28.2 is aborted while motion is in FREE, and would otherwise
-+	       hold the next coordinated program. In COORD, tpAbort() below
-+	       pauses the planner again for its own deceleration. */
-+	    if (emcmotInternal->coord_tp.stopping) {
-+		emcmotInternal->coord_tp.pausing = 0;
++	    /* End a hold in every mode: one issued during a queued G28.2 is
++	       aborted while motion is in FREE, and the coordinated planner
++	       keeps a hold over an empty queue, so it would otherwise hold
++	       the next coordinated program. In COORD, tpAbort() below ends
++	       it once the planner has come to rest. */
++	    if (!GET_MOTION_COORD_FLAG()) {
++		tpResume(&emcmotInternal->coord_tp);
 +	    }
-+	    emcmotInternal->coord_tp.stopping = 0;
-+	    emcmotInternal->coord_tp.stop_sync_run = 0;
 +	    emcmotStatus->stopped = 0;
  	    /* check for coord or free space motion active */
  	    if (GET_MOTION_TELEOP_FLAG()) {
                  axis_jog_abort_all(0);
-@@ -1323,6 +1333,15 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1319,6 +1328,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* pause the motion */
+ 	    /* can happen at any time */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "PAUSE");
++	    emcmotStatus->stopped = 0;
+ 	    tpPause(&emcmotInternal->coord_tp);
  	    emcmotStatus->paused = 1;
  	    break;
- 
-+	case EMCMOT_STOP:
-+	    rtapi_print_msg(RTAPI_MSG_DBG, "STOP");
-+	    emcmotInternal->coord_tp.stopping = 1;
-+	    emcmotInternal->coord_tp.stop_sync_run = 0;
-+	    tpPause(&emcmotInternal->coord_tp);
-+	    emcmotStatus->paused = 1;
-+	    emcmotStatus->stopped = 0;
-+	    break;
-+
- 	case EMCMOT_REVERSE:
- 	    /* run motion in reverse*/
- 	    /* only allowed during a pause */
-@@ -1342,8 +1361,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
- 	    /* can happen at any time */
- 	    rtapi_print_msg(RTAPI_MSG_DBG, "RESUME");
+@@ -1344,6 +1354,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    emcmotStatus->stepping = 0;
-+	    emcmotInternal->coord_tp.stopping = 0;
-+	    emcmotInternal->coord_tp.stop_sync_run = 0;
  	    tpResume(&emcmotInternal->coord_tp);
  	    emcmotStatus->paused = 0;
 +	    emcmotStatus->stopped = 0;
  	    break;
  
  	case EMCMOT_STEP:
-@@ -1799,8 +1821,19 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1799,8 +1810,19 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	            emcmotStatus->spindle_status[n].brake = 0; //disengage brake
              }
              apply_spindle_limits(&emcmotStatus->spindle_status[n]);
@@ -193,7 +207,7 @@ index e2ecb07..35cf0db 100644
  
         // check whether it's passed correctly
         if (!emcmotStatus->atspeed_next_feed){
-@@ -1839,8 +1872,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1839,8 +1861,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
          }
          /* Optionally make the spindle stop an at-speed barrier: the next feed
             move waits until at-speed reflects the stopped state. Safe when
@@ -211,7 +225,7 @@ index e2ecb07..35cf0db 100644
  
  	case EMCMOT_SPINDLE_ORIENT:
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index 17fb96b..ccd0f34 100644
+index 17fb96b..5c6a6d2 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -417,6 +417,14 @@ static void process_inputs(void)
@@ -229,18 +243,19 @@ index 17fb96b..ccd0f34 100644
      }
      /* compute net feed and spindle scale factors */
      if ( emcmotStatus->motion_state == EMCMOT_MOTION_COORD ) {
-@@ -2071,6 +2079,19 @@ static void output_to_hal(void)
+@@ -2071,6 +2079,20 @@ static void output_to_hal(void)
          hal_set_real(emcmot_hal_data->requested_vel, 0.0);
      }
  
 +    /*
 +     * Alternate trajectory planners only provide the established tpPause()
-+     * interface.  Treat a completed fallback pause as a completed Stop.  The
-+     * default planner sets stop_sync_run while a position-synchronized run
-+     * must finish, so do not complete Stop at an intermediate zero velocity
-+     * in that case, such as an exact-stop boundary between two G33 moves.
++     * interface and do not report when their hold has come to rest; do it
++     * for them.  The default planner sets stop_sync_run while a
++     * position-synchronized run must finish, so do not report rest at an
++     * intermediate zero velocity in that case, such as an exact-stop boundary
++     * between two G33 moves.
 +     */
-+    if (emcmotInternal->coord_tp.stopping &&
++    if (emcmotInternal->coord_tp.pausing &&
 +            !emcmotInternal->coord_tp.stop_sync_run &&
 +            fabs(emcmotStatus->current_vel) < TP_VEL_EPSILON) {
 +        emcmotStatus->stopped = 1;
@@ -262,7 +277,7 @@ index 30ce42a..067711a 100644
      SET_MOTION_INPOS_FLAG(1);
      SET_MOTION_ENABLE_FLAG(0);
 diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
-index b98bfc0..1915616 100644
+index b98bfc0..d00c6c5 100644
 --- a/src/emc/motion/motion.h
 +++ b/src/emc/motion/motion.h
 @@ -81,6 +81,7 @@ to another.
@@ -273,15 +288,7 @@ index b98bfc0..1915616 100644
  
  #include <rtapi.h>		/* must precede rtapi_atomic.h in kernel mode */
  #include <rtapi_atomic.h>
-@@ -97,6 +98,7 @@ extern "C" {
- 	EMCMOT_DISABLE,		/* disable servos for active joints */
- 
- 	EMCMOT_PAUSE,		/* pause motion */
-+	EMCMOT_STOP,		/* stop while preserving the coordinated queue */
- 	EMCMOT_REVERSE,		/* run reverse motion */
- 	EMCMOT_FORWARD,		/* run reverse motion */
- 	EMCMOT_RESUME,		/* resume motion */
-@@ -547,6 +549,10 @@ Suggestion: Split this in to an Error and a Status flag register..
+@@ -547,6 +548,10 @@ Suggestion: Split this in to an Error and a Status flag register..
  	double spindleRevs;     /* position of spindle in revolutions */
  	double spindleSpeedIn;  /* velocity of spindle in revolutions per minute */
  	int at_speed;
@@ -292,16 +299,16 @@ index b98bfc0..1915616 100644
  	int fault; /* amplifier fault */
  	double max_pos_speed; /* spindle speed limits */
  	double min_pos_speed; /* signed values, so max_neg = 0 */
-@@ -645,6 +651,7 @@ Suggestion: Split this in to an Error and a Status flag register..
+@@ -645,6 +650,7 @@ Suggestion: Split this in to an Error and a Status flag register..
  	int activeDepth;	/* depth of active blend elements */
  	int queueFull;		/* Flag to indicate the tc queue is full */
  	int paused;		/* Flag to signal motion paused */
-+	int stopped;		/* Stop has reached a safe motion boundary */
++	int stopped;		/* a hold (Pause or Stop) has come to rest */
  	int overrideLimitMask;	/* non-zero means one or more limits ignored */
  				/* 1 << (joint-num*2) = ignore neg limit */
  				/* 2 << (joint-num*2) = ignore pos limit */
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index ec54d4e..27f5172 100644
+index ec54d4e..aa2dc6a 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -179,6 +179,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
@@ -314,17 +321,7 @@ index ec54d4e..27f5172 100644
      case EMC_TASK_PLAN_CLOSE_TYPE:
  	((EMC_TASK_PLAN_CLOSE *) buffer)->update(cms);
  	break;
-@@ -275,6 +278,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
-     case EMC_TRAJ_PAUSE_TYPE:
- 	((EMC_TRAJ_PAUSE *) buffer)->update(cms);
- 	break;
-+    case EMC_TRAJ_STOP_TYPE:
-+	((EMC_TRAJ_STOP *) buffer)->update(cms);
-+	break;
-     case EMC_TRAJ_PROBE_TYPE:
- 	((EMC_TRAJ_PROBE *) buffer)->update(cms);
- 	break;
-@@ -445,6 +451,8 @@ const char *emc_symbol_lookup(uint32_t type)
+@@ -445,6 +448,8 @@ const char *emc_symbol_lookup(uint32_t type)
  	return "EMC_STAT";
      case EMC_TASK_ABORT_TYPE:
  	return "EMC_TASK_ABORT";
@@ -333,16 +330,7 @@ index ec54d4e..27f5172 100644
      case EMC_TASK_PLAN_CLOSE_TYPE:
  	return "EMC_TASK_PLAN_CLOSE";
      case EMC_TASK_PLAN_END_TYPE:
-@@ -507,6 +515,8 @@ const char *emc_symbol_lookup(uint32_t type)
- 	return "EMC_TRAJ_LINEAR_MOVE";
-     case EMC_TRAJ_PAUSE_TYPE:
- 	return "EMC_TRAJ_PAUSE";
-+    case EMC_TRAJ_STOP_TYPE:
-+	return "EMC_TRAJ_STOP";
-     case EMC_TRAJ_PROBE_TYPE:
- 	return "EMC_TRAJ_PROBE";
-     case EMC_AUX_INPUT_WAIT_TYPE:
-@@ -843,6 +853,11 @@ void EMC_TASK_ABORT::update(CMS * cms)
+@@ -843,6 +848,11 @@ void EMC_TASK_ABORT::update(CMS * cms)
      EMC_TASK_CMD_MSG::update(cms);
  }
  
@@ -354,7 +342,7 @@ index ec54d4e..27f5172 100644
  /*
  *	NML/CMS Update function for EMC_TASK_PLAN_INIT
  *	Automatically generated by NML CodeGen Java Applet.
-@@ -1022,6 +1037,7 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
+@@ -1022,6 +1032,7 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
      cms->update(spindle_scale);
      cms->update(css_maximum);
      cms->update(css_factor);
@@ -362,7 +350,7 @@ index ec54d4e..27f5172 100644
      cms->update(state);
      cms->update(direction);
      cms->update(brake);
-@@ -1030,6 +1046,7 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
+@@ -1030,6 +1041,7 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
      cms->update(orient_state);
      cms->update(orient_fault);
      cms->update(spindle_override_enabled);
@@ -370,7 +358,7 @@ index ec54d4e..27f5172 100644
      cms->update(homed);
  }
  
-@@ -1388,6 +1405,8 @@ void EMC_TASK_STAT::update(CMS * cms)
+@@ -1388,6 +1400,8 @@ void EMC_TASK_STAT::update(CMS * cms)
      cms->update((int *) &state, 1);
      cms->update((int *) &execState, 1);
      cms->update((int *) &interpState, 1);
@@ -379,7 +367,7 @@ index ec54d4e..27f5172 100644
      cms->update(callLevel);
      // Send only the frames that are in use.  With the program in the main file
      // that is none, instead of EMC_MAX_CALL_STACK empty frames every cycle.
-@@ -1743,6 +1762,7 @@ void EMC_TRAJ_STAT::update(CMS * cms)
+@@ -1743,6 +1757,7 @@ void EMC_TRAJ_STAT::update(CMS * cms)
      cms->update(queueFull);
      cms->update(id);
      cms->update(paused);
@@ -387,31 +375,11 @@ index ec54d4e..27f5172 100644
      cms->update(single_stepping);
      cms->update(scale);
      cms->update(rapid_scale);
-@@ -1905,6 +1925,11 @@ void EMC_TRAJ_PAUSE::update(CMS * cms)
-     EMC_TRAJ_CMD_MSG::update(cms);
- }
- 
-+void EMC_TRAJ_STOP::update(CMS * cms)
-+{
-+    EMC_TRAJ_CMD_MSG::update(cms);
-+}
-+
- /*
- *	NML/CMS Update function for EMC_AUX_STAT_MSG
- *	Automatically generated by NML CodeGen Java Applet.
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index c2f4d1b..d8b6a4b 100644
+index c2f4d1b..b08ea9f 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -93,6 +93,7 @@ struct PM_CARTESIAN;
- 
- #define EMC_TRAJ_ABORT_TYPE                          ((NMLTYPE) 215)
- #define EMC_TRAJ_PAUSE_TYPE                          ((NMLTYPE) 216)
-+#define EMC_TRAJ_STOP_TYPE                           ((NMLTYPE) 217)
- #define EMC_TRAJ_RESUME_TYPE                         ((NMLTYPE) 218)
- #define EMC_TRAJ_DELAY_TYPE                          ((NMLTYPE) 219)
- #define EMC_TRAJ_LINEAR_MOVE_TYPE                    ((NMLTYPE) 220)
-@@ -125,6 +126,7 @@ struct PM_CARTESIAN;
+@@ -125,6 +125,7 @@ struct PM_CARTESIAN;
  
  // NML for EMC_TASK
  
@@ -419,7 +387,7 @@ index c2f4d1b..d8b6a4b 100644
  #define EMC_TASK_ABORT_TYPE                          ((NMLTYPE) 503)
  #define EMC_TASK_SET_MODE_TYPE                       ((NMLTYPE) 504)
  #define EMC_TASK_SET_STATE_TYPE                      ((NMLTYPE) 505)
-@@ -228,6 +230,22 @@ enum class EMC_TASK_INTERP {
+@@ -228,6 +229,22 @@ enum class EMC_TASK_INTERP {
      WAITING = 4
  };
  
@@ -442,15 +410,7 @@ index c2f4d1b..d8b6a4b 100644
  // types for motion control
  enum class EMC_TRAJ_MODE {
      FREE = 1,	// independent-axis motion,
-@@ -369,6 +387,7 @@ extern int emcTrajEnable();
- extern int emcTrajDisable();
- extern int emcTrajAbort();
- extern int emcTrajPause();
-+extern int emcTrajStop();
- extern int emcTrajReverse();
- extern int emcTrajForward();
- extern int emcTrajStep();
-@@ -436,6 +455,10 @@ extern int emcSpindleSpeed(int spindle, double speed, double factor, double xoff
+@@ -436,6 +453,10 @@ extern int emcSpindleSpeed(int spindle, double speed, double factor, double xoff
  extern int emcSpindleOn(int spindle, double speed, double factor, double xoffset,int wait_for_atspeed = 1);
  extern int emcSpindleOrient(int spindle, double orientation, int direction);
  extern int emcSpindleOff(int spindle, int wait_for_atspeed = 0);
@@ -462,34 +422,18 @@ index c2f4d1b..d8b6a4b 100644
  extern int emcSpindleDecrease(int spindle);
  extern int emcSpindleConstant(int spindle);
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index 3d8c617..239d812 100644
+index 3d8c617..3993671 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -704,6 +704,15 @@ class EMC_TRAJ_PAUSE:public EMC_TRAJ_CMD_MSG {
-     void update(CMS * cms);
- };
- 
-+class EMC_TRAJ_STOP:public EMC_TRAJ_CMD_MSG {
-+  public:
-+    EMC_TRAJ_STOP()
-+      : EMC_TRAJ_CMD_MSG(EMC_TRAJ_STOP_TYPE, sizeof(EMC_TRAJ_STOP))
-+    {};
-+
-+    void update(CMS * cms);
-+};
-+
- class EMC_TRAJ_RESUME:public EMC_TRAJ_CMD_MSG {
-   public:
-     EMC_TRAJ_RESUME()
-@@ -1022,6 +1031,7 @@ class EMC_TRAJ_STAT:public EMC_TRAJ_STAT_MSG {
+@@ -1022,6 +1022,7 @@ class EMC_TRAJ_STAT:public EMC_TRAJ_STAT_MSG {
      bool queueFull;		// non-zero means can't accept another motion
      int id;			// id of the currently executing motion
      bool paused;			// non-zero means motion paused
-+    bool stopped;               // resumable Stop reached a safe boundary
++    bool stopped;               // a hold (Pause or Stop) has come to rest
      bool single_stepping;    // non-zero means motion stepping single block
      double scale;		// velocity scale factor
      double rapid_scale;		// rapid scale factor
-@@ -1165,6 +1175,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+@@ -1165,6 +1166,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
      double spindle_scale;	// spindle over-ride
      double css_maximum;
      double css_factor;  // CSS Status
@@ -497,7 +441,7 @@ index 3d8c617..239d812 100644
      int state;
      int direction;		// 0 stopped, 1 forward, -1 reverse
      int brake;			// 0 released, 1 engaged
-@@ -1173,6 +1184,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+@@ -1173,6 +1175,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
      int orient_state;
      int orient_fault;
      bool spindle_override_enabled;
@@ -505,7 +449,7 @@ index 3d8c617..239d812 100644
      bool homed;
  };
  
-@@ -1225,6 +1237,15 @@ class EMC_TASK_CMD_MSG:public RCS_CMD_MSG {
+@@ -1225,6 +1228,15 @@ class EMC_TASK_CMD_MSG:public RCS_CMD_MSG {
      void update(CMS * cms);
  };
  
@@ -521,7 +465,7 @@ index 3d8c617..239d812 100644
  class EMC_TASK_ABORT:public EMC_TASK_CMD_MSG {
    public:
      EMC_TASK_ABORT()
-@@ -1516,6 +1537,9 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
+@@ -1516,6 +1528,9 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
  
      EMC_TASK_EXEC execState;	// EMC_DONE,WAITING_FOR_MOTION, etc.
      EMC_TASK_INTERP interpState;	// EMC_IDLE,READING,PAUSED,WAITING
@@ -569,10 +513,10 @@ index ed6a962..6010ecb 100644
  {
  }
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index a3b5256..3e73c7b 100644
+index a3b5256..e69e23e 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -124,6 +124,39 @@ static int emcTaskEager = 0;
+@@ -124,6 +124,40 @@ static int emcTaskEager = 0;
  static int no_force_homing = 0; // forces the user to home first before allowing MDI and Program run
  //can be overridden by [TRAJ]NO_FORCE_HOMING=1
  
@@ -608,11 +552,12 @@ index a3b5256..3e73c7b 100644
 +static void emcTaskStopClear();
 +static void emcTaskStopProgress();
 +static void emcTaskStopResume();
++static void emcTaskHold();
 +
  // delay counter
  static double taskExecDelayTimeout = 0.0;
  
-@@ -414,6 +447,10 @@ static double homingIssueTime = 0.0;     // etime() when issued, for the start-t
+@@ -414,6 +448,10 @@ static double homingIssueTime = 0.0;     // etime() when issued, for the start-t
  // vary widely in duration, same as a GUI just watching .homing/.homed).
  static const double HOMING_START_TIMEOUT = 2.0;
  static EMC_TRAJ_MODE homingPriorMode = EMC_TRAJ_MODE::FREE; // mode to restore on success
@@ -623,7 +568,7 @@ index a3b5256..3e73c7b 100644
  // True only while emcTaskExecute() is issuing a command taken off the
  // interp_list. emcTaskIssueCommand() serves both that queued path and the
  // immediate commands emcTaskPlan() sends straight through (the GUI's Home
-@@ -522,6 +559,9 @@ extern int emcTaskMopup();
+@@ -522,6 +560,9 @@ extern int emcTaskMopup();
  
  void readahead_reading(void)
  {
@@ -633,7 +578,7 @@ index a3b5256..3e73c7b 100644
      int readRetval;
      int execRetval;
  
-@@ -737,6 +777,9 @@ static void mdi_execute_hook(void)
+@@ -737,6 +778,9 @@ static void mdi_execute_hook(void)
  
  void readahead_waiting(void)
  {
@@ -643,29 +588,32 @@ index a3b5256..3e73c7b 100644
  	// now handle call logic
  	// check for subsystems done
  	if (interp_list.len() == 0 &&
-@@ -781,6 +824,294 @@ static bool allow_while_idle_type() {
+@@ -781,6 +825,320 @@ static bool allow_while_idle_type() {
      return 0;
  }
  
 +/*
-+ * While Stop is in progress, queued commands that only add to the coordinated
-+ * motion queue may still be issued: the planner holds whatever Stop does not
-+ * let finish, and a synchronized run or a latched G76 pass may need its
++ * While a Pause or Stop holds the program, a queued command is issued only if
++ * the hold lets it finish. Until motion has come to rest, commands that only
++ * add to the coordinated motion queue may still be issued: the planner holds
++ * whatever it does not let finish, and a synchronized run may need its
 + * remaining segments. Every other command (spindle, coolant, I/O, dwell, tool
-+ * change, homing, program end, a G76 pass-group fence ...) waits until after
-+ * Resume, so that it neither runs behind the output state Stop records and
-+ * restores nor runs out of program order.
++ * change, homing, program end ...) waits until after Resume, so that it
++ * neither runs behind the output state a Stop records and restores nor runs
++ * out of program order.
 + */
-+static bool emcTaskStopAllowsIssue(const NMLmsg *cmd)
++static bool emcTaskHoldAllowsFetch()
 +{
-+    switch (emcStatus->task.stopState) {
-+    case EMC_TASK_STOP_STATE::IDLE:
++    return emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED ||
++        !emcStatus->motion.traj.stopped;
++}
++
++static bool emcTaskHoldAllowsIssue(const NMLmsg *cmd)
++{
++    if (emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED) {
 +        return true;
-+    case EMC_TASK_STOP_STATE::STOPPING:
-+        break;
-+    default:
-+        return false;
 +    }
++    const bool moving = !emcStatus->motion.traj.stopped;
 +    switch (cmd->_type) {
 +    case EMC_TRAJ_LINEAR_MOVE_TYPE:
 +    case EMC_TRAJ_CIRCULAR_MOVE_TYPE:
@@ -676,15 +624,33 @@ index a3b5256..3e73c7b 100644
 +    case EMC_TRAJ_SET_FO_ENABLE_TYPE:
 +    case EMC_TRAJ_SET_FH_ENABLE_TYPE:
 +    case EMC_TRAJ_SET_SO_ENABLE_TYPE:
-+        return true;
++        return moving;
 +    case EMC_MOTION_SET_DOUT_TYPE:
 +        // Synchronized outputs travel with the next queued move.
-+        return !reinterpret_cast<const EMC_MOTION_SET_DOUT *>(cmd)->now;
++        return moving &&
++            !reinterpret_cast<const EMC_MOTION_SET_DOUT *>(cmd)->now;
 +    case EMC_MOTION_SET_AOUT_TYPE:
-+        return !reinterpret_cast<const EMC_MOTION_SET_AOUT *>(cmd)->now;
++        return moving &&
++            !reinterpret_cast<const EMC_MOTION_SET_AOUT *>(cmd)->now;
 +    default:
 +        return false;
 +    }
++}
++
++/*
++ * Hold the program: a Pause, and the first half of a resumable Stop. Motion
++ * decelerates on the path, finishing only what cannot stop part way (see
++ * tpPause()), and the interpreter pauses, so that only what the hold lets
++ * finish is issued (emcTaskHoldAllowsIssue()).
++ */
++static void emcTaskHold()
++{
++    emcTrajPause();
++    if (emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED) {
++        interpResumeState = emcStatus->task.interpState;
++    }
++    emcStatus->task.interpState = EMC_TASK_INTERP::PAUSED;
++    emcStatus->task.task_paused = 1;
 +}
 +
 +static void emcTaskResumeInterpreter()
@@ -697,18 +663,24 @@ index a3b5256..3e73c7b 100644
 +    steppingWait = 0;
 +}
 +
-+static void emcTaskStepInterpreter()
++/*
++ * Single Step out of a Stop: the interpreter continues in single-step mode
++ * and the planner steps queued motion. Motion refuses a Step with nothing
++ * queued (Stop between moves); resume it instead, and the interpreter steps
++ * the next line.
++ */
++static void emcTaskStepFromStop()
 +{
 +    emcStatus->motion.traj.single_stepping = 1;
 +    stepping = 1;
 +    steppingWait = 0;
-+    // Only a Pause saved interpResumeState; a Stop leaves the interpreter
-+    // reading, and restoring a stale state could mark the program finished.
-+    if (emcStatus->motion.traj.queue == 0 &&
-+            emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED) {
-+        emcStatus->task.interpState = interpResumeState;
-+    }
++    emcStatus->task.interpState = interpResumeState;
 +    emcStatus->task.task_paused = 1;
++    if (emcStatus->motion.traj.queue > 0) {
++        emcTrajStep();
++    } else {
++        emcTrajResume();
++    }
 +}
 +
 +static void emcTaskStopClear()
@@ -917,17 +889,16 @@ index a3b5256..3e73c7b 100644
 +                return;
 +            }
 +        }
-+        // Motion refuses a Step with nothing queued (Stop between moves);
-+        // resume it instead, and the interpreter steps the next line.
-+        if (stop_single_step && emcStatus->motion.traj.queue > 0) {
-+            emcTrajStep();
++        emcStatus->task.stopState = EMC_TASK_STOP_STATE::IDLE;
++        stop_outputs_saved = false;
++        if (stop_single_step) {
++            stop_single_step = false;
++            emcTaskStepFromStop();
 +        } else {
 +            emcTrajResume();
++            emcTaskResumeInterpreter();
++            emcStatus->task.task_paused = 0;
 +        }
-+        emcStatus->task.stopState = EMC_TASK_STOP_STATE::IDLE;
-+        emcStatus->task.task_paused = stop_single_step;
-+        stop_single_step = false;
-+        stop_outputs_saved = false;
 +        return;
 +
 +    default:
@@ -938,7 +909,7 @@ index a3b5256..3e73c7b 100644
  /*
    emcTaskPlan()
  
-@@ -809,6 +1140,33 @@ static int emcTaskPlan(void)
+@@ -809,6 +1167,29 @@ static int emcTaskPlan(void)
  	return retval;
      }
  
@@ -956,13 +927,9 @@ index a3b5256..3e73c7b 100644
 +            emcOperatorError(_("Can't resume while the program is stopping; wait until it has stopped"));
 +            return -1;
 +        }
++        // The program continues once Resume has restored spindle and
++        // coolant; a Resume or Run also leaves single-step mode.
 +        stop_single_step = type == EMC_TASK_PLAN_STEP_TYPE;
-+        if (stop_single_step) {
-+            emcTaskStepInterpreter();
-+        } else {
-+            // Also leaves single-step mode entered by an earlier Step.
-+            emcTaskResumeInterpreter();
-+        }
 +        if (emcStatus->task.stopState == EMC_TASK_STOP_STATE::STOPPED) {
 +            emcTaskStopResume();
 +        }
@@ -972,7 +939,17 @@ index a3b5256..3e73c7b 100644
      // handle any new command
      switch (emcStatus->task.state) {
      case EMC_TASK_STATE::OFF:
-@@ -1734,6 +2092,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -1296,6 +1677,9 @@ static int emcTaskPlan(void)
+ 			// there are pending motions paused; step them
+ 			emcTrajStep();
+ 		    } else {
++			// a hold outlasts an empty motion queue; release it
++			// for the motion of the line stepped next
++			emcTrajResume();
+ 			emcStatus->task.interpState = interpResumeState;
+ 		    }
+ 		    emcStatus->task.task_paused = 1;
+@@ -1734,6 +2118,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    // found to have been rejected), invisibly to the task-level
  	    // MDI/AUTO/MANUAL state.
  	    homingPriorMode = emcStatus->motion.traj.mode;
@@ -980,19 +957,7 @@ index a3b5256..3e73c7b 100644
  	    if (homingPriorMode != EMC_TRAJ_MODE::FREE) {
  		emcTrajSetMode(EMC_TRAJ_MODE::FREE);
  	    }
-@@ -1937,6 +2296,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
- 	retval = emcTrajPause();
- 	break;
- 
-+    case EMC_TRAJ_STOP_TYPE:
-+	emcStatus->task.task_paused = 1;
-+	retval = emcTrajStop();
-+	break;
-+
-     case EMC_TRAJ_RESUME_TYPE:
- 	emcStatus->task.task_paused = 0;
- 	retval = emcTrajResume();
-@@ -2039,6 +2403,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2039,6 +2424,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_SPINDLE_WAIT_ORIENT_COMPLETE_TYPE:
  	wait_spindle_orient_complete_msg = reinterpret_cast<EMC_SPINDLE_WAIT_ORIENT_COMPLETE *>(cmd);
@@ -1004,7 +969,7 @@ index a3b5256..3e73c7b 100644
  	taskExecDelayTimeout = etime() + wait_spindle_orient_complete_msg->timeout;
  	break;
  
-@@ -2099,6 +2468,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2099,6 +2489,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_SPINDLE_ORIENT_TYPE:
  	spindle_orient_msg = reinterpret_cast<EMC_SPINDLE_ORIENT *>(cmd);
@@ -1019,7 +984,7 @@ index a3b5256..3e73c7b 100644
  	retval = emcSpindleOrient(spindle_orient_msg->spindle, spindle_orient_msg->orientation,
  			spindle_orient_msg->mode);
  	break;
-@@ -2191,7 +2568,47 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2191,7 +2589,48 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
  	// task commands
  
@@ -1044,13 +1009,14 @@ index a3b5256..3e73c7b 100644
 +
 +        switch (emcStatus->task.stopState) {
 +        case EMC_TASK_STOP_STATE::IDLE:
++            // Stop is a Pause that also parks spindle and coolant once the
++            // hold has come to rest (emcTaskStopProgress()).
 +            stop_single_step = false;
 +            stop_outputs_saved = false;
++            emcTaskHold();
 +            emcStatus->task.stopState = EMC_TASK_STOP_STATE::STOPPING;
-+            emcStatus->task.task_paused = 1;
-+            retval = emcTrajStop();
++            retval = 0;
 +            break;
-+        case EMC_TASK_STOP_STATE::STOPPING:
 +        case EMC_TASK_STOP_STATE::STARTING:
 +            emcTaskStopCancelResume();
 +            retval = 0;
@@ -1067,7 +1033,7 @@ index a3b5256..3e73c7b 100644
  	// abort everything
  	emcTaskAbort();
  	// KLUDGE call motion abort before state restore to make absolutely sure no
-@@ -2215,6 +2632,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2215,6 +2654,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    mode_msg->mode != EMC_TASK_MODE::AUTO) {
  	    emcOperatorError(_("Can't switch mode while mode is AUTO and interpreter is not IDLE"));
  	} else { // we can honour the modeswitch
@@ -1080,7 +1046,7 @@ index a3b5256..3e73c7b 100644
  	    if (mode_msg->mode == EMC_TASK_MODE::MANUAL &&
  		emcStatus->task.mode != EMC_TASK_MODE::MANUAL) {
  		// leaving auto or mdi mode for manual
-@@ -2259,6 +2682,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2259,6 +2704,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_SET_STATE_TYPE:
  	state_msg = reinterpret_cast<EMC_TASK_SET_STATE *>(cmd);
@@ -1090,15 +1056,22 @@ index a3b5256..3e73c7b 100644
  	retval = emcTaskSetState(state_msg->state);
  	break;
  
-@@ -2451,6 +2877,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2451,12 +2899,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	break;
  
      case EMC_TASK_PLAN_PAUSE_TYPE:
+-	emcTrajPause();
+-	if (emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED) {
+-	    interpResumeState = emcStatus->task.interpState;
+-	}
+-	emcStatus->task.interpState = EMC_TASK_INTERP::PAUSED;
+-	emcStatus->task.task_paused = 1;
 +	emcTaskStopCancelResume();
- 	emcTrajPause();
- 	if (emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED) {
- 	    interpResumeState = emcStatus->task.interpState;
-@@ -2484,11 +2911,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
++	emcTaskHold();
+ 	retval = 0;
+ 	break;
+ 
+@@ -2484,11 +2928,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_PLAN_RESUME_TYPE:
  	emcTrajResume();
@@ -1111,7 +1084,7 @@ index a3b5256..3e73c7b 100644
  	retval = 0;
  	break;
  
-@@ -2701,6 +3125,7 @@ static int emcTaskExecute(void)
+@@ -2701,6 +3142,7 @@ static int emcTaskExecute(void)
  
      switch (emcStatus->task.execState) {
      case EMC_TASK_EXEC::ERROR:
@@ -1119,27 +1092,28 @@ index a3b5256..3e73c7b 100644
  
  	/*! \todo FIXME-- duplicate code for abort,
  	   also near end of main, when aborting on subordinate errors,
-@@ -2746,7 +3171,9 @@ static int emcTaskExecute(void)
+@@ -2745,8 +3187,9 @@ static int emcTaskExecute(void)
+ 
      case EMC_TASK_EXEC::DONE:
  	STEPPING_CHECK();
- 	if (!emcStatus->motion.traj.queueFull &&
+-	if (!emcStatus->motion.traj.queueFull &&
 -	    emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED) {
-+	    emcStatus->task.interpState != EMC_TASK_INTERP::PAUSED &&
++	if (!emcStatus->motion.traj.queueFull && emcTaskHoldAllowsFetch() &&
 +	    emcStatus->task.stopState != EMC_TASK_STOP_STATE::STOPPED &&
 +	    emcStatus->task.stopState != EMC_TASK_STOP_STATE::STARTING) {
  	    if (NULL == emcTaskCommand) {
  		// need a new command
  		emcTaskCommand = interp_list.get();
-@@ -2767,7 +3194,7 @@ static int emcTaskExecute(void)
+@@ -2767,7 +3210,7 @@ static int emcTaskExecute(void)
  			emcStatus->task.execState = emcTaskCheckPreconditions(emcTaskCommand.get());
  		    }
  		}
 -	    } else {
-+	    } else if (emcTaskStopAllowsIssue(emcTaskCommand.get())) {
++	    } else if (emcTaskHoldAllowsIssue(emcTaskCommand.get())) {
  		// have an outstanding command
  		// This is the one emcTaskIssueCommand() call site followed by
  		// emcTaskCheckPostconditions(), i.e. the only one whose commands
-@@ -3040,6 +3467,18 @@ static int emcTaskExecute(void)
+@@ -3040,6 +3483,18 @@ static int emcTaskExecute(void)
  
      case EMC_TASK_EXEC::WAITING_FOR_DELAY:
  	STEPPING_CHECK();
@@ -1158,7 +1132,7 @@ index a3b5256..3e73c7b 100644
  	// check if delay has passed
  	emcStatus->task.delayLeft = taskExecDelayTimeout - etime();
  	if (etime() >= taskExecDelayTimeout) {
-@@ -3626,6 +4065,7 @@ int main(int argc, char *argv[])
+@@ -3626,6 +4081,7 @@ int main(int argc, char *argv[])
  	prev_traj_enabled = emcStatus->motion.traj.enabled;
  	// synchronize subordinate states
  	if (emcStatus->io.aux.estop) {
@@ -1166,7 +1140,7 @@ index a3b5256..3e73c7b 100644
  	    if (emcStatus->motion.traj.enabled) {
  		emcTrajDisable();
  		emcTaskAbort();
-@@ -3707,6 +4147,7 @@ int main(int argc, char *argv[])
+@@ -3707,6 +4163,7 @@ int main(int argc, char *argv[])
  	    // 	emcOperatorError("wait for orient complete timed out");
  	    // }
  
@@ -1174,7 +1148,7 @@ index a3b5256..3e73c7b 100644
              // abort everything
              emcTaskAbort();
              emcIoAbort(EMC_ABORT::MOTION_OR_IO_RCS_ERROR);
-@@ -3742,6 +4183,18 @@ int main(int argc, char *argv[])
+@@ -3742,6 +4199,19 @@ int main(int argc, char *argv[])
  	    emcTaskQueueTaskPlanSynchCmd();
  	}
  
@@ -1183,17 +1157,18 @@ index a3b5256..3e73c7b 100644
 +        } else {
 +            emcTaskStopProgress();
 +        }
++        // A parked Stop (STOPPED, STARTING) waits for nothing.
 +        emcStatus->task.holdWait =
 +            emcStatus->task.state == EMC_TASK_STATE::ON &&
-+            (emcStatus->task.stopState == EMC_TASK_STOP_STATE::STOPPING ||
-+             (emcStatus->task.stopState == EMC_TASK_STOP_STATE::IDLE &&
-+              emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED))
++            emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED &&
++            (emcStatus->task.stopState == EMC_TASK_STOP_STATE::IDLE ||
++             emcStatus->task.stopState == EMC_TASK_STOP_STATE::STOPPING)
 +            ? emcTaskHoldWait() : EMC_TASK_HOLD_WAIT::NONE;
 +
  	// update task-specific status
  	emcTaskUpdate(&emcStatus->task);
  
-@@ -3762,6 +4215,9 @@ int main(int argc, char *argv[])
+@@ -3762,6 +4232,9 @@ int main(int argc, char *argv[])
  	    emcStatus->io.status == RCS_STATUS::ERROR) {
  	    emcStatus->status = RCS_STATUS::ERROR;
  	    emcStatus->task.status = RCS_STATUS::ERROR;
@@ -1204,24 +1179,10 @@ index a3b5256..3e73c7b 100644
  		   emcStatus->task.execState == EMC_TASK_EXEC::DONE &&
  		   emcStatus->motion.status == RCS_STATUS::DONE &&
 diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
-index 4215d22..3f66a0b 100644
+index 4215d22..d46d8f5 100644
 --- a/src/emc/task/taskintf.cc
 +++ b/src/emc/task/taskintf.cc
-@@ -1497,6 +1497,13 @@ int emcTrajPause()
-     return usrmotWriteEmcmotCommand(&emcmotCommand);
- }
- 
-+int emcTrajStop()
-+{
-+    emcmotCommand.command = EMCMOT_STOP;
-+
-+    return usrmotWriteEmcmotCommand(&emcmotCommand);
-+}
-+
- int emcTrajReverse()
- {
-     emcmotCommand.command = EMCMOT_REVERSE;
-@@ -1756,6 +1763,7 @@ int emcTrajUpdate(EMC_TRAJ_STAT * stat)
+@@ -1756,6 +1756,7 @@ int emcTrajUpdate(EMC_TRAJ_STAT * stat)
      }
  
      stat->paused = emcmotStatus.paused;
@@ -1229,7 +1190,7 @@ index 4215d22..3f66a0b 100644
      stat->scale = emcmotStatus.feed_scale;
      stat->rapid_scale = emcmotStatus.rapid_scale;
  
-@@ -2065,25 +2073,69 @@ int emcSpindleOrient(int spindle, double orientation, int mode)
+@@ -2065,25 +2066,69 @@ int emcSpindleOrient(int spindle, double orientation, int mode)
  }
  
  
@@ -1305,7 +1266,7 @@ index 4215d22..3f66a0b 100644
  }
  
  int emcSpindleBrakeRelease(int spindle)
-@@ -2137,6 +2189,9 @@ int emcSpindleUpdate(EMC_SPINDLE_STAT stat[], int num_spindles){
+@@ -2137,6 +2182,9 @@ int emcSpindleUpdate(EMC_SPINDLE_STAT stat[], int num_spindles){
  		stat[s].orient_state = emcmotStatus.spindle_status[s].orient_state;
  		stat[s].orient_fault = emcmotStatus.spindle_status[s].orient_fault;
  		stat[s].spindle_scale = emcmotStatus.spindle_status[s].scale;
@@ -1316,28 +1277,34 @@ index 4215d22..3f66a0b 100644
      return 0;
  }
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index c75c795..e481a43 100644
+index c75c795..1683e41 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
-@@ -229,6 +229,31 @@ STATIC int tpGetMachineActiveLimit(double * const act_limit, PmCartesian const *
+@@ -229,6 +229,37 @@ STATIC int tpGetMachineActiveLimit(double * const act_limit, PmCartesian const *
  }
  
  
++STATIC void tpClearHoldTargets(TP_STRUCT * const tp)
++{
++    tp->stop_sync_run = 0;
++}
++
 +/**
-+ * Check whether a resumable Stop holds a segment at feed scale 0.
-+ * While stop_sync_run is set, Stop lets a position-synchronized run finish:
-+ * the segment that was synchronized when Stop arrived (also while it still
-+ * waits for its index pulse) and the position-synchronized segments after it
-+ * that continue the same spindle synchronization without a new index pulse.
-+ * Stopping part way along that run would leave the axis behind the spindle.
-+ * A rigid tap stays exempt in its final unsynchronized placement, and so
-+ * does a blend arc that the trapezoidal planner inserts at the end of the
-+ * run: it carries the run's last stretch into the following move. Every
-+ * other segment is held.
++ * Check whether the hold (Pause, or the motion part of a resumable Stop)
++ * holds a segment at feed scale 0.
++ * While stop_sync_run is set, the hold lets a position-synchronized run
++ * finish: the segment that was synchronized when the hold arrived (also while
++ * it still waits for its index pulse) and the position-synchronized segments
++ * after it that continue the same spindle synchronization without a new
++ * index pulse. Stopping part way along that run would leave the axis behind
++ * the spindle. A rigid tap stays exempt in its final unsynchronized
++ * placement, and so does a blend arc that the trapezoidal planner inserts at
++ * the end of the run: it carries the run's last stretch into the following
++ * move. Every other segment is held.
 + */
-+STATIC bool tpStopHolds(TP_STRUCT const * const tp,
++STATIC bool tpHolds(TP_STRUCT const * const tp,
 +        TC_STRUCT const * const tc) {
-+    if (!tp->stopping) {
++    if (!tp->pausing) {
 +        return false;
 +    }
 +    bool synchronized = tc->synchronized == TC_SYNC_POSITION ||
@@ -1351,45 +1318,36 @@ index c75c795..e481a43 100644
  /**
   * Get a segment's feed scale based on the current planner state and emcmotStatus.
   * @note depends on emcmotStatus for system information.
-@@ -239,7 +264,11 @@ STATIC double tpGetFeedScale(TP_STRUCT const * const tp,
+@@ -239,7 +270,7 @@ STATIC double tpGetFeedScale(TP_STRUCT const * const tp,
          return 0.0;
      }
      //All reasons to disable feed override go here
 -    bool pausing = tp->pausing && (tc->synchronized == TC_SYNC_NONE || tc->synchronized == TC_SYNC_VELOCITY);
-+    bool pausing =
-+        (tp->pausing &&
-+         (tc->synchronized == TC_SYNC_NONE ||
-+          tc->synchronized == TC_SYNC_VELOCITY)) ||
-+        tpStopHolds(tp, tc);
++    bool pausing = tpHolds(tp, tc);
      bool aborting = tp->aborting;
      if (pausing)  {
          tc_debug_print("pausing\n");
-@@ -455,6 +484,8 @@ int tpClear(TP_STRUCT * const tp)
+@@ -455,6 +486,7 @@ int tpClear(TP_STRUCT * const tp)
      tp->depth = tp->activeDepth = 0;
      tp->aborting = 0;
      tp->pausing = 0;
-+    tp->stopping = 0;
-+    tp->stop_sync_run = 0;
++    tpClearHoldTargets(tp);
      tp->reverse_run = 0;
      tp->synchronized = 0;
      tp->uu_per_rev = 0.0;
-@@ -2816,12 +2847,24 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_
+@@ -2816,12 +2848,20 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_
      }
  
      // Check pause/abort state
 -    bool is_pausing = tp->pausing && (tc->synchronized == TC_SYNC_NONE || tc->synchronized == TC_SYNC_VELOCITY);
-+    bool is_pausing =
-+        (tp->pausing &&
-+         (tc->synchronized == TC_SYNC_NONE ||
-+          tc->synchronized == TC_SYNC_VELOCITY)) ||
-+        tpStopHolds(tp, tc);
++    bool is_pausing = tpHolds(tp, tc);
      bool is_aborting = tp->aborting;
  
 -    // Check if feed_override = 0 (not pause/abort, but velocity limited to 0)
 +    /*
 +     * Velocity-synchronized motion derives its limit from spindle feedback.
-+     * That limit can legitimately be zero while a spindle restarts after a
-+     * resumable Stop. Ruckig position control rejects a zero maximum
++     * That limit can legitimately be zero while the spindle is stopped or
++     * spinning up. Ruckig position control rejects a zero maximum
 +     * velocity, so remain in velocity control until feedback provides a
 +     * usable limit.
 +     */
@@ -1401,12 +1359,21 @@ index c75c795..e481a43 100644
      // Normal operation parameters
      double effective_max_vel = tc_target_vel;
      double effective_target_vel = tc_finalvel;
-@@ -3327,7 +3370,9 @@ STATIC void tpHandleEmptyQueue(TP_STRUCT * const tp)
+@@ -3321,13 +3361,18 @@ STATIC void tpHandleEmptyQueue(TP_STRUCT * const tp)
+     tp->goalPos = tp->currentPos;
+     tp->done = 1;
+     tp->depth = tp->activeDepth = 0;
++    bool aborted = tp->aborting;
+     tp->aborting = 0;
+     tp->execId = 0;
+     tp->motionType = 0;
  
      tpUpdateMovementStatus(tp, NULL);
  
 -    tpResume(tp);
-+    if (!tp->stopping) {
++    /* A hold outlasts an empty queue: motion queued later must not run past
++       it. */
++    if (aborted || !tp->pausing) {
 +        tpResume(tp);
 +    }
  }
@@ -1433,26 +1400,20 @@ index c75c795..e481a43 100644
  
      if(planner_type != 1){
          // If the slowdown is not too great, use velocity ramping instead of trapezoidal velocity
-@@ -4253,10 +4312,48 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
- 
+@@ -4254,9 +4313,38 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
      //If we have a NULL pointer, then the queue must be empty, so we're done.
      if(!tc) {
-+        if (tp->stopping) {
-+            tpHandleEmptyQueue(tp);
-+            if (tp->stopping) {
-+                tp->stop_sync_run = 0;
-+                tp->pausing = 1;
-+                emcmotStatus->stopped = 1;
-+            }
-+            return TP_ERR_WAITING;
-+        }
          tpHandleEmptyQueue(tp);
++        if (tp->pausing) {
++            tp->stop_sync_run = 0;
++            emcmotStatus->stopped = 1;
++        }
          return TP_ERR_WAITING;
      }
  
-+    if (tpStopHolds(tp, tc)) {
-+        tp->pausing = 1;
-+        // Any synchronized run Stop was finishing is over.
++    bool holds = tpHolds(tp, tc);
++    if (holds) {
++        // Any synchronized run the hold was finishing is over.
 +        tp->stop_sync_run = 0;
 +    }
 +
@@ -1461,39 +1422,35 @@ index c75c795..e481a43 100644
 +     * this cycle, so judge rest from the velocities the segments reached in
 +     * the previous cycle, as tpHandleAbort() does.
 +     */
-+    if (((tp->pausing && tc->synchronized != TC_SYNC_POSITION) ||
-+         tpStopHolds(tp, tc)) &&
-+            fabs(tc->currentvel) < TP_VEL_EPSILON &&
++    if (holds && fabs(tc->currentvel) < TP_VEL_EPSILON &&
 +            (!nexttc || fabs(nexttc->currentvel) < TP_VEL_EPSILON)) {
 +        emcmotStatus->stopped = 1;
 +        /*
-+         * Stop holds this segment, so any synchronized run is over and task
-+         * is about to switch the spindle off. Forget the spindle
++         * The hold has come to rest, so any synchronized run is over and a
++         * Stop is about to switch the spindle off. Forget the spindle
 +         * synchronization so that the next position-synchronized move waits
 +         * for a fresh index pulse after Resume instead of chasing every
-+         * revolution turned while stopped (a G33 after G95 motion would
++         * revolution turned while held (a G33 after G95 motion would
 +         * otherwise continue the earlier G33's synchronization).
 +         */
-+        if (tp->stopping) {
-+            emcmotStatus->spindleSync = 0;
-+        }
++        emcmotStatus->spindleSync = 0;
 +    }
 +
      tc_debug_print("-------------------\n");
  
  
-@@ -4270,6 +4367,18 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
+@@ -4270,6 +4358,18 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
          return TP_ERR_STOPPED;
      }
  
 +    /*
-+     * Do not start a segment from rest while Stop holds it. Activation would
-+     * consume a pending spindle at-speed wait, or start a position-synchronized
-+     * move's index search, while Stop has the spindle switched off. A segment
-+     * entered with velocity from the previous one is still activated so that
-+     * it can decelerate.
++     * Do not start a segment from rest while the hold holds it. Activation
++     * would consume a pending spindle at-speed wait, or start a
++     * position-synchronized move's index search, while a Stop has the
++     * spindle switched off. A segment entered with velocity from the
++     * previous one is still activated so that it can decelerate.
 +     */
-+    if (tpStopHolds(tp, tc) && !tc->active &&
++    if (holds && !tc->active &&
 +            fabs(tc->currentvel) < TP_VEL_EPSILON) {
 +        return TP_ERR_WAITING;
 +    }
@@ -1501,62 +1458,80 @@ index c75c795..e481a43 100644
      //Return early if we have a reason to wait (i.e. not ready for motion)
      if (tpCheckAtSpeed(tp, tc) != TP_ERR_OK){
          return TP_ERR_WAITING;
-@@ -4365,7 +4474,27 @@ int tpPause(TP_STRUCT * const tp)
+@@ -4360,13 +4460,35 @@ int tpSetSpindleSync(TP_STRUCT * const tp, int spindle, double sync, int mode) {
+     return TP_ERR_OK;
+ }
+ 
++/*
++ * Hold: Pause, and the motion part of a resumable Stop. Motion decelerates on
++ * the path, except a position-synchronized run (G33, G33.1, rigid tap), which
++ * runs to its end first. A position-synchronized head is let finish when it
++ * is active, and also when it is not yet active but continues a
++ * synchronization already in effect: tpRunCycle() activates the next chained
++ * G33 one servo period after the previous one is popped, and a hold handled
++ * in that period must not halt the thread.
++ */
++STATIC int tpStop(TP_STRUCT * const tp)
++{
++    tpClearHoldTargets(tp);
++    tp->pausing = 1;
++    emcmotStatus->stopped = 0;
++
++    TC_STRUCT *tc = tcqItem(&tp->queue, 0);
++    if (tc && tc->synchronized == TC_SYNC_POSITION &&
++            (tc->active || emcmotStatus->spindleSync)) {
++        tp->stop_sync_run = 1;
++    }
++    return TP_ERR_OK;
++}
++
+ int tpPause(TP_STRUCT * const tp)
+ {
      if (0 == tp) {
          return TP_ERR_FAIL;
      }
 -    tp->pausing = 1;
-+
-+    if (tp->stopping) {
-+        TC_STRUCT *tc = tcqItem(&tp->queue, 0);
-+        /*
-+         * A position-synchronized head is let finish when it is active, and
-+         * also when it is not yet active but continues a synchronization
-+         * already in effect: tpRunCycle() activates the next chained G33 one
-+         * servo period after the previous one is popped, and a Stop handled
-+         * in that period must not halt the thread.
-+         */
-+        if (tc && tc->synchronized == TC_SYNC_POSITION &&
-+                (tc->active || emcmotStatus->spindleSync)) {
-+            tp->stop_sync_run = 1;
-+            tp->pausing = 0;
-+        } else {
-+            tp->stop_sync_run = 0;
-+            tp->pausing = 1;
-+        }
-+    } else {
-+        tp->pausing = 1;
-+    }
-     return TP_ERR_OK;
+-    return TP_ERR_OK;
++    return tpStop(tp);
  }
  
-@@ -4375,6 +4504,9 @@ int tpResume(TP_STRUCT * const tp)
+ int tpResume(TP_STRUCT * const tp)
+@@ -4374,7 +4496,9 @@ int tpResume(TP_STRUCT * const tp)
+     if (0 == tp) {
          return TP_ERR_FAIL;
      }
++    tpClearHoldTargets(tp);
      tp->pausing = 0;
-+    tp->stopping = 0;
-+    tp->stop_sync_run = 0;
 +    emcmotStatus->stopped = 0;
      return TP_ERR_OK;
  }
  
+@@ -4386,7 +4510,8 @@ int tpAbort(TP_STRUCT * const tp)
+ 
+     if (!tp->aborting) {
+         /* const to abort, signal a pause and set our abort flag */
+-        tpPause(tp);
++        tpClearHoldTargets(tp);
++        tp->pausing = 1;
+         tp->aborting = 1;
+     }
+     return tpClearDIOs(tp); //clears out any already cached DIOs
 diff --git a/src/emc/tp/tp_types.h b/src/emc/tp/tp_types.h
-index 0e9ab84..d11e695 100644
+index 0e9ab84..ffe69ad 100644
 --- a/src/emc/tp/tp_types.h
 +++ b/src/emc/tp/tp_types.h
-@@ -149,6 +149,18 @@ typedef struct {
+@@ -149,6 +149,17 @@ typedef struct {
  
      syncdio_t syncdio; //record tpSetDout's here
  
 +    /*
-+     * Keep Stop extension fields at the end so existing alternate trajectory
++     * Keep hold extension fields at the end so existing alternate trajectory
 +     * planners retain the offsets of every member in the established ABI.
 +     */
-+    int stopping;
 +    /*
-+     * Set while Stop lets a position-synchronized run (a G33 chain or a
-+     * rigid tap) finish; cleared once a held segment reaches the head of the
-+     * queue or the queue empties.
++     * Set while a hold (pausing) lets a position-synchronized run (a G33
++     * chain or a rigid tap) finish; cleared once a held segment reaches the
++     * head of the queue or the queue empties.
 +     */
 +    int stop_sync_run;
 +

@@ -20,6 +20,7 @@ queued-feed-atspeed
 spindle-state
 resume-atspeed
 pause-starting
+pause-then-stop
 resume-s0
 pause-inflight-step
 trapezoidal:inflight-step-short
