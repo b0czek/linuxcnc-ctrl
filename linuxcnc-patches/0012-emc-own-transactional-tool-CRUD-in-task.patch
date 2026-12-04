@@ -182,10 +182,10 @@ index ecf8ff6..7d4e3eb 100644
    public:
      EMC_TOOL_SET_NUMBER()
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index d80f4c1..99d7552 100644
+index 42f444c..4265fba 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -1311,7 +1311,18 @@ static int emcTaskPlan(void)
+@@ -1308,7 +1308,18 @@ static int emcTaskPlan(void)
  		emcTaskQueueTaskPlanSynchCmd();
  		break;
  	    }
@@ -205,7 +205,7 @@ index d80f4c1..99d7552 100644
  	    case EMC_TOOL_SET_NUMBER_TYPE: {
  		// send to IO
  		emcTaskQueueCommand(std::make_unique<EMC_TOOL_SET_NUMBER>(*static_cast<EMC_TOOL_SET_NUMBER*>(emcCommand)));
-@@ -1440,6 +1451,18 @@ static int emcTaskPlan(void)
+@@ -1437,6 +1448,18 @@ static int emcTaskPlan(void)
  		emcTaskQueueTaskPlanSynchCmd();
  		break;
  	    }
@@ -224,7 +224,7 @@ index d80f4c1..99d7552 100644
  
  	    case EMC_TOOL_SET_NUMBER_TYPE: {
  		// send to IO
-@@ -1565,6 +1588,18 @@ static int emcTaskPlan(void)
+@@ -1562,6 +1585,18 @@ static int emcTaskPlan(void)
  		    emcTaskQueueTaskPlanSynchCmd();
  		    break;
  	        }
@@ -243,7 +243,7 @@ index d80f4c1..99d7552 100644
  
  		// otherwise we can't handle it
  	    	default:
-@@ -1900,6 +1935,18 @@ static int emcTaskPlan(void)
+@@ -1897,6 +1932,18 @@ static int emcTaskPlan(void)
  		emcTaskQueueTaskPlanSynchCmd();
  		break;
  	    }
@@ -262,7 +262,7 @@ index d80f4c1..99d7552 100644
  
  		// otherwise we can't handle it
  	    default:
-@@ -2003,6 +2050,8 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
+@@ -2000,6 +2047,8 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
  
      case EMC_TOOL_LOAD_TOOL_TABLE_TYPE:
      case EMC_TOOL_SET_OFFSET_TYPE:
@@ -271,7 +271,7 @@ index d80f4c1..99d7552 100644
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
  
-@@ -2630,6 +2679,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2627,6 +2676,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                                    emc_tool_set_offset_msg->orientation);
  	break;
  
@@ -286,7 +286,7 @@ index d80f4c1..99d7552 100644
      case EMC_TOOL_SET_NUMBER_TYPE:
  	emc_tool_set_number_msg = reinterpret_cast<EMC_TOOL_SET_NUMBER *>(cmd);
  	retval = emcToolSetNumber(emc_tool_set_number_msg->tool);
-@@ -3099,6 +3156,8 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3096,6 +3153,8 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
      case EMC_TOOL_UNLOAD_TYPE:
      case EMC_TOOL_LOAD_TOOL_TABLE_TYPE:
      case EMC_TOOL_SET_OFFSET_TYPE:
@@ -295,7 +295,7 @@ index d80f4c1..99d7552 100644
      case EMC_TOOL_SET_NUMBER_TYPE:
      case EMC_SPINDLE_SPEED_TYPE:
      case EMC_SPINDLE_ON_TYPE:
-@@ -3282,10 +3341,19 @@ static int emcTaskExecute(void)
+@@ -3277,10 +3336,19 @@ static int emcTaskExecute(void)
  		// emcTaskCheckPostconditions(), i.e. the only one whose commands
  		// can reach a WAITING_FOR_* state. See issuingQueuedCommand.
  		issuingQueuedCommand = true;

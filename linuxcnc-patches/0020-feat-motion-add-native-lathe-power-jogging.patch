@@ -688,10 +688,10 @@ index c4f9417..83f8e24 100644
    public:
      EMC_JOG_CONT()
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 62c81f9..6e2d8f2 100644
+index 94a6b74..0a17836 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -1559,6 +1559,7 @@ static int emcTaskPlan(void)
+@@ -1554,6 +1554,7 @@ static int emcTaskPlan(void)
  	    case EMC_JOINT_HOME_TYPE:
  	    case EMC_JOINT_UNHOME_TYPE:
  	    case EMC_JOG_CONT_TYPE:
@@ -699,7 +699,7 @@ index 62c81f9..6e2d8f2 100644
  	    case EMC_JOG_INCR_TYPE:
  	    case EMC_JOG_ABS_TYPE:
  	    case EMC_JOG_STOP_TYPE:
-@@ -2463,6 +2464,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2458,6 +2459,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                              jog_stop_msg->jjogmode);
  	break;
  

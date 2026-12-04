@@ -667,7 +667,7 @@ index 55fb417..90cc136 100644
  }
 -
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 7ae68ab..4b4948c 100644
+index 4b31408..3cc499c 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -504,6 +504,22 @@ static int programStartLine = 0;	// which line to run program from
@@ -693,7 +693,7 @@ index 7ae68ab..4b4948c 100644
  
  // Variables to handle MDI call interrupts
  // Depth of call level before interrupted MDI call
-@@ -832,11 +848,11 @@ static bool allow_while_idle_type() {
+@@ -829,11 +845,11 @@ static bool allow_while_idle_type() {
   * While a Pause or Stop holds the program, a queued command is issued only if
   * the hold lets it finish. Until motion has come to rest, commands that only
   * add to the coordinated motion queue may still be issued: the planner holds
@@ -710,7 +710,7 @@ index 7ae68ab..4b4948c 100644
   */
  static bool emcTaskHoldAllowsFetch()
  {
-@@ -895,8 +911,7 @@ static void emcTaskResumeInterpreter()
+@@ -892,8 +908,7 @@ static void emcTaskResumeInterpreter()
          emcStatus->task.interpState = interpResumeState;
      }
      emcStatus->motion.traj.single_stepping = 0;
@@ -720,7 +720,7 @@ index 7ae68ab..4b4948c 100644
  }
  
  /*
-@@ -1599,6 +1614,10 @@ static int emcTaskPlan(void)
+@@ -1596,6 +1611,10 @@ static int emcTaskPlan(void)
  		    emcStatus->motion.traj.single_stepping = 1;
  		    stepping = 1;	// set stepping mode in case it's not
  		    steppingWait = 0;	// clear the wait
@@ -731,7 +731,7 @@ index 7ae68ab..4b4948c 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1754,6 +1773,10 @@ static int emcTaskPlan(void)
+@@ -1751,6 +1770,10 @@ static int emcTaskPlan(void)
  		    emcStatus->motion.traj.single_stepping = 1;
  		    stepping = 1;	// set stepping mode in case it's not
  		    steppingWait = 0;	// clear the wait
@@ -742,7 +742,7 @@ index 7ae68ab..4b4948c 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -2011,6 +2034,11 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
+@@ -2008,6 +2031,11 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
  
@@ -754,7 +754,7 @@ index 7ae68ab..4b4948c 100644
      case EMC_TRAJ_DELAY_TYPE:
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
-@@ -2316,7 +2344,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2313,7 +2341,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                                     emcTrajLinearMoveMsg->type, emcTrajLinearMoveMsg->vel,
                                     emcTrajLinearMoveMsg->ini_maxvel, emcTrajLinearMoveMsg->acc, emcTrajLinearMoveMsg->ini_maxjerk,
                                     emcTrajLinearMoveMsg->vlimit_scale,
@@ -765,7 +765,7 @@ index 7ae68ab..4b4948c 100644
  	break;
  
      case EMC_TRAJ_CIRCULAR_MOVE_TYPE:
-@@ -2683,6 +2713,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2680,6 +2710,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    if (mode_msg->mode != emcStatus->task.mode ||
  		    mode_msg->mode != EMC_TASK_MODE::MANUAL) {
  		emcTaskStopClear();
@@ -774,7 +774,7 @@ index 7ae68ab..4b4948c 100644
  	    }
  	    if (mode_msg->mode == EMC_TASK_MODE::MANUAL &&
  		emcStatus->task.mode != EMC_TASK_MODE::MANUAL) {
-@@ -2716,8 +2748,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2713,8 +2745,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  		emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  		emcStatus->motion.traj.single_stepping = 0;
@@ -784,7 +784,7 @@ index 7ae68ab..4b4948c 100644
  
  		// now queue up command to resynch interpreter
  		emcTaskQueueTaskPlanSynchCmd();
-@@ -2730,6 +2761,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2727,6 +2758,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	state_msg = reinterpret_cast<EMC_TASK_SET_STATE *>(cmd);
  	if (state_msg->state != EMC_TASK_STATE::ON) {
  	    emcTaskStopClear();
@@ -793,7 +793,7 @@ index 7ae68ab..4b4948c 100644
  	}
  	retval = emcTaskSetState(state_msg->state);
  	break;
-@@ -2814,8 +2847,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2811,8 +2844,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_PLAN_EXECUTE_TYPE:
  	emcStatus->motion.traj.single_stepping = 0;
@@ -803,7 +803,7 @@ index 7ae68ab..4b4948c 100644
  	execute_msg = reinterpret_cast<EMC_TASK_PLAN_EXECUTE *>(cmd);
          if (!all_homed() && !no_force_homing) { //!no_force_homing = force homing before MDI
              emcOperatorError(_("Can't issue MDI command when not homed"));
-@@ -2910,8 +2942,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2907,8 +2939,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
              break;
          }
  	emcStatus->motion.traj.single_stepping = 0;
@@ -813,7 +813,7 @@ index 7ae68ab..4b4948c 100644
  	if (!taskplanopen && emcStatus->task.file[0] != 0) {
  	    emcTaskPlanOpen(emcStatus->task.file);
  	}
-@@ -2975,6 +3006,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2972,6 +3003,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	}
  	break;
  
@@ -824,7 +824,7 @@ index 7ae68ab..4b4948c 100644
      case EMC_TASK_PLAN_SET_OPTIONAL_STOP_TYPE:
  	os_msg = reinterpret_cast<EMC_TASK_PLAN_SET_OPTIONAL_STOP *>(cmd);
  	emcTaskPlanSetOptionalStop(os_msg->state);
-@@ -3083,6 +3118,7 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3080,6 +3115,7 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
      case EMC_TASK_PLAN_END_TYPE:
      case EMC_TASK_PLAN_INIT_TYPE:
      case EMC_TASK_PLAN_SYNCH_TYPE:
@@ -832,7 +832,7 @@ index 7ae68ab..4b4948c 100644
      case EMC_TASK_PLAN_EXECUTE_TYPE:
      case EMC_TASK_PLAN_OPTIONAL_STOP_TYPE:
  	return EMC_TASK_EXEC::DONE;
-@@ -3135,11 +3171,18 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3132,11 +3168,18 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
  #define STEPPING_CHECK()                                                   \
  if (stepping) {                                                            \
    if (! steppingWait) {                                                    \
@@ -854,7 +854,7 @@ index 7ae68ab..4b4948c 100644
        break;                                                               \
      }                                                                      \
    }                                                                        \
-@@ -3201,8 +3244,7 @@ static int emcTaskExecute(void)
+@@ -3198,8 +3241,7 @@ static int emcTaskExecute(void)
  	emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  	emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  	emcStatus->motion.traj.single_stepping = 0;
@@ -864,7 +864,7 @@ index 7ae68ab..4b4948c 100644
  
  	// now queue up command to resynch interpreter
  	emcTaskQueueTaskPlanSynchCmd();
-@@ -3223,6 +3265,7 @@ static int emcTaskExecute(void)
+@@ -3218,6 +3260,7 @@ static int emcTaskExecute(void)
  		if (NULL != emcTaskCommand) {
  		    emcTaskEager = 1;
  		    emcStatus->task.currentLine = interp_list.get_line_number();
@@ -872,7 +872,7 @@ index 7ae68ab..4b4948c 100644
  		    // callLevel is set by emcTaskUpdate() from the executing
  		    // move's StateTag; the interpreter's live level at dequeue
  		    // time leads motion by the whole read-ahead queue.
-@@ -4219,8 +4262,7 @@ int main(int argc, char *argv[])
+@@ -4214,8 +4257,7 @@ int main(int argc, char *argv[])
  	    emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  	    emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  		emcStatus->motion.traj.single_stepping = 0;
@@ -936,7 +936,7 @@ index 47018b2..bd8ad13 100644
                              // this segment (g64 mode)
  
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index 1683e41..13ec50d 100644
+index 5f3c6ce..f36ff3f 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
 @@ -232,6 +232,18 @@ STATIC int tpGetMachineActiveLimit(double * const act_limit, PmCartesian const *
@@ -1128,7 +1128,7 @@ index 1683e41..13ec50d 100644
      //TODO make progress to match target?
      // done with this move
      if (tp->reverse_run) {
-@@ -4313,7 +4390,8 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
+@@ -4311,7 +4388,8 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
      //If we have a NULL pointer, then the queue must be empty, so we're done.
      if(!tc) {
          tpHandleEmptyQueue(tp);
@@ -1138,7 +1138,7 @@ index 1683e41..13ec50d 100644
              tp->stop_sync_run = 0;
              emcmotStatus->stopped = 1;
          }
-@@ -4460,35 +4538,121 @@ int tpSetSpindleSync(TP_STRUCT * const tp, int spindle, double sync, int mode) {
+@@ -4458,35 +4536,121 @@ int tpSetSpindleSync(TP_STRUCT * const tp, int spindle, double sync, int mode) {
      return TP_ERR_OK;
  }
  
@@ -1269,7 +1269,7 @@ index 1683e41..13ec50d 100644
  }
  
  int tpResume(TP_STRUCT * const tp)
-@@ -4496,8 +4660,13 @@ int tpResume(TP_STRUCT * const tp)
+@@ -4494,8 +4658,13 @@ int tpResume(TP_STRUCT * const tp)
      if (0 == tp) {
          return TP_ERR_FAIL;
      }
@@ -1283,7 +1283,7 @@ index 1683e41..13ec50d 100644
      emcmotStatus->stopped = 0;
      return TP_ERR_OK;
  }
-@@ -4510,6 +4679,7 @@ int tpAbort(TP_STRUCT * const tp)
+@@ -4508,6 +4677,7 @@ int tpAbort(TP_STRUCT * const tp)
  
      if (!tp->aborting) {
          /* const to abort, signal a pause and set our abort flag */

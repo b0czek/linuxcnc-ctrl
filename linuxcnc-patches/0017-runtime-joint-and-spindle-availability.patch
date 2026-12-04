@@ -50,7 +50,7 @@ other motion-logger tests.
  src/emc/nml_intf/emc_nml.hh                   |  29 +
  src/emc/nml_intf/emcops.cc                    |  10 +-
  src/emc/task/emctask.cc                       |   1 +
- src/emc/task/emctaskmain.cc                   | 308 +++++++++-
+ src/emc/task/emctaskmain.cc                   | 306 +++++++++-
  src/emc/task/task.hh                          |   1 +
  src/emc/task/taskintf.cc                      | 112 +++-
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  25 +
@@ -58,7 +58,7 @@ other motion-logger tests.
  .../basic/expected.builtin-startup.in         |  16 +-
  .../mountaindew/expected.motion-logger        |  11 +-
  .../expected.motion-logger.in                 |   9 +-
- 27 files changed, 1728 insertions(+), 104 deletions(-)
+ 27 files changed, 1726 insertions(+), 104 deletions(-)
 
 diff --git a/docs/src/config/ini-config.adoc b/docs/src/config/ini-config.adoc
 index 2d7a99e..e93f55a 100644
@@ -2267,7 +2267,7 @@ index d2634e9..f889dd3 100644
  
      // clear out the pending command
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index acac756..62c81f9 100644
+index 0b8b43d..94a6b74 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -172,6 +172,61 @@ volatile int done;
@@ -2400,7 +2400,7 @@ index acac756..62c81f9 100644
  static EMC_SPINDLE_SPEED *spindle_speed_msg;
  static EMC_SPINDLE_ORIENT *spindle_orient_msg;
  static EMC_SPINDLE_WAIT_ORIENT_COMPLETE *wait_spindle_orient_complete_msg;
-@@ -986,6 +1065,13 @@ static bool emcTaskArmSingleStep()
+@@ -982,6 +1061,13 @@ static bool emcTaskArmSingleStep()
      return true;
  }
  
@@ -2414,7 +2414,7 @@ index acac756..62c81f9 100644
  static void emcTaskStopClear()
  {
      bool was_active = emcStatus &&
-@@ -1098,6 +1184,19 @@ static EMC_TASK_HOLD_WAIT emcTaskHoldWait()
+@@ -1094,6 +1180,19 @@ static EMC_TASK_HOLD_WAIT emcTaskHoldWait()
      if (emcStatus->io.status == RCS_STATUS::EXEC) {
          return EMC_TASK_HOLD_WAIT::IO;
      }
@@ -2434,7 +2434,7 @@ index acac756..62c81f9 100644
      return EMC_TASK_HOLD_WAIT::NONE;
  }
  
-@@ -1244,6 +1343,31 @@ static int emcTaskPlan(void)
+@@ -1240,6 +1339,30 @@ static int emcTaskPlan(void)
          return emcTaskIssueCommand(emcCommand);
      }
  
@@ -2445,7 +2445,6 @@ index acac756..62c81f9 100644
 +            emcStatus->task.interpState != EMC_TASK_INTERP::IDLE ||
 +            emcStatus->task.execState != EMC_TASK_EXEC::DONE ||
 +            emcStatus->task.task_paused ||
-+            emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE ||
 +            emcTaskCommand || interp_list.len() || mdi_execute_queue.len() ||
 +            mdi_execute_wait || mdi_execute_next || mdi_execute_level >= 0 ||
 +            emcTaskPlanIsWait() ||
@@ -2466,7 +2465,7 @@ index acac756..62c81f9 100644
      if (emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE &&
              (type == EMC_TASK_PLAN_RUN_TYPE ||
               type == EMC_TASK_PLAN_RESUME_TYPE ||
-@@ -1263,6 +1387,36 @@ static int emcTaskPlan(void)
+@@ -1259,6 +1382,36 @@ static int emcTaskPlan(void)
          return 0;
      }
  
@@ -2503,7 +2502,7 @@ index acac756..62c81f9 100644
      // handle any new command
      switch (emcStatus->task.state) {
      case EMC_TASK_STATE::OFF:
-@@ -1775,9 +1929,7 @@ static int emcTaskPlan(void)
+@@ -1771,9 +1924,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -2514,7 +2513,7 @@ index acac756..62c81f9 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -2043,6 +2195,8 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
+@@ -2039,6 +2190,8 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
      case EMC_TRAJ_CLEAR_PROBE_TRIPPED_FLAG_TYPE:	// and this
      case EMC_AUX_INPUT_WAIT_TYPE:
      case EMC_SPINDLE_WAIT_ORIENT_COMPLETE_TYPE:
@@ -2523,7 +2522,7 @@ index acac756..62c81f9 100644
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
  
-@@ -2249,10 +2403,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2245,10 +2398,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		emcTrajSetMode(EMC_TRAJ_MODE::FREE);
  	    }
  	    homingWaitJoint = target_joint;
@@ -2536,7 +2535,7 @@ index acac756..62c81f9 100644
  	    if (retval != 0) {
  		// emcJointHome() rejected the request outright (e.g. an
  		// invalid joint number) -- homing will never start, so the
-@@ -2262,9 +2418,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2258,9 +2413,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		// from it) stays stuck at FREE/MANUAL until the operator
  		// manually cycles mode again.
  		homingWaiting = false;
@@ -2547,7 +2546,7 @@ index acac756..62c81f9 100644
  	    }
  	}
  	break;
-@@ -2278,6 +2432,24 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2274,6 +2427,24 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	retval = emcJointUnhome(unhome_msg->joint);
  	break;
  
@@ -2572,7 +2571,7 @@ index acac756..62c81f9 100644
      case EMC_JOG_CONT_TYPE:
  	jog_cont_msg = reinterpret_cast<EMC_JOG_CONT *>(cmd);
  	retval = emcJogCont(jog_cont_msg->joint_or_axis,
-@@ -2640,6 +2812,26 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2636,6 +2807,26 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	retval = emcSpindleOff(spindle_off_msg->spindle, spindle_off_msg->wait_for_spindle_at_speed);
  	break;
  
@@ -2599,7 +2598,7 @@ index acac756..62c81f9 100644
      case EMC_SPINDLE_BRAKE_RELEASE_TYPE:
      spindle_brake_release_msg = reinterpret_cast<EMC_SPINDLE_BRAKE_RELEASE *>(cmd);
  	retval = emcSpindleBrakeRelease(spindle_brake_release_msg->spindle);
-@@ -3095,7 +3287,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -3091,7 +3282,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	break;
  
      case EMC_TASK_PLAN_SYNCH_TYPE:
@@ -2614,7 +2613,7 @@ index acac756..62c81f9 100644
  	if (retval > INTERP_MIN_ERROR) {
  	    retval = -1;
  	}
-@@ -3210,6 +3409,11 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3206,6 +3404,11 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
  	return EMC_TASK_EXEC::DONE;
  	break;
  
@@ -2626,7 +2625,7 @@ index acac756..62c81f9 100644
      case EMC_TASK_PLAN_RUN_TYPE:
      case EMC_TASK_PLAN_PAUSE_TYPE:
      case EMC_TASK_PLAN_END_TYPE:
-@@ -3292,6 +3496,12 @@ static int emcTaskExecute(void)
+@@ -3288,6 +3491,12 @@ static int emcTaskExecute(void)
      int status;			// status of child from EMC_SYSTEM_CMD
      pid_t pid;			// pid returned from waitpid()
  
@@ -2639,7 +2638,7 @@ index acac756..62c81f9 100644
      // first check for an abandoned system command and abort it
      if (emcSystemCmdPid != 0 &&
  	emcStatus->task.execState !=
-@@ -3418,11 +3628,59 @@ static int emcTaskExecute(void)
+@@ -3412,11 +3621,58 @@ static int emcTaskExecute(void)
  	break;
  
      case EMC_TASK_EXEC::WAITING_FOR_MOTION:
@@ -2652,8 +2651,7 @@ index acac756..62c81f9 100644
 +                    EMCMOT_AVAILABILITY_HOMING) {
 +                // Like a queued G28.2, the home does not start while the
 +                // program is paused or stopped; it starts after Resume.
-+                if (emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED ||
-+                    emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE)
++                if (emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED)
 +                    break;
 +                // Acquisition homes an unhomed joint through the queued G28.2
 +                // home cycle: FREE dip, WAITING_FOR_HOMING, mode restore.
@@ -2699,7 +2697,7 @@ index acac756..62c81f9 100644
  	    emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  	    emcTaskEager = 1;
  	}
-@@ -3550,12 +3808,17 @@ static int emcTaskExecute(void)
+@@ -3544,12 +3800,17 @@ static int emcTaskExecute(void)
  		homingStarted = true;
  		break; // still running; no timeout once started (see HOMING_START_TIMEOUT comment)
  	    }
@@ -2722,7 +2720,7 @@ index acac756..62c81f9 100644
  		// HOMING_START_TIMEOUT before concluding it was rejected.
  		if (etime() - homingIssueTime < HOMING_START_TIMEOUT) {
  		    break;
-@@ -3567,11 +3830,8 @@ static int emcTaskExecute(void)
+@@ -3561,11 +3822,8 @@ static int emcTaskExecute(void)
  		emcTaskEager = 1;
  		homingWaiting = false;
  		// Nothing physically moved, so it's safe to restore the
@@ -2736,7 +2734,7 @@ index acac756..62c81f9 100644
  		break;
  	    }
  	    // It ran and has now stopped; did it reach the expected end state?
-@@ -3637,7 +3897,9 @@ static int emcTaskExecute(void)
+@@ -3631,7 +3889,9 @@ static int emcTaskExecute(void)
  				    "coordinated motion until every joint is homed"));
  		emcStatus->task.execState = EMC_TASK_EXEC::ERROR;
  	    } else if (success) {

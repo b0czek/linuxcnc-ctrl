@@ -94,7 +94,7 @@ index b75a21b..913c5b5 100644
                 forgets the Step. */
              emcmotStatus->stepping = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 4b4948c..d80f4c1 100644
+index 3cc499c..42f444c 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -504,6 +504,7 @@ static int programStartLine = 0;	// which line to run program from
@@ -113,7 +113,7 @@ index 4b4948c..d80f4c1 100644
  }
  
  // Variables to handle MDI call interrupts
-@@ -934,6 +936,25 @@ static void emcTaskStepFromStop()
+@@ -931,6 +933,25 @@ static void emcTaskStepFromStop()
      }
  }
  
@@ -139,7 +139,7 @@ index 4b4948c..d80f4c1 100644
  static void emcTaskStopClear()
  {
      bool was_active = emcStatus &&
-@@ -1611,13 +1632,7 @@ static int emcTaskPlan(void)
+@@ -1608,13 +1629,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -154,7 +154,7 @@ index 4b4948c..d80f4c1 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1691,20 +1706,9 @@ static int emcTaskPlan(void)
+@@ -1688,20 +1703,9 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -176,7 +176,7 @@ index 4b4948c..d80f4c1 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1770,13 +1774,7 @@ static int emcTaskPlan(void)
+@@ -1767,13 +1771,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -191,7 +191,7 @@ index 4b4948c..d80f4c1 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -4140,6 +4138,10 @@ int main(int argc, char *argv[])
+@@ -4135,6 +4133,10 @@ int main(int argc, char *argv[])
  	// update subordinate status
  
  	emcMotionUpdate(&emcStatus->motion);
@@ -238,7 +238,7 @@ index bd8ad13..5d6e0b4 100644
                              // this segment (g64 mode)
  
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index 13ec50d..636a191 100644
+index f36ff3f..62c2084 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
 @@ -127,6 +127,8 @@ STATIC int tpUpdateCycle(TP_STRUCT * const tp,
@@ -304,7 +304,7 @@ index 13ec50d..636a191 100644
      }
  
      //TODO make progress to match target?
-@@ -4574,6 +4599,158 @@ STATIC int tpGetQueuedG76PassId(TP_STRUCT * const tp)
+@@ -4572,6 +4597,158 @@ STATIC int tpGetQueuedG76PassId(TP_STRUCT * const tp)
      return tc ? tc->g76_pass_id : 0;
  }
  
@@ -463,7 +463,7 @@ index 13ec50d..636a191 100644
  /*
   * Hold: Pause, and the motion part of a resumable Stop. Motion decelerates on
   * the path, except what cannot stop part way, which runs to its end first:
-@@ -4599,6 +4776,7 @@ STATIC int tpStop(TP_STRUCT * const tp)
+@@ -4597,6 +4774,7 @@ STATIC int tpStop(TP_STRUCT * const tp)
  {
      bool step_reached = tp->stepping_to_motion_target &&
          !tp->step_target_pending;
@@ -471,7 +471,7 @@ index 13ec50d..636a191 100644
      tpClearStep(tp);
      tpClearHoldTargets(tp);
      tp->pausing = 1;
-@@ -4624,25 +4802,43 @@ STATIC int tpStop(TP_STRUCT * const tp)
+@@ -4622,25 +4800,43 @@ STATIC int tpStop(TP_STRUCT * const tp)
  }
  
  /*
@@ -523,7 +523,7 @@ index 13ec50d..636a191 100644
      }
      return TP_ERR_OK;
  }
-@@ -4660,6 +4856,7 @@ int tpResume(TP_STRUCT * const tp)
+@@ -4658,6 +4854,7 @@ int tpResume(TP_STRUCT * const tp)
      if (0 == tp) {
          return TP_ERR_FAIL;
      }

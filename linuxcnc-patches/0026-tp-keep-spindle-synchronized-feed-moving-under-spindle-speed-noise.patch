@@ -23,7 +23,7 @@ encoder reading is. Two planner defects combined:
  1 file changed, 21 insertions(+), 4 deletions(-)
 
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index 636a191..daabc90 100644
+index 62c2084..2d0575f 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
 @@ -3223,6 +3223,22 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_

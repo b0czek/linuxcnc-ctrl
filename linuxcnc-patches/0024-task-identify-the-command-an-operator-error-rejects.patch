@@ -146,7 +146,7 @@ index f889dd3..3ad9855 100644
      if (status > INTERP_MIN_ERROR)
  	print_interp_error(status);
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 6e2d8f2..7550c8a 100644
+index 0a17836..f844983 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -58,6 +58,8 @@
@@ -317,7 +317,7 @@ index 6e2d8f2..7550c8a 100644
      // While a Stop or Pause holds, only an executor remap polling a request
      // it has started runs, until the request ends; nothing past it is read.
      const bool held =
-@@ -841,6 +958,9 @@ static void mdi_execute_abort(void)
+@@ -840,6 +957,9 @@ static void mdi_execute_abort(void)
  
  static void mdi_execute_hook(void)
  {
@@ -327,17 +327,17 @@ index 6e2d8f2..7550c8a 100644
      if (mdi_execute_wait && emcTaskPlanIsWait()) {
  	// delay reading of next line until all is done
  	if (interp_list.len() == 0 &&
-@@ -901,6 +1021,9 @@ static void mdi_execute_hook(void)
+@@ -900,6 +1020,9 @@ static void mdi_execute_hook(void)
  
  void readahead_waiting(void)
  {
 +    // Program and queued MDI execution are not part of the command being
 +    // handled in this cycle.
 +    CommandErrorSerialScope background(0);
-     if (emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE) {
-         return;
-     }
-@@ -1339,6 +1462,11 @@ static int emcTaskPlan(void)
+ 	// now handle call logic
+ 	// check for subsystems done
+ 	if (interp_list.len() == 0 &&
+@@ -1335,6 +1458,11 @@ static int emcTaskPlan(void)
  	return retval;
      }
  
@@ -349,7 +349,7 @@ index 6e2d8f2..7550c8a 100644
      if (type == EMC_TASK_PLAN_STOP_TYPE) {
          return emcTaskIssueCommand(emcCommand);
      }
-@@ -2329,6 +2457,10 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
+@@ -2324,6 +2452,10 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
      if (nullptr == cmd) {
  	return 0;
      }
@@ -360,7 +360,7 @@ index 6e2d8f2..7550c8a 100644
      interp_list.append(std::move(cmd));
  
      return 0;
-@@ -2446,6 +2578,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2441,6 +2573,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    if (retval == 0) {
                  availability_pending = {true, false, message->joint,
                                          !!message->available, false};
@@ -369,7 +369,7 @@ index 6e2d8f2..7550c8a 100644
              }
  	}
  	break;
-@@ -2835,6 +2969,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2830,6 +2964,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    if (retval == 0) {
                  availability_pending = {true, true, message->spindle,
                                          !!message->available, false};
@@ -378,7 +378,7 @@ index 6e2d8f2..7550c8a 100644
              }
  	}
  	break;
-@@ -3298,6 +3434,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -3293,6 +3429,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	if (availability_pending.active &&
              availability_completion() != EMC_TASK_EXEC::DONE) return -1;
  	retval = emcTaskPlanSynch();
@@ -391,7 +391,7 @@ index 6e2d8f2..7550c8a 100644
  	availability_pending.active = false;
  	// An MDI line still waiting for its queue to drain owns the wait.
  	if (emcStatus->task.interpState == EMC_TASK_INTERP::IDLE &&
-@@ -3601,7 +3743,15 @@ static int emcTaskExecute(void)
+@@ -3594,7 +3736,15 @@ static int emcTaskExecute(void)
  		issuingQueuedCommand = true;
  		// read first: an abort while issuing clears emcTaskCommand
  		const NMLTYPE issued_type = emcTaskCommand->_type;
@@ -408,7 +408,7 @@ index 6e2d8f2..7550c8a 100644
  		issuingQueuedCommand = false;
  		if (0 != issue_retval) {
  		    // A refused tool edit changed nothing: it fails its own
-@@ -3617,6 +3767,11 @@ static int emcTaskExecute(void)
+@@ -3610,6 +3760,11 @@ static int emcTaskExecute(void)
  		    emcStatus->task.execState = emcTaskCheckPostconditions(emcTaskCommand.get());
  		    emcTaskEager = 1;
  		}
@@ -420,7 +420,7 @@ index 6e2d8f2..7550c8a 100644
  		emcTaskCommand = NULL;	// reset it
  	    }
  	}
-@@ -3662,6 +3817,8 @@ static int emcTaskExecute(void)
+@@ -3654,6 +3809,8 @@ static int emcTaskExecute(void)
              }
              if (completion == EMC_TASK_EXEC::WAITING_FOR_MOTION) break;
              if (availability_pending.cancelled) {
@@ -429,7 +429,7 @@ index 6e2d8f2..7550c8a 100644
                  availability_pending.active = false;
                  if (homingRestoreAfterAvailability) {
                      homingRestoreAfterAvailability = false;
-@@ -3918,8 +4075,18 @@ static int emcTaskExecute(void)
+@@ -3910,8 +4067,18 @@ static int emcTaskExecute(void)
  		// homingPriorMode here: an unhomed/partially-homed machine may
  		// not legally re-enter TELEOP/COORD, and FREE is the safe
  		// state to leave it in for an operator to intervene from.
@@ -450,7 +450,7 @@ index 6e2d8f2..7550c8a 100644
  		emcStatus->task.execState = EMC_TASK_EXEC::ERROR;
  	    }
  	}
-@@ -4509,9 +4676,22 @@ int main(int argc, char *argv[])
+@@ -4501,9 +4668,22 @@ int main(int argc, char *argv[])
  	    taskExecuteError = 0;
  	}
  	// run control cycle
@@ -474,7 +474,7 @@ index 6e2d8f2..7550c8a 100644
  	if (0 != emcTaskExecute()) {
  	    taskExecuteError = 1;
  	}
-@@ -4665,6 +4845,13 @@ int main(int argc, char *argv[])
+@@ -4657,6 +4837,13 @@ int main(int argc, char *argv[])
  
  	// update task-specific status
  	emcTaskUpdate(&emcStatus->task);
