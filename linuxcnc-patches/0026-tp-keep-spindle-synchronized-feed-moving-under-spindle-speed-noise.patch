@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Fri, 4 Dec 2026 00:29:55 +0100
+Subject: [PATCH] tp: keep spindle-synchronized feed moving under spindle speed
+ noise
+
+With the S-curve planner, a feed-per-revolution (G95) move could stop
+dead mid-program when spindle feedback was slightly noisy, as a real
+encoder reading is. Two planner defects combined:
+
+- tpCalculateSCurveAccel() reported any slowdown as the final
+  deceleration into the segment end. Slowing to a feed limit lowered by
+  a dip in spindle speed therefore started the blend into the next
+  segment long before the end. It now reports final deceleration only
+  within stopping distance of the end.
+- tpSyncVelocityMode() lowered the synchronized target velocity by the
+  next segment's progress, a distance, instead of its velocity. With
+  the blend started early that drove the target below zero and kept it
+  there. It now subtracts the next segment's velocity and never goes
+  below zero.
+---
+ src/emc/tp/tp.c | 25 +++++++++++++++++++++----
+ 1 file changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
+index 63c138c..1975855 100644
+--- a/src/emc/tp/tp.c
++++ b/src/emc/tp/tp.c
+@@ -3217,6 +3217,22 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_
+     int res = (req_a < 0.0 || (req_a == 0.0 && req_v < tc->currentvel)) ?
+               TP_SCURVE_ACCEL_DECEL : TP_SCURVE_ACCEL_ACCEL;
+ 
++    /*
++     * Slowing to a lowered velocity limit (feed override, a spindle-synced
++     * feed following noisy spindle feedback) is not the final deceleration
++     * into the segment end. Report it as such only within stopping distance
++     * of the end, so blending does not start early.
++     */
++    if (res == TP_SCURVE_ACCEL_DECEL && !use_velocity_control) {
++        double dx_after = dx - (req_pos_value - tc->progress);
++        double v_excess = fmax(req_v - tc_finalvel, 0.0);
++        double stop_dist = stoppingDist(v_excess, req_a, maxaccel, maxjerk);
++        double margin = 2.0 * fmax(req_v, tc->currentvel) * tc->cycle_time;
++        if (dx_after > stop_dist + margin) {
++            res = TP_SCURVE_ACCEL_ACCEL;
++        }
++    }
++
+     return res;
+ }
+ 
+@@ -3734,12 +3750,13 @@ STATIC tp_err_t tpActivateSegment(TP_STRUCT * const tp, TC_STRUCT * const tc) {
+  */
+ STATIC void tpSyncVelocityMode(TP_STRUCT * const tp, TC_STRUCT * const tc, TC_STRUCT * const nexttc) {
+     double speed = emcmotStatus->spindle_status[tp->spindle.spindle_num].spindleSpeedIn;
+-    double pos_error = fabs(speed) * tc->uu_per_rev;
+-    // Account for movement due to parabolic blending with next segment
++    double target_vel = fabs(speed) * tc->uu_per_rev;
++    // Account for movement due to parabolic blending with next segment: the
++    // two segments together move at the synchronized feed.
+     if(nexttc) {
+-        pos_error -= nexttc->progress;
++        target_vel -= nexttc->currentvel;
+     }
+-    tc->target_vel = pos_error;
++    tc->target_vel = fmax(target_vel, 0.0);
+ 
+     if (nexttc && nexttc->synchronized) {
+         //If the next move is synchronized too, then match it's

@@ -375,3 +375,13 @@ milltask could crash, or the MDI command hang, when the machine came back.
 This bug is also present in plain `v2.10.0-pre2`.
 
 Tests: `remap/mdi-remap-abort`.
+
+### 0026 — Keep spindle-synchronized feed moving under spindle speed noise
+
+With the S-curve planner, a feed-per-revolution (`G95`) move no longer stalls
+when spindle feedback is noisy (#177). Slowing to a lower feed limit no longer
+starts the blend into the next segment early, and the synchronized speed during
+a blend accounts for the next segment's velocity instead of its distance. Both
+are upstream planner bugs, also present in plain `v2.10.0-pre2`.
+
+Tests: `sync-feed-noise`.

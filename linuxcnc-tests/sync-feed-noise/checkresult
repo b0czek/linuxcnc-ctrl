@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+grep -q '^sync feed noise ok$' "$1"
