@@ -1865,6 +1865,57 @@ def run_manual_outputs_while_stopped_test():
     assert_outputs_stopped_after_program()
 
 
+def run_manual_spindle_while_stopping_test(label, send):
+    # A manual spindle command while Stop waits in STOPPING is refused, as
+    # while a program runs: Stop saves the spindle only once motion is at
+    # rest, and would save the manual state for Resume to restore.
+    open_auto_program("system-command.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: s.exec_state == linuxcnc.EXEC_WAITING_FOR_SYSTEM_CMD
+        and hal.get_value("spindle.0.speed-out") > 0.0,
+        "M101 did not start",
+    )
+    while e.poll():
+        pass
+    c.program_stop()
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STOPPING
+        and s.hold_wait == linuxcnc.HOLD_WAIT_SYSTEM_COMMAND,
+        "Stop did not wait for M101",
+        timeout=1.0,
+    )
+    send()
+    if c.wait_complete(2.0) != linuxcnc.RCS_ERROR:
+        fail("manual %s during STOPPING was not refused" % label)
+    deadline = time.time() + 2.0
+    while True:
+        err = e.poll()
+        if err and "while the program is stopping" in err[1]:
+            break
+        if time.time() > deadline:
+            fail("manual %s during STOPPING gave no operator error" % label)
+        time.sleep(0.02)
+    s.poll()
+    if s.stop_state != linuxcnc.STOP_STOPPING:
+        fail("M101 finished before manual %s was sent" % label)
+    if not hal.get_value("spindle.0.on") or s.spindle[0]["direction"] != 1:
+        fail("refused manual %s changed the spindle" % label)
+
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STOPPED and s.task_paused,
+        "Stop did not complete after M101",
+    )
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for(lambda: s.position[0] > 0.05,
+             "refused manual %s: Resume did not continue the feed" % label)
+    if not hal.get_value("spindle.0.on") or s.spindle[0]["direction"] != 1:
+        fail("refused manual %s: feed resumed without the program's spindle"
+             % label)
+    wait_for_program_complete(5.0)
+    assert_outputs_stopped_after_program()
+
+
 def wait_paused_in_dwell(program="dwell.ngc"):
     open_auto_program(program)
     c.auto(linuxcnc.AUTO_RUN, 0)
@@ -2549,6 +2600,10 @@ SCENARIOS = {
     "manual-spindle-starting": run_manual_spindle_while_starting_test,
     "manual-coolant-starting": run_manual_coolant_while_starting_test,
     "manual-while-stopped": run_manual_outputs_while_stopped_test,
+    "manual-spindle-off-stopping": lambda: run_manual_spindle_while_stopping_test(
+        "spindle off", lambda: c.spindle(linuxcnc.SPINDLE_OFF)),
+    "manual-spindle-reverse-stopping": lambda: run_manual_spindle_while_stopping_test(
+        "spindle reverse", lambda: c.spindle(linuxcnc.SPINDLE_REVERSE, 300.0, 0)),
     "pause-dwell": run_pause_dwell_test,
     "pause-step-empty-queue": run_pause_step_empty_queue_test,
 }

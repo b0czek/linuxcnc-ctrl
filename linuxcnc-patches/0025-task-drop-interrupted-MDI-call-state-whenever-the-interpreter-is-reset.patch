@@ -52,7 +52,7 @@ index 3ad9855..f378a53 100644
  }
  
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 534a726..5881fc1 100644
+index c090402..2834107 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -936,7 +936,7 @@ interpret_again:

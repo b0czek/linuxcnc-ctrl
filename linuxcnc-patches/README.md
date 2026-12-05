@@ -146,7 +146,9 @@ Interface:
 - Raw `EMC_TRAJ_PAUSE` is refused outside AUTO PAUSED and raw
   `EMC_TRAJ_RESUME` in AUTO PAUSED; use the task-level Pause and Resume
 
-Limitations: Resume, Run and Step are refused while `STOPPING`.
+Limitations: Resume, Run and Step, and manual spindle and coolant commands,
+are refused while `STOPPING`. Threading support needs 0027 and 0028 (without
+them `rigid-tap` fails with Ruckig invalid-limits errors).
 
 Tests: `resumable-stop/{general,threading,g76-stop,g76-step}`.
 

@@ -94,7 +94,7 @@ index b75a21b..913c5b5 100644
                 forgets the Step. */
              emcmotStatus->stepping = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index ba4064c..489a8ba 100644
+index 453c4ec..d7e8387 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -506,6 +506,7 @@ static int programStartLine = 0;	// which line to run program from
@@ -139,7 +139,7 @@ index ba4064c..489a8ba 100644
  static void emcTaskStopClear()
  {
      bool was_active = emcStatus &&
-@@ -1670,13 +1691,7 @@ static int emcTaskPlan(void)
+@@ -1690,13 +1711,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -154,7 +154,7 @@ index ba4064c..489a8ba 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1749,20 +1764,9 @@ static int emcTaskPlan(void)
+@@ -1769,20 +1784,9 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -176,7 +176,7 @@ index ba4064c..489a8ba 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1827,13 +1831,7 @@ static int emcTaskPlan(void)
+@@ -1847,13 +1851,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -191,7 +191,7 @@ index ba4064c..489a8ba 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -4201,6 +4199,10 @@ int main(int argc, char *argv[])
+@@ -4221,6 +4219,10 @@ int main(int argc, char *argv[])
  	// update subordinate status
  
  	emcMotionUpdate(&emcStatus->motion);

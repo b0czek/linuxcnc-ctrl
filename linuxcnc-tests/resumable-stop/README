@@ -85,6 +85,10 @@ manual-while-stopped checks that manual spindle and coolant commands work
 while STOPPED, that Resume restores the saved spindle speed and direction
 and coolant, and that it leaves an output the Stop did not save as the
 operator set it.
+manual-spindle-off-stopping and manual-spindle-reverse-stopping send a manual
+spindle off or reverse while Stop waits for a running M101 in STOPPING and
+check that it is refused with an operator error and that Resume feeds with
+the program's spindle on and forward.
 The pause-dwell scenario checks that a G4 dwell is frozen while paused, as
 the dwell scenario checks for Stop, and that its rest runs after Resume.
 pause-step-empty-queue pauses during a dwell (nothing queued in motion) and

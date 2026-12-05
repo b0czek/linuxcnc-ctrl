@@ -81,13 +81,13 @@ under the trapezoidal planner.
  src/emc/nml_intf/emc.hh                       |  21 +
  src/emc/nml_intf/emc_nml.hh                   |  15 +
  src/emc/nml_intf/emcops.cc                    |   5 +
- src/emc/task/emctaskmain.cc                   | 570 +++++++++++++++++-
+ src/emc/task/emctaskmain.cc                   | 590 +++++++++++++++++-
  src/emc/task/taskintf.cc                      |  60 +-
  src/emc/tp/tp.c                               | 115 +++-
  src/emc/tp/tp_types.h                         |  11 +
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  19 +
  src/emc/usr_intf/halui.cc                     |   9 +-
- 17 files changed, 899 insertions(+), 37 deletions(-)
+ 17 files changed, 919 insertions(+), 37 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
 index 25d5762..191bde1 100644
@@ -525,7 +525,7 @@ index ed6a962..6010ecb 100644
  {
  }
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index a3b5256..23b089a 100644
+index a3b5256..2d7d5c1 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -124,6 +124,42 @@ static int emcTaskEager = 0;
@@ -592,7 +592,7 @@ index a3b5256..23b089a 100644
      int readRetval;
      int execRetval;
  
-@@ -781,6 +824,381 @@ static bool allow_while_idle_type() {
+@@ -781,6 +824,399 @@ static bool allow_while_idle_type() {
      return 0;
  }
  
@@ -736,16 +736,16 @@ index a3b5256..23b089a 100644
 +}
 +
 +/*
-+ * A manual spindle or coolant command while Resume waits in STARTING cancels
-+ * the Resume: the outputs no longer are what Resume restored, so the program
-+ * must not continue on an at-speed that may report a stopped spindle. The
-+ * command itself is then carried out as while STOPPED.
++ * A manual spindle or coolant command while Stop waits in STOPPING is refused,
++ * as while a program runs: Stop saves spindle and coolant only once motion is
++ * at rest, and Resume would restore the manual state instead of the
++ * program's. While Resume waits in STARTING it cancels the Resume: the
++ * outputs no longer are what Resume restored, so the program must not
++ * continue on an at-speed that may report a stopped spindle. The command
++ * itself is then carried out as while STOPPED.
 + */
-+static void emcTaskStopCancelResumeForManualOutput(NMLTYPE type)
++static int emcTaskStopCheckManualOutput(NMLTYPE type)
 +{
-+    if (emcStatus->task.stopState != EMC_TASK_STOP_STATE::STARTING) {
-+        return;
-+    }
 +    switch (type) {
 +    case EMC_SPINDLE_SPEED_TYPE:
 +    case EMC_SPINDLE_ORIENT_TYPE:
@@ -761,10 +761,20 @@ index a3b5256..23b089a 100644
 +    case EMC_COOLANT_MIST_OFF_TYPE:
 +    case EMC_COOLANT_FLOOD_ON_TYPE:
 +    case EMC_COOLANT_FLOOD_OFF_TYPE:
-+        emcTaskStopCancelResume();
-+        return;
++        break;
 +    default:
-+        return;
++        return 0;
++    }
++    switch (emcStatus->task.stopState) {
++    case EMC_TASK_STOP_STATE::STOPPING:
++        emcOperatorError(_("can't do that (%s) while the program is stopping; wait until it has stopped"),
++            emc_symbol_lookup(type));
++        return -1;
++    case EMC_TASK_STOP_STATE::STARTING:
++        emcTaskStopCancelResume();
++        return 0;
++    default:
++        return 0;
 +    }
 +}
 +
@@ -790,6 +800,14 @@ index a3b5256..23b089a 100644
 +                    stop_spindles[s].css_factor,
 +                    stop_spindles[s].css_xoffset,
 +                    EMCMOT_SPINDLE_AT_SPEED_PRESERVE) == 0;
++            if (!stop_spindles[s].restored) {
++                // Motion must not continue with a saved spindle left off.
++                emcTaskStopDisableSavedOutputs();
++                emcOperatorError(
++                    _("Resume could not restore spindle %d; the program stays stopped"),
++                    s);
++                return;
++            }
 +            // A spindle restored at commanded speed 0 (M3 S0) does not spin
 +            // up, and an at-speed comparator need not drop for it.
 +            stop_spindles[s].restore_wait_at_speed =
@@ -931,7 +949,7 @@ index a3b5256..23b089a 100644
 +        /*
 +         * Every spindle Resume restored must still run as the program had
 +         * it. A manual spindle command cancels the Resume
-+         * (emcTaskStopCancelResumeForManualOutput()); this also catches a
++         * (emcTaskStopCheckManualOutput()); this also catches a
 +         * spindle stopped or reversed some other way, which a comparator
 +         * reporting a stopped spindle at speed would not.
 +         */
@@ -974,7 +992,7 @@ index a3b5256..23b089a 100644
  /*
    emcTaskPlan()
  
-@@ -809,6 +1227,31 @@ static int emcTaskPlan(void)
+@@ -809,6 +1245,33 @@ static int emcTaskPlan(void)
  	return retval;
      }
  
@@ -1001,12 +1019,14 @@ index a3b5256..23b089a 100644
 +        return 0;
 +    }
 +
-+    emcTaskStopCancelResumeForManualOutput(type);
++    if (emcTaskStopCheckManualOutput(type) != 0) {
++        return -1;
++    }
 +
      // handle any new command
      switch (emcStatus->task.state) {
      case EMC_TASK_STATE::OFF:
-@@ -944,7 +1387,6 @@ static int emcTaskPlan(void)
+@@ -944,7 +1407,6 @@ static int emcTaskPlan(void)
  	    case EMC_JOG_ABS_TYPE:
  	    case EMC_JOG_STOP_TYPE:
  	    case EMC_JOINT_OVERRIDE_LIMITS_TYPE:
@@ -1014,7 +1034,7 @@ index a3b5256..23b089a 100644
  	    case EMC_TRAJ_RESUME_TYPE:
  	    case EMC_TRAJ_ABORT_TYPE:
  	    case EMC_TRAJ_SET_SCALE_TYPE:
-@@ -1064,7 +1506,6 @@ static int emcTaskPlan(void)
+@@ -1064,7 +1526,6 @@ static int emcTaskPlan(void)
  		case EMC_JOINT_SET_FERROR_TYPE:
  		case EMC_JOINT_SET_MIN_FERROR_TYPE:
  		case EMC_JOINT_UNHOME_TYPE:
@@ -1022,7 +1042,7 @@ index a3b5256..23b089a 100644
  		case EMC_TRAJ_RESUME_TYPE:
  		case EMC_TRAJ_ABORT_TYPE:
  		case EMC_TRAJ_SET_SCALE_TYPE:
-@@ -1175,7 +1616,6 @@ static int emcTaskPlan(void)
+@@ -1175,7 +1636,6 @@ static int emcTaskPlan(void)
  		case EMC_JOINT_SET_FERROR_TYPE:
  		case EMC_JOINT_SET_MIN_FERROR_TYPE:
  		case EMC_JOINT_UNHOME_TYPE:
@@ -1030,7 +1050,7 @@ index a3b5256..23b089a 100644
  		case EMC_TRAJ_RESUME_TYPE:
  		case EMC_TRAJ_ABORT_TYPE:
  		case EMC_TRAJ_SET_SCALE_TYPE:
-@@ -1245,7 +1685,6 @@ static int emcTaskPlan(void)
+@@ -1245,7 +1705,6 @@ static int emcTaskPlan(void)
  		case EMC_JOINT_SET_MIN_FERROR_TYPE:
  		case EMC_JOINT_UNHOME_TYPE:
  		case EMC_TRAJ_PAUSE_TYPE:
@@ -1038,7 +1058,7 @@ index a3b5256..23b089a 100644
  		case EMC_TRAJ_ABORT_TYPE:
  		case EMC_TRAJ_SET_SCALE_TYPE:
  		case EMC_TRAJ_SET_RAPID_SCALE_TYPE:
-@@ -1296,6 +1735,9 @@ static int emcTaskPlan(void)
+@@ -1296,6 +1755,9 @@ static int emcTaskPlan(void)
  			// there are pending motions paused; step them
  			emcTrajStep();
  		    } else {
@@ -1048,7 +1068,7 @@ index a3b5256..23b089a 100644
  			emcStatus->task.interpState = interpResumeState;
  		    }
  		    emcStatus->task.task_paused = 1;
-@@ -1327,7 +1769,6 @@ static int emcTaskPlan(void)
+@@ -1327,7 +1789,6 @@ static int emcTaskPlan(void)
  		case EMC_JOINT_SET_FERROR_TYPE:
  		case EMC_JOINT_SET_MIN_FERROR_TYPE:
  		case EMC_JOINT_UNHOME_TYPE:
@@ -1056,7 +1076,7 @@ index a3b5256..23b089a 100644
  		case EMC_TRAJ_RESUME_TYPE:
  		case EMC_TRAJ_ABORT_TYPE:
  		case EMC_TRAJ_SET_SCALE_TYPE:
-@@ -1734,6 +2175,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -1734,6 +2195,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    // found to have been rejected), invisibly to the task-level
  	    // MDI/AUTO/MANUAL state.
  	    homingPriorMode = emcStatus->motion.traj.mode;
@@ -1064,7 +1084,7 @@ index a3b5256..23b089a 100644
  	    if (homingPriorMode != EMC_TRAJ_MODE::FREE) {
  		emcTrajSetMode(EMC_TRAJ_MODE::FREE);
  	    }
-@@ -1950,6 +2392,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -1950,6 +2412,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	emcTrajDelayMsg = reinterpret_cast<EMC_TRAJ_DELAY *>(cmd);
  	// set the timeout clock to expire at 'now' + delay time
  	taskExecDelayTimeout = etime() + emcTrajDelayMsg->delay;
@@ -1072,7 +1092,7 @@ index a3b5256..23b089a 100644
  	retval = 0;
  	break;
  
-@@ -2034,12 +2477,19 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2034,12 +2497,19 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    emcStatus->task.input_timeout = 2; // set timeout flag, gets cleared if input changes before timeout happens
  	    // set the timeout clock to expire at 'now' + delay time
  	    taskExecDelayTimeout = etime() + emcAuxInputWaitMsg->timeout;
@@ -1092,7 +1112,7 @@ index a3b5256..23b089a 100644
  	break;
  
      case EMC_TRAJ_RIGID_TAP_TYPE:
-@@ -2099,6 +2549,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2099,6 +2569,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_SPINDLE_ORIENT_TYPE:
  	spindle_orient_msg = reinterpret_cast<EMC_SPINDLE_ORIENT *>(cmd);
@@ -1107,7 +1127,7 @@ index a3b5256..23b089a 100644
  	retval = emcSpindleOrient(spindle_orient_msg->spindle, spindle_orient_msg->orientation,
  			spindle_orient_msg->mode);
  	break;
-@@ -2191,7 +2649,48 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2191,7 +2669,48 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
  	// task commands
  
@@ -1156,7 +1176,7 @@ index a3b5256..23b089a 100644
  	// abort everything
  	emcTaskAbort();
  	// KLUDGE call motion abort before state restore to make absolutely sure no
-@@ -2215,6 +2714,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2215,6 +2734,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    mode_msg->mode != EMC_TASK_MODE::AUTO) {
  	    emcOperatorError(_("Can't switch mode while mode is AUTO and interpreter is not IDLE"));
  	} else { // we can honour the modeswitch
@@ -1169,7 +1189,7 @@ index a3b5256..23b089a 100644
  	    if (mode_msg->mode == EMC_TASK_MODE::MANUAL &&
  		emcStatus->task.mode != EMC_TASK_MODE::MANUAL) {
  		// leaving auto or mdi mode for manual
-@@ -2259,6 +2764,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2259,6 +2784,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_SET_STATE_TYPE:
  	state_msg = reinterpret_cast<EMC_TASK_SET_STATE *>(cmd);
@@ -1179,7 +1199,7 @@ index a3b5256..23b089a 100644
  	retval = emcTaskSetState(state_msg->state);
  	break;
  
-@@ -2451,12 +2959,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2451,12 +2979,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	break;
  
      case EMC_TASK_PLAN_PAUSE_TYPE:
@@ -1194,7 +1214,7 @@ index a3b5256..23b089a 100644
  	retval = 0;
  	break;
  
-@@ -2484,11 +2988,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2484,11 +3008,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_PLAN_RESUME_TYPE:
  	emcTrajResume();
@@ -1207,7 +1227,7 @@ index a3b5256..23b089a 100644
  	retval = 0;
  	break;
  
-@@ -2701,6 +3202,7 @@ static int emcTaskExecute(void)
+@@ -2701,6 +3222,7 @@ static int emcTaskExecute(void)
  
      switch (emcStatus->task.execState) {
      case EMC_TASK_EXEC::ERROR:
@@ -1215,7 +1235,7 @@ index a3b5256..23b089a 100644
  
  	/*! \todo FIXME-- duplicate code for abort,
  	   also near end of main, when aborting on subordinate errors,
-@@ -2745,8 +3247,7 @@ static int emcTaskExecute(void)
+@@ -2745,8 +3267,7 @@ static int emcTaskExecute(void)
  
      case EMC_TASK_EXEC::DONE:
  	STEPPING_CHECK();
@@ -1225,7 +1245,7 @@ index a3b5256..23b089a 100644
  	    if (NULL == emcTaskCommand) {
  		// need a new command
  		emcTaskCommand = interp_list.get();
-@@ -2767,7 +3268,7 @@ static int emcTaskExecute(void)
+@@ -2767,7 +3288,7 @@ static int emcTaskExecute(void)
  			emcStatus->task.execState = emcTaskCheckPreconditions(emcTaskCommand.get());
  		    }
  		}
@@ -1234,7 +1254,7 @@ index a3b5256..23b089a 100644
  		// have an outstanding command
  		// This is the one emcTaskIssueCommand() call site followed by
  		// emcTaskCheckPostconditions(), i.e. the only one whose commands
-@@ -3040,6 +3541,21 @@ static int emcTaskExecute(void)
+@@ -3040,6 +3561,21 @@ static int emcTaskExecute(void)
  
      case EMC_TASK_EXEC::WAITING_FOR_DELAY:
  	STEPPING_CHECK();
@@ -1256,7 +1276,7 @@ index a3b5256..23b089a 100644
  	// check if delay has passed
  	emcStatus->task.delayLeft = taskExecDelayTimeout - etime();
  	if (etime() >= taskExecDelayTimeout) {
-@@ -3626,6 +4142,7 @@ int main(int argc, char *argv[])
+@@ -3626,6 +4162,7 @@ int main(int argc, char *argv[])
  	prev_traj_enabled = emcStatus->motion.traj.enabled;
  	// synchronize subordinate states
  	if (emcStatus->io.aux.estop) {
@@ -1264,7 +1284,7 @@ index a3b5256..23b089a 100644
  	    if (emcStatus->motion.traj.enabled) {
  		emcTrajDisable();
  		emcTaskAbort();
-@@ -3707,6 +4224,7 @@ int main(int argc, char *argv[])
+@@ -3707,6 +4244,7 @@ int main(int argc, char *argv[])
  	    // 	emcOperatorError("wait for orient complete timed out");
  	    // }
  
@@ -1272,7 +1292,7 @@ index a3b5256..23b089a 100644
              // abort everything
              emcTaskAbort();
              emcIoAbort(EMC_ABORT::MOTION_OR_IO_RCS_ERROR);
-@@ -3742,6 +4260,19 @@ int main(int argc, char *argv[])
+@@ -3742,6 +4280,19 @@ int main(int argc, char *argv[])
  	    emcTaskQueueTaskPlanSynchCmd();
  	}
  
@@ -1292,7 +1312,7 @@ index a3b5256..23b089a 100644
  	// update task-specific status
  	emcTaskUpdate(&emcStatus->task);
  
-@@ -3762,6 +4293,9 @@ int main(int argc, char *argv[])
+@@ -3762,6 +4313,9 @@ int main(int argc, char *argv[])
  	    emcStatus->io.status == RCS_STATUS::ERROR) {
  	    emcStatus->status = RCS_STATUS::ERROR;
  	    emcStatus->task.status = RCS_STATUS::ERROR;
