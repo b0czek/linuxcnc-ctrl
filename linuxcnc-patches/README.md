@@ -114,30 +114,41 @@ interpreter startup and by M2/M30.
 
 ### 0004 — Resumable Stop for active AUTO programs
 
-Adds `EMC_TASK_PLAN_STOP`: Stop decelerates a running AUTO program without
-clearing the interpreter or motion queues, switches spindle and coolant off,
-and Run, Resume or Single Step continue the program after restoring them and
-waiting for spindle at-speed. Stop is refused when no AUTO program is active;
-use Abort to end a program. Abort, E-stop, Pause, M0/M1 and mode changes are
-unchanged.
+Adds `EMC_TASK_PLAN_STOP`. Stop holds the program as Pause does and, once
+motion is at rest, parks it: spindle and coolant are switched off. Run, Resume
+or Single Step switch them back on, wait for spindle at-speed and continue the
+program where it was held. Stop while paused parks in place. Pause is a feed
+hold only and never switches spindle or coolant. Stop is refused when no AUTO
+program is active; use Abort to end a program.
 
-Work that cannot stop part way finishes first: a run of `G33`/`G33.1`
-synchronized moves, a `G28.2` homing cycle, a tool change or other I/O
-command, and a running user M-code (`M100`–`M199`, executor requests,
-availability handshakes). Commands read behind the stopping motion (`M5`, `S`,
-`M9`, ...) run in program order after Resume.
+A hold, from Pause or Stop, decelerates on the path. Work that cannot stop part
+way finishes first: a run of `G33`/`G33.1` synchronized moves, a rigid tap, a
+`G28.2` homing cycle, a tool change or other I/O command, and a running user
+M-code (`M100`–`M199`, executor requests, availability handshakes). Commands
+behind the hold (`M5`, `S`, `M9`, ...) run in program order after Resume. A
+`G4` dwell is frozen while held, by Pause or Stop; its rest runs after
+Resume.
+
+Manual spindle and coolant commands work while `STOPPED`; Resume restores
+what the Stop saved and leaves other outputs as the operator set them. A
+manual spindle or coolant command while `STARTING`, like Stop or Pause,
+returns to `STOPPED`; a restored spindle found off or reversed when motion
+would continue does too, with an operator error.
 
 Interface:
 
 - Python `command.program_stop()`, protobuf `stop_program`,
   `halui.program.stop`
 - `stop_state` (`IDLE`, `STOPPING`, `STOPPED`, `STARTING`) in Python and
-  task-status protobuf; `STOPPED` is reported only at rest
+  task-status protobuf; `STOPPED` is reported only at rest. `interp_state` is
+  `PAUSED` throughout a Stop.
 - `hold_wait` names what a Stop or Pause is waiting for
+- Raw `EMC_TRAJ_PAUSE` is refused outside AUTO PAUSED and raw
+  `EMC_TRAJ_RESUME` in AUTO PAUSED; use the task-level Pause and Resume
 
-Limitations: Resume, Run and Step are refused while `STOPPING`. Position-
-synchronized threading (`G33`, `G33.1`, `G76`) and rigid tapping always use
-the trapezoidal planner, so they run without jerk limiting.
+Limitations: Resume, Run and Step, and manual spindle and coolant commands,
+are refused while `STOPPING`. Threading support needs 0027 and 0028 (without
+them `rigid-tap` fails with Ruckig invalid-limits errors).
 
 Tests: `resumable-stop/{general,threading,g76-stop,g76-step}`.
 
@@ -199,12 +210,12 @@ Tests: `interp/tool-wear`, `interp/tool-line-length`, `tool-wear-abort`,
 
 Tests: `interp/g76-tapered`, `g76-tapered-pitch`.
 
-### 0009 — Safe G76 Stop clearance and two-stage Single Step
+### 0009 — Safe G76 hold clearance and two-stage Single Step
 
-Stop during a G76 cut finishes that pass's clearance retract, so the tool ends
-clear of the thread. Single Step runs each G76 pass in two steps: to the safe
-start point, then infeed, thread and retract. Plain `G33` keeps 0004's
-behavior.
+Pause or Stop during a G76 cut finishes that pass's clearance retract, so the
+tool ends clear of the thread. Single Step runs each G76 pass in two steps: to
+the safe start point, then infeed, thread and retract. Plain `G33` keeps
+0004's behavior.
 
 Tests: `resumable-stop/g76-stop`, `resumable-stop/g76-step`.
 
@@ -385,3 +396,20 @@ a blend accounts for the next segment's velocity instead of its distance. Both
 are upstream planner bugs, also present in plain `v2.10.0-pre2`.
 
 Tests: `sync-feed-noise`.
+
+### 0027 — Run position-synchronized moves trapezoidal with the S-curve planner
+
+Backport of upstream commit 44685c2. With `PLANNER_TYPE = 1`, `G33`, `G33.1`
+and `G76` moves run on the trapezoidal planner, so they follow the spindle
+instead of oscillating around it; they are not jerk limited.
+
+Tests: upstream `tests/motion/spindle-sync-scurve`.
+
+### 0028 — Avoid Ruckig failures in spindle-synchronized moves
+
+With `PLANNER_TYPE = 1`, a `G95` move whose spindle feedback reads 0 (spindle
+stopped, or just after `M3`) waits in velocity control instead of failing in
+Ruckig, and the final retract of a rigid tap runs trapezoidal like the rest of
+the tap.
+
+Tests: `scurve-sync-start`.

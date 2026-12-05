@@ -30,7 +30,7 @@ index 4cc5503..e814320 100644
  }
  
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index 75a9f1c..f22ab9b 100644
+index 913c5b5..3cabd5b 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -1257,9 +1257,83 @@ static void handle_jjogwheels(void)

@@ -1,0 +1,438 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: 85vmh <vasimihalca@gmail.com>
+Date: Sun, 8 Nov 2026 00:42:46 +0000
+Subject: [PATCH] tp: run position-synchronized moves trapezoidal with the
+ S-curve planner
+
+The problem
+
+With [TRAJ]PLANNER_TYPE = 1, the jerk-limited S-curve planner, threading
+is unusable. A move synchronized to the spindle position (G33, G33.1 and
+the passes of G76) does not follow a planned profile: every servo cycle,
+tpSyncPositionMode() compares the axis with the spindle and asks for the
+velocity that closes the error, sized for an acceleration that can change
+at once. The S-curve planner limits jerk, so the acceleration it delivers
+lags the one asked for; the next correction is sized against an axis that
+is not where it was expected, and the axis oscillates around the spindle
+instead of locking to it. When the loop asks for zero velocity, Ruckig
+also rejects the limits and floods the log with
+"invalid limits (v=0.000000, ...)".
+
+On a simulated lathe (tests/motion/spindle-sync-scurve) a G33 K1.5 shows
+a Z velocity ripple of about 25 mm/s, Z wanders 0.5 mm against where the
+spindle says it should be, and over 1200 such messages are logged. On a
+machine that is a bad thread, and an axis pumping at the spindle speed.
+
+The fix
+
+tpUpdateCycle() runs a segment with tc->synchronized == TC_SYNC_POSITION
+as the trapezoidal planner does, through the same path the S-curve
+planner already takes when its own calculation fails: planner_type is
+taken as 0 for that segment and *mode is set to TP_SCURVE_ACCEL_ERROR,
+so the blend velocity of that cycle is the trapezoidal one too. mode is
+local to each cycle, so nothing carries over to the moves after.
+
+What it affects
+
+- Only PLANNER_TYPE = 1. With the default PLANNER_TYPE = 0 the planner
+  was already trapezoidal and nothing changes.
+- Only position-synchronized segments: G33, G33.1 (rigid tapping) and
+  the moves of G76. These are no longer jerk limited, which is what the
+  trapezoidal planner has always done for them, and the axis follows the
+  spindle again.
+
+What it does not affect
+
+- Feed per revolution (G95, TC_SYNC_VELOCITY), which follows a planned
+  velocity and stays jerk limited.
+- Every unsynchronized move (G0, G1, arcs, probing) and jogging, which
+  stay jerk limited.
+
+Test: tests/motion/spindle-sync-scurve runs a G1, a G33 and a G33.1
+with PLANNER_TYPE = 1 and samples Z against the spindle at the servo
+rate. It checks that no Ruckig error is logged, that the Z velocity
+ripple while tracking a steady spindle stays under 1 mm/s, that Z
+tracks the spindle within 0.01 mm, and that the G1 is still jerk
+limited. Without the fix the first three fail.
+
+(cherry picked from upstream commit 44685c2d848b2f61545822c1631a2f57993102ac)
+---
+ src/emc/tp/tp.c                             |   9 ++
+ tests/motion/spindle-sync-scurve/README     |   9 ++
+ tests/motion/spindle-sync-scurve/expected   |   1 +
+ tests/motion/spindle-sync-scurve/sample.hal |  10 ++
+ tests/motion/spindle-sync-scurve/sync.ngc   |  12 ++
+ tests/motion/spindle-sync-scurve/test-ui.py | 159 ++++++++++++++++++++
+ tests/motion/spindle-sync-scurve/test.ini   | 105 +++++++++++++
+ tests/motion/spindle-sync-scurve/test.sh    |   4 +
+ 8 files changed, 309 insertions(+)
+ create mode 100644 tests/motion/spindle-sync-scurve/README
+ create mode 100644 tests/motion/spindle-sync-scurve/expected
+ create mode 100644 tests/motion/spindle-sync-scurve/sample.hal
+ create mode 100644 tests/motion/spindle-sync-scurve/sync.ngc
+ create mode 100755 tests/motion/spindle-sync-scurve/test-ui.py
+ create mode 100644 tests/motion/spindle-sync-scurve/test.ini
+ create mode 100755 tests/motion/spindle-sync-scurve/test.sh
+
+diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
+index e3a28af..669d8e9 100644
+--- a/src/emc/tp/tp.c
++++ b/src/emc/tp/tp.c
+@@ -3969,6 +3969,15 @@ STATIC int tpUpdateCycle(TP_STRUCT * const tp,
+ 
+     if(mode == NULL) planner_type = 0;
+ 
++    /* Position sync tracks the spindle every cycle: tpSyncPositionMode() sizes
++     * its correction for an acceleration that changes at once, so the delay of
++     * a jerk limit makes the axis oscillate around the spindle.  Run these
++     * segments trapezoidal, as the S-curve failure fallback below does. */
++    if (mode && tc->synchronized == TC_SYNC_POSITION) {
++        planner_type = 0;
++        *mode = TP_SCURVE_ACCEL_ERROR;
++    }
++
+     if(planner_type != 1){
+         // If the slowdown is not too great, use velocity ramping instead of trapezoidal velocity
+         // Also, don't ramp up for parabolic blends
+diff --git a/tests/motion/spindle-sync-scurve/README b/tests/motion/spindle-sync-scurve/README
+new file mode 100644
+index 0000000..2a5daaa
+--- /dev/null
++++ b/tests/motion/spindle-sync-scurve/README
+@@ -0,0 +1,9 @@
++Position-synchronized moves must not run through the jerk-limited planner.
++
++G33 and G33.1 track the spindle every cycle with a correction sized for an
++acceleration that changes at once. With PLANNER_TYPE = 1 the delay of the jerk
++limit made Z oscillate around the spindle, and Ruckig refused the zero velocity
++the tracking loop sometimes asks for ("invalid limits (v=0.000000, ...)").
++
++Checks, at servo rate, that Z runs smoothly during G33 and G33.1, that the
++message does not appear, and that an unsynchronized move is still jerk limited.
+diff --git a/tests/motion/spindle-sync-scurve/expected b/tests/motion/spindle-sync-scurve/expected
+new file mode 100644
+index 0000000..8c0382a
+--- /dev/null
++++ b/tests/motion/spindle-sync-scurve/expected
+@@ -0,0 +1 @@
++Completed successfully
+diff --git a/tests/motion/spindle-sync-scurve/sample.hal b/tests/motion/spindle-sync-scurve/sample.hal
+new file mode 100644
+index 0000000..06a5353
+--- /dev/null
++++ b/tests/motion/spindle-sync-scurve/sample.hal
+@@ -0,0 +1,10 @@
++# Sample Z against the spindle at the servo rate, see test-ui.py.
++loadrt sampler depth=8000 cfg=sff
++
++setp sampler.0.enable 0
++addf sampler.0 servo-thread
++
++net line-number  motion.program-line       => sampler.0.pin.0
++# spindle-pos is the net made by sim_spindle_encoder.hal
++net spindle-pos                            => sampler.0.pin.1
++net Zpos                                   => sampler.0.pin.2
+diff --git a/tests/motion/spindle-sync-scurve/sync.ngc b/tests/motion/spindle-sync-scurve/sync.ngc
+new file mode 100644
+index 0000000..46f9d3f
+--- /dev/null
++++ b/tests/motion/spindle-sync-scurve/sync.ngc
+@@ -0,0 +1,12 @@
++(A plain feed, a thread and a rigid tap with the S-curve planner on.)
++g21 g18 g90 g8
++s500 m3
++g4 p2 (let the simulated spindle reach speed)
++g94 g1 x10 z60 f1800
++g0 x10 z5
++g33 z-40 k1.5
++g0 x10 z5
++g33.1 z-20 k1.5
++g0 x10 z5
++m5
++m2
+diff --git a/tests/motion/spindle-sync-scurve/test-ui.py b/tests/motion/spindle-sync-scurve/test-ui.py
+new file mode 100755
+index 0000000..d60fd0a
+--- /dev/null
++++ b/tests/motion/spindle-sync-scurve/test-ui.py
+@@ -0,0 +1,159 @@
++#!/usr/bin/env python3
++#
++# Runs sync.ngc with PLANNER_TYPE = 1 and samples Z against the spindle, see README.
++
++import linuxcnc
++import linuxcnc_util
++import hal
++
++import os
++import sys
++import time
++
++GCODETIMEOUT = 120   # Max seconds for the gcode program to run
++
++PITCH = 1.5          # K word of the synchronized moves, mm/rev
++JERK = 30000.0       # [TRAJ]MAX_LINEAR_JERK, mm/s^3
++DT = 0.0005          # [EMCMOT]SERVO_PERIOD, s
++
++# line numbers in sync.ngc
++L_G1, L_G33, L_TAP = 5, 7, 9
++
++# sampler field order, see sample.hal
++LINE, REVS, ZPOS = range(3)
++
++VEL_RIPPLE_MAX = 1.0     # mm/s, Z velocity spread while tracking a steady spindle
++TRACKING_MAX = 0.01      # mm, spread of Z against the spindle mid move
++JERK_MARGIN = 3.0        # a trapezoidal G1 would exceed this by orders of magnitude
++
++failures = []
++
++
++def check(what, cond, detail=""):
++    print(("ok   " if cond else "FAIL ") + what + (": " + str(detail) if detail else ""))
++    if not cond:
++        failures.append(what)
++
++
++def moving_part(data, line):
++    """The samples of a motion line, without the rest after Z stopped."""
++    part = [d for d in data if d[LINE] == line]
++    while len(part) > 1 and part[-1][ZPOS] == part[-2][ZPOS]:
++        part.pop()
++    while len(part) > 1 and part[0][ZPOS] == part[1][ZPOS]:
++        part.pop(0)
++    return part
++
++
++def velocity_ripple(part):
++    """Spread of Z velocity in the middle of a move, averaged over 5 ms."""
++    mid = part[len(part) // 4: -(len(part) // 4)]
++    n = 10
++    vel = [(mid[i + n][ZPOS] - mid[i][ZPOS]) / (n * DT) for i in range(len(mid) - n)]
++    return max(vel) - min(vel)
++
++
++def tracking_span(part):
++    """Spread of Z against 'Z advances PITCH per revolution', mid move."""
++    mid = part[len(part) // 4: -(len(part) // 4)]
++    err = [m[ZPOS] + PITCH * m[REVS] for m in mid]
++    return max(err) - min(err)
++
++
++def max_jerk(part):
++    z = [p[ZPOS] for p in part]
++    return max(abs(z[i + 3] - 3 * z[i + 2] + 3 * z[i + 1] - z[i]) / DT ** 3
++               for i in range(len(z) - 3))
++
++
++ngcfile = None
++for i in range(1, len(sys.argv) - 1):
++    if sys.argv[i] == "-ngc":
++        ngcfile = sys.argv[i + 1]
++if not ngcfile or not os.path.exists(ngcfile):
++    print("Missing NGC-file; run with: test-ui.py -ngc ngcfile.ngc")
++    sys.exit(1)
++
++h = hal.component("python-ui")
++sampler = hal.stream(h, hal.sampler_base, "sff")
++h.ready()
++
++c = linuxcnc.command()
++s = linuxcnc.stat()
++e = linuxcnc.error_channel()
++
++l = linuxcnc_util.LinuxCNC(command=c, status=s, error=e)
++c.state(linuxcnc.STATE_ESTOP_RESET)
++c.state(linuxcnc.STATE_ON)
++c.home(-1)
++c.wait_complete()
++l.wait_for_home([1, 1, 1, 0, 0, 0, 0, 0, 0])
++
++c.mode(linuxcnc.MODE_AUTO)
++c.program_open(ngcfile)
++hal.set_p("sampler.0.enable", "1")
++c.auto(linuxcnc.AUTO_RUN, 1)
++
++samples = []
++messages = []
++
++
++def drain():
++    while sampler.readable:
++        samples.append(sampler.read())
++    err = e.poll()
++    if err:
++        messages.append(err[1])
++
++
++start = time.time()
++time.sleep(0.5)
++while True:
++    drain()
++    s.poll()
++    if s.interp_state == linuxcnc.INTERP_IDLE and s.queue == 0:
++        break
++    if time.time() - start > GCODETIMEOUT:
++        print("Timeout waiting for the program to finish")
++        sys.exit(1)
++    time.sleep(0.005)
++time.sleep(0.2)
++drain()
++hal.set_p("sampler.0.enable", "0")
++
++print("{} samples, overruns {}".format(len(samples), hal.get_value("sampler.0.overruns")))
++for m in messages[:5]:
++    print("message: " + m.strip())
++
++check("no Ruckig limit errors", not any("invalid limits" in m for m in messages),
++      "{} messages".format(len(messages)))
++check("no other errors", all("invalid limits" in m or "realtime delay" in m for m in messages))
++
++for name, line in (("G33", L_G33), ("G33.1", L_TAP)):
++    part = moving_part(samples, line)
++    if len(part) < 200:
++        check(name + " ran", False, "{} samples".format(len(part)))
++        continue
++    # the line of a rigid tap also holds the reversal and the retract
++    bottom = min(range(len(part)), key=lambda i: part[i][ZPOS])
++    part = part[:bottom]
++    ripple = velocity_ripple(part)
++    check("{} Z velocity ripple < {} mm/s".format(name, VEL_RIPPLE_MAX),
++          ripple < VEL_RIPPLE_MAX, "{:.3f} mm/s".format(ripple))
++    span = tracking_span(part)
++    check("{} Z tracks the spindle within {} mm".format(name, TRACKING_MAX),
++          span < TRACKING_MAX, "{:.4f} mm".format(span))
++
++part = moving_part(samples, L_G1)
++if len(part) < 200:
++    check("G1 ran", False, "{} samples".format(len(part)))
++else:
++    jerk = max_jerk(part)
++    check("G1 is still jerk limited", jerk < JERK_MARGIN * JERK, "{:.0f} mm/s^3".format(jerk))
++
++if failures:
++    print("Test Failed")
++    sys.exit(1)
++
++print("Completed successfully")
++sys.exit(0)
+diff --git a/tests/motion/spindle-sync-scurve/test.ini b/tests/motion/spindle-sync-scurve/test.ini
+new file mode 100644
+index 0000000..0721257
+--- /dev/null
++++ b/tests/motion/spindle-sync-scurve/test.ini
+@@ -0,0 +1,105 @@
++[EMC]
++DEBUG = 0
++VERSION = 1.1
++
++[DISPLAY]
++DISPLAY = ./test-ui.py -ngc ./sync.ngc
++
++[TASK]
++TASK = milltask
++CYCLE_TIME = 0.001
++
++[RS274NGC]
++PARAMETER_FILE = sim.var
++
++[EMCMOT]
++EMCMOT = motmod
++BASE_PERIOD = 0
++SERVO_PERIOD = 500000
++
++[HAL]
++HALFILE = LIB:core_sim.hal
++HALFILE = LIB:sim_spindle_encoder.hal
++HALFILE = ./sample.hal
++
++[TRAJ]
++PLANNER_TYPE = 1
++MAX_LINEAR_JERK = 30000
++NO_FORCE_HOMING = 1
++AXES = 3
++COORDINATES = X Y Z
++HOME = 0 0 0
++LINEAR_UNITS = mm
++ANGULAR_UNITS = degree
++DEFAULT_LINEAR_VELOCITY = 100
++MAX_LINEAR_VELOCITY = 500
++
++[KINS]
++KINEMATICS = trivkins
++JOINTS = 3
++
++[AXIS_X]
++MIN_LIMIT = -1000.0
++MAX_LIMIT = 1000.0
++MAX_VELOCITY = 500
++MAX_ACCELERATION = 1500
++MAX_JERK = 30000
++
++[JOINT_0]
++TYPE = LINEAR
++HOME = 0.000
++MAX_VELOCITY = 500
++MAX_ACCELERATION = 1500
++MAX_JERK = 30000
++BACKLASH = 0.000
++INPUT_SCALE = 4000
++OUTPUT_SCALE = 1.000
++MIN_LIMIT = -1000.0
++MAX_LIMIT = 1000.0
++FERROR = 1.0
++MIN_FERROR = 1.0
++HOME_SEQUENCE = 0
++
++[AXIS_Y]
++MIN_LIMIT = -1000.0
++MAX_LIMIT = 1000.0
++MAX_VELOCITY = 500
++MAX_ACCELERATION = 1500
++MAX_JERK = 30000
++
++[JOINT_1]
++TYPE = LINEAR
++HOME = 0.000
++MAX_VELOCITY = 500
++MAX_ACCELERATION = 1500
++MAX_JERK = 30000
++BACKLASH = 0.000
++INPUT_SCALE = 4000
++OUTPUT_SCALE = 1.000
++MIN_LIMIT = -1000.0
++MAX_LIMIT = 1000.0
++FERROR = 1.0
++MIN_FERROR = 1.0
++HOME_SEQUENCE = 0
++
++[AXIS_Z]
++MIN_LIMIT = -500.0
++MAX_LIMIT = 500.0
++MAX_VELOCITY = 500
++MAX_ACCELERATION = 1500
++MAX_JERK = 30000
++
++[JOINT_2]
++TYPE = LINEAR
++HOME = 0.0
++MAX_VELOCITY = 500
++MAX_ACCELERATION = 1500
++MAX_JERK = 30000
++BACKLASH = 0.000
++INPUT_SCALE = 4000
++OUTPUT_SCALE = 1.000
++MIN_LIMIT = -500.0
++MAX_LIMIT = 500.0
++FERROR = 1.0
++MIN_FERROR = 1.0
++HOME_SEQUENCE = 0
+diff --git a/tests/motion/spindle-sync-scurve/test.sh b/tests/motion/spindle-sync-scurve/test.sh
+new file mode 100755
+index 0000000..87a3bca
+--- /dev/null
++++ b/tests/motion/spindle-sync-scurve/test.sh
+@@ -0,0 +1,4 @@
++#!/bin/bash
++if linuxcnc -r test.ini; then
++    echo "Completed successfully" > result
++fi

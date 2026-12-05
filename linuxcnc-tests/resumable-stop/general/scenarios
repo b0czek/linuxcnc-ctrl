@@ -20,9 +20,17 @@ queued-feed-atspeed
 spindle-state
 resume-atspeed
 pause-starting
+pause-then-stop
 resume-s0
 pause-inflight-step
 trapezoidal:inflight-step-short
 system-command
 set-auto-stopped
 step-after-dwell-stop
+manual-spindle-starting
+manual-coolant-starting
+manual-while-stopped
+manual-spindle-off-stopping
+manual-spindle-reverse-stopping
+pause-dwell
+pause-step-empty-queue

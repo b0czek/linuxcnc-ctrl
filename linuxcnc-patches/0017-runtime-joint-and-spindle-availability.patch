@@ -50,7 +50,7 @@ other motion-logger tests.
  src/emc/nml_intf/emc_nml.hh                   |  29 +
  src/emc/nml_intf/emcops.cc                    |  10 +-
  src/emc/task/emctask.cc                       |   1 +
- src/emc/task/emctaskmain.cc                   | 308 +++++++++-
+ src/emc/task/emctaskmain.cc                   | 306 +++++++++-
  src/emc/task/task.hh                          |   1 +
  src/emc/task/taskintf.cc                      | 112 +++-
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  25 +
@@ -58,7 +58,7 @@ other motion-logger tests.
  .../basic/expected.builtin-startup.in         |  16 +-
  .../mountaindew/expected.motion-logger        |  11 +-
  .../expected.motion-logger.in                 |   9 +-
- 27 files changed, 1728 insertions(+), 104 deletions(-)
+ 27 files changed, 1726 insertions(+), 104 deletions(-)
 
 diff --git a/docs/src/config/ini-config.adoc b/docs/src/config/ini-config.adoc
 index 2d7a99e..e93f55a 100644
@@ -112,10 +112,10 @@ index 2d7a99e..e93f55a 100644
  [[sub:ini:sec:emcio]]
  === [EMCIO] Section(((INI File,Sections,[EMCIO] Section)))
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
-index 2131b07..08e75bd 100644
+index 10ee6ad..f02e07b 100644
 --- a/docs/src/config/python-interface.adoc
 +++ b/docs/src/config/python-interface.adoc
-@@ -220,7 +220,8 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+@@ -222,7 +222,8 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
    `HOLD_WAIT_NONE`, `HOLD_WAIT_HOMING` (a queued `G28.2`), `HOLD_WAIT_IO` (a
    tool change or other I/O command), `HOLD_WAIT_SYSTEM_COMMAND` (a user
    `M100`-`M199` program), `HOLD_WAIT_EXECUTOR` (a request started by an
@@ -125,7 +125,7 @@ index 2131b07..08e75bd 100644
  
  *interpreter_errcode*:: '(returns integer)' -
    current RS274NGC interpreter return code. One of
-@@ -455,6 +456,9 @@ print("Joint 1 homed: ", s.joint[1]["homed"])
+@@ -457,6 +458,9 @@ print("Joint 1 homed: ", s.joint[1]["homed"])
  
  For each joint, the following dictionary keys are available:
  
@@ -135,7 +135,7 @@ index 2131b07..08e75bd 100644
  *backlash*:: '(returns float)' -
    Backlash in machine units. configuration parameter, reflects `[JOINT___n__]BACKLASH`.
  
-@@ -529,6 +533,9 @@ For each joint, the following dictionary keys are available:
+@@ -531,6 +535,9 @@ For each joint, the following dictionary keys are available:
  [[sec:the-spindle-dictionary]]
  === The `spindle` dictionary
  
@@ -145,7 +145,7 @@ index 2131b07..08e75bd 100644
  *brake*:: '(returns integer)' -
    value of the spindle brake flag.
  
-@@ -774,6 +781,26 @@ c.tool_offset(toolno, z_offset,  x_offset, diameter, frontangle, backangle, orie
+@@ -779,6 +786,26 @@ c.tool_offset(toolno, z_offset,  x_offset, diameter, frontangle, backangle, orie
  `set_optional_stop(int)`::
    set optional stop on/off
  
@@ -368,10 +368,10 @@ index d780715..eba42b6 100755
  #
  # Integer checks also include a range check
 diff --git a/src/emc/motion-logger/motion-logger.c b/src/emc/motion-logger/motion-logger.c
-index 24d0fea..f5f508f 100644
+index 36b77e5..4c5da32 100644
 --- a/src/emc/motion-logger/motion-logger.c
 +++ b/src/emc/motion-logger/motion-logger.c
-@@ -639,6 +639,28 @@ int main(int argc, char* argv[]) {
+@@ -635,6 +635,28 @@ int main(int argc, char* argv[]) {
                  log_print("SET_SPINDLE_PARAMS, %.2e, %.2e, %.2e, %.2e\n", c->maxLimit, c->min_pos_speed, c->minLimit, c->max_neg_speed);
                  break;
  
@@ -414,7 +414,7 @@ index e814320..029af60 100644
          if (!motion_enable_flag)              { continue; }
          if (!hal_get_bool(axis_data->ajog_enable)) { continue; }
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index d919afb..c40dcb7 100644
+index 5a91505..b12691f 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
 @@ -80,6 +80,16 @@ extern int motion_num_spindles;
@@ -524,8 +524,8 @@ index d919afb..c40dcb7 100644
 +            availability_cancel(0);
  	    /* the override release is queued behind the cycle, drop it here */
  	    emcmotStatus->enables_new &= ~SS_LOCKED;
- 	    /* End a resumable Stop in every mode: one issued during a queued
-@@ -582,6 +662,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* End a hold in every mode: one issued during a queued G28.2 is
+@@ -578,6 +658,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		    }
  		}
  	    }
@@ -533,7 +533,7 @@ index d919afb..c40dcb7 100644
              SET_MOTION_ERROR_FLAG(0);
  	    /* clear joint errors (regardless of mode) */
  	    for (joint_num = 0; joint_num < ALL_JOINTS; joint_num++) {
-@@ -614,6 +695,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -610,6 +691,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    /* abort one joint number or axis number */
  	    /* can happen at any time */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "JOG_ABORT: %i", joint_num);
@@ -545,7 +545,7 @@ index d919afb..c40dcb7 100644
  	    if (GET_MOTION_TELEOP_FLAG()) {
  	        /* tell teleop planner to stop */
  	        if ((emcmotCommand->axis >= 0) && (emcmotCommand->axis < EMCMOT_MAX_AXIS)) {
-@@ -648,6 +734,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -644,6 +730,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_COORD:
@@ -556,7 +556,7 @@ index d919afb..c40dcb7 100644
  	    /* change the mode to coordinated axis motion */
  	    /* can be done at any time */
  	    /* this code doesn't actually make the transition, it merely
-@@ -670,6 +760,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -666,6 +756,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_TELEOP:
@@ -567,7 +567,7 @@ index d919afb..c40dcb7 100644
  	    rtapi_print_msg(RTAPI_MSG_DBG, "TELEOP");
              switch_to_teleop_mode();
  	    break;
-@@ -744,10 +838,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -740,10 +834,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	case EMCMOT_UPDATE_JOINT_HOMING_PARAMS:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "UPDATE_JOINT_HOMING_PARAMS");
  	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
@@ -586,7 +586,7 @@ index d919afb..c40dcb7 100644
  	    update_joint_homing_params(joint_num,
  	                               emcmotCommand->offset,
  	                               emcmotCommand->home,
-@@ -860,6 +961,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -856,6 +957,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
@@ -601,7 +601,7 @@ index d919afb..c40dcb7 100644
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -929,6 +1038,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -925,6 +1034,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
@@ -616,7 +616,7 @@ index d919afb..c40dcb7 100644
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -1009,6 +1126,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1005,6 +1122,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
@@ -631,7 +631,7 @@ index d919afb..c40dcb7 100644
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -1072,6 +1197,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1068,6 +1193,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_SET_SPINDLESYNC:
@@ -649,7 +649,7 @@ index d919afb..c40dcb7 100644
  		tpSetSpindleSync(&emcmotInternal->coord_tp, emcmotCommand->spindle, emcmotCommand->spindlesync, emcmotCommand->flags);
  		break;
  
-@@ -1512,6 +1648,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1484,6 +1620,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	       controller cycle (it *will* be honored) */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "DISABLE");
  	    emcmotInternal->enabling = 0;
@@ -657,7 +657,7 @@ index d919afb..c40dcb7 100644
  	    if (emcmotConfig->kinType == KINEMATICS_INVERSE_ONLY) {
  		emcmotInternal->teleoperating = 0;
  		emcmotInternal->coordinating = 0;
-@@ -1524,10 +1661,16 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1496,10 +1633,16 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    /* set the emcmotInternal->enabling flag to defer enable until
  	       controller cycle */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "ENABLE");
@@ -675,7 +675,7 @@ index d919afb..c40dcb7 100644
  		if (emcmotConfig->kinType == KINEMATICS_INVERSE_ONLY) {
  		    emcmotInternal->teleoperating = 0;
  		    emcmotInternal->coordinating = 0;
-@@ -1544,6 +1687,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1516,6 +1659,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (joint == 0) {
  		break;
  	    }
@@ -689,7 +689,7 @@ index d919afb..c40dcb7 100644
  	    SET_JOINT_ACTIVE_FLAG(joint, 1);
  	    break;
  
-@@ -1556,6 +1706,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1528,6 +1678,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (joint == 0) {
  		break;
  	    }
@@ -703,7 +703,7 @@ index d919afb..c40dcb7 100644
  	    SET_JOINT_ACTIVE_FLAG(joint, 0);
  	    break;
  
-@@ -1567,6 +1724,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1539,6 +1696,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    rtapi_print_msg(RTAPI_MSG_DBG, "JOINT_HOME");
  	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
  
@@ -718,7 +718,7 @@ index d919afb..c40dcb7 100644
  	    /* Normally homing requires free (joint) mode. The queued G28.2 path
  	     * (emctaskmain EMC_TASK_EXEC::WAITING_FOR_HOMING) dips motion into
  	     * FREE before issuing this command; while that transition is still
-@@ -1599,9 +1764,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1571,9 +1736,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (!GET_MOTION_ENABLE_FLAG()) {
  		break;
  	    }
@@ -736,7 +736,7 @@ index d919afb..c40dcb7 100644
  	    break;
  
  	case EMCMOT_JOINT_UNHOME:
-@@ -1615,6 +1788,26 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1587,6 +1760,26 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
                  return;
              }
  
@@ -763,7 +763,7 @@ index d919afb..c40dcb7 100644
              // For configs that require homing and have joints configured as VOLATILE_HOME
              // 'get_allhomed()' will change from TRUE to FALSE. If that happens we need to
              // switch motion mode to 'free'.
-@@ -1633,6 +1826,160 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1605,6 +1798,160 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  
              break;
  
@@ -924,7 +924,7 @@ index d919afb..c40dcb7 100644
  	case EMCMOT_CLEAR_PROBE_FLAGS:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "CLEAR_PROBE_FLAGS");
  	    emcmotStatus->probing = 0;
-@@ -1829,6 +2176,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1801,6 +2148,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -936,7 +936,7 @@ index d919afb..c40dcb7 100644
          for (n = s0; n<=s1; n++){
  
  	        if (hal_get_bool(emcmot_hal_data->spindle[n].spindle_orient))
-@@ -1934,8 +2286,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1906,8 +2258,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -950,7 +950,7 @@ index d919afb..c40dcb7 100644
  	        if (n > emcmotConfig->numSpindles){
                  rtapi_print_msg(RTAPI_MSG_ERR, "spindle number <%d> too high in M19",n);
                  break;
-@@ -1985,6 +2341,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1957,6 +2313,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -961,7 +961,7 @@ index d919afb..c40dcb7 100644
          for (n = s0; n<=s1; n++){
  	        if (emcmotStatus->spindle_status[n].speed > 0) {
  		    emcmotStatus->spindle_status[n].speed += emcmotStatus->spindle_status[n].increment;
-@@ -2009,6 +2369,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1981,6 +2341,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -972,7 +972,7 @@ index d919afb..c40dcb7 100644
          for (n = s0; n<=s1; n++){
              if (emcmotStatus->spindle_status[n].speed > emcmotStatus->spindle_status[n].increment) {
                  emcmotStatus->spindle_status[n].speed -= emcmotStatus->spindle_status[n].increment;
-@@ -2055,8 +2419,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2027,8 +2391,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -987,7 +987,7 @@ index d919afb..c40dcb7 100644
          }
  	    break;
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index f22ab9b..7f55169 100644
+index 3cabd5b..711beca 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -45,6 +45,9 @@ static int    switchkins_type = 0;
@@ -1893,10 +1893,10 @@ index 067711a..8993290 100644
  	joint->comp.entries = 0;
  	joint->comp.entry = &(joint->comp.array[0]);
 diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
-index ad391e1..bed4351 100644
+index 7afe4b3..a51371f 100644
 --- a/src/emc/motion/motion.h
 +++ b/src/emc/motion/motion.h
-@@ -180,6 +180,10 @@ extern "C" {
+@@ -179,6 +179,10 @@ extern "C" {
  
  	EMCMOT_SELECT_KINS_TYPE,        /* select the switchkins type (G12.1) */
          EMCMOT_SET_SPINDLE_PARAMS, /* One command to set all spindle params */
@@ -1907,7 +1907,7 @@ index ad391e1..bed4351 100644
  
      } cmd_code_t;
  
-@@ -280,6 +284,10 @@ extern "C" {
+@@ -279,6 +283,10 @@ extern "C" {
      int switchkins_type;        /* switchkins type requested by G12.1 */
      int g76_pass_id;       /* internal G76 pass ownership, zero otherwise */
      int g76_pass_clearance;/* 1: clearance retract, 2: approach endpoint */
@@ -1918,7 +1918,7 @@ index ad391e1..bed4351 100644
      } emcmot_command_t;
  
  /*! \todo FIXME - these packed bits might be replaced with chars
-@@ -360,7 +368,6 @@ Suggestion: Split this in to an Error and a Status flag register..
+@@ -359,7 +367,6 @@ Suggestion: Split this in to an Error and a Status flag register..
  #define EMCMOT_JOINT_MIN_HARD_LIMIT_BIT 0x0020
  #define EMCMOT_JOINT_FERROR_BIT         0x0040
  #define EMCMOT_JOINT_FAULT_BIT          0x0080
@@ -1926,7 +1926,7 @@ index ad391e1..bed4351 100644
  /*! \todo FIXME - the terms "teleop", "coord", and "free" are poorly
     documented.  This is my feeble attempt to understand exactly
     what they mean.
-@@ -428,6 +435,52 @@ Suggestion: Split this in to an Error and a Status flag register..
+@@ -427,6 +434,52 @@ Suggestion: Split this in to an Error and a Status flag register..
  	EMCMOT_ORIENT_FAULTED,
      } orient_state_t;
  
@@ -1979,7 +1979,7 @@ index ad391e1..bed4351 100644
  /* flags for enabling spindle scaling, feed scaling,
     adaptive feed, and feed hold */
  
-@@ -514,6 +567,7 @@ Suggestion: Split this in to an Error and a Status flag register..
+@@ -513,6 +566,7 @@ Suggestion: Split this in to an Error and a Status flag register..
  	EMCMOT_JOINT_FLAG flag;	/* see above for bit details */
      bool homed;
      bool homing;
@@ -1987,7 +1987,7 @@ index ad391e1..bed4351 100644
  
  	double pos_cmd;		/* commanded joint position */
  	double pos_fb;		/* position feedback, comp removed */
-@@ -564,6 +618,7 @@ Suggestion: Split this in to an Error and a Status flag register..
+@@ -563,6 +617,7 @@ Suggestion: Split this in to an Error and a Status flag register..
  	double home_search_vel;
  	int home_sequence;
  	double increment;
@@ -1995,7 +1995,7 @@ index ad391e1..bed4351 100644
      } spindle_status_t;
  
      typedef struct {
-@@ -691,6 +746,10 @@ Suggestion: Split this in to an Error and a Status flag register..
+@@ -690,6 +745,10 @@ Suggestion: Split this in to an Error and a Status flag register..
  			   Aggregate: stays true across the gap between
  			   HOME_SEQUENCE groups, when every joint's per-joint
  			   .homing flag is momentarily false. */
@@ -2006,7 +2006,7 @@ index ad391e1..bed4351 100644
  
  	int    switchkins_seq;  /* echoes the config counter once acted on */
  	int    switchkins_type; /* switchkins type now in force */
-@@ -790,6 +849,11 @@ typedef struct emcmot_internal_t {
+@@ -789,6 +848,11 @@ typedef struct emcmot_internal_t {
      int enabling;       /* starts up disabled */
      int coordinating;   /* starts up in free mode */
      int teleoperating;  /* starts up in free mode */
@@ -2019,7 +2019,7 @@ index ad391e1..bed4351 100644
                             move while overriding limits */
      TP_STRUCT coord_tp; /* coordinated mode planner */
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 61fa3b6..54d973c 100644
+index 0b6019c..483cad5 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -59,6 +59,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
@@ -2042,7 +2042,7 @@ index 61fa3b6..54d973c 100644
      case EMC_SPINDLE_ON_TYPE:
  	((EMC_SPINDLE_ON *) buffer)->update(cms);
  	break;
-@@ -376,6 +382,8 @@ const char *emc_symbol_lookup(uint32_t type)
+@@ -373,6 +379,8 @@ const char *emc_symbol_lookup(uint32_t type)
  	return "EMC_JOINT_HOME";
      case EMC_JOINT_UNHOME_TYPE:
  	return "EMC_JOINT_UNHOME";
@@ -2051,7 +2051,7 @@ index 61fa3b6..54d973c 100644
      case EMC_JOG_CONT_TYPE:
  	return "EMC_JOG_CONT";
      case EMC_JOG_INCR_TYPE:
-@@ -446,6 +454,8 @@ const char *emc_symbol_lookup(uint32_t type)
+@@ -443,6 +451,8 @@ const char *emc_symbol_lookup(uint32_t type)
  	return "EMC_SPINDLE_INCREASE";
      case EMC_SPINDLE_OFF_TYPE:
  	return "EMC_SPINDLE_OFF";
@@ -2060,7 +2060,7 @@ index 61fa3b6..54d973c 100644
      case EMC_SPINDLE_ON_TYPE:
  	return "EMC_SPINDLE_ON";
      case EMC_SPINDLE_SPEED_TYPE:
-@@ -705,6 +715,13 @@ void EMC_SPINDLE_CMD_MSG::update(CMS * cms)
+@@ -700,6 +710,13 @@ void EMC_SPINDLE_CMD_MSG::update(CMS * cms)
      cms->update(_spindle);
  }
  
@@ -2074,7 +2074,7 @@ index 61fa3b6..54d973c 100644
  /*
  *	NML/CMS Update function for EMC_TRAJ_DELAY
  *	Automatically generated by NML CodeGen Java Applet.
-@@ -1097,6 +1114,9 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
+@@ -1092,6 +1109,9 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
      cms->update(spindle_override_enabled);
      cms->update(at_speed);
      cms->update(homed);
@@ -2084,7 +2084,7 @@ index 61fa3b6..54d973c 100644
  }
  
  /*
-@@ -1349,6 +1369,15 @@ void EMC_JOINT_STAT::update(CMS * cms)
+@@ -1344,6 +1364,15 @@ void EMC_JOINT_STAT::update(CMS * cms)
      cms->update(minHardLimit);
      cms->update(maxHardLimit);
      cms->update(overrideLimits);
@@ -2101,7 +2101,7 @@ index 61fa3b6..54d973c 100644
  
  /*
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index 67c8d34..94d6a19 100644
+index a19f213..b3dba7a 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
 @@ -74,6 +74,7 @@ struct PM_CARTESIAN;
@@ -2112,7 +2112,7 @@ index 67c8d34..94d6a19 100644
  
  #define EMC_JOINT_STAT_TYPE                          ((NMLTYPE) 198)
  #define EMC_AXIS_STAT_TYPE                           ((NMLTYPE) 199)
-@@ -181,6 +182,7 @@ struct PM_CARTESIAN;
+@@ -180,6 +181,7 @@ struct PM_CARTESIAN;
  #define EMC_SPINDLE_SPEED_TYPE                       ((NMLTYPE) 1316)
  #define EMC_SPINDLE_ORIENT_TYPE                      ((NMLTYPE) 1317)
  #define EMC_SPINDLE_WAIT_ORIENT_COMPLETE_TYPE        ((NMLTYPE) 1318)
@@ -2120,7 +2120,7 @@ index 67c8d34..94d6a19 100644
  
  #define EMC_SPINDLE_STAT_TYPE                        ((NMLTYPE) 1399)
  
-@@ -248,7 +250,8 @@ enum class EMC_TASK_HOLD_WAIT {
+@@ -247,7 +249,8 @@ enum class EMC_TASK_HOLD_WAIT {
      HOMING = 1,		// a queued G28.2 homing cycle
      IO = 2,		// a tool change or other I/O controller command
      SYSTEM_COMMAND = 3,	// a user M100-M199 program
@@ -2130,7 +2130,7 @@ index 67c8d34..94d6a19 100644
  };
  
  // types for motion control
-@@ -342,6 +345,11 @@ extern int emcJointSetMaxAcceleration(int joint, double acc);
+@@ -341,6 +344,11 @@ extern int emcJointSetMaxAcceleration(int joint, double acc);
  extern int emcJointInit(int joint);
  extern int emcJointHalt(int joint);
  extern int emcJointHome(int joint);
@@ -2142,7 +2142,7 @@ index 67c8d34..94d6a19 100644
  extern int emcJointUnhome(int joint);
  extern int emcJointActivate(int joint);
  extern int emcJointDeactivate(int joint);
-@@ -354,6 +362,10 @@ extern int emcJogAbs(int nr, double pos, double vel, int jjogmode);
+@@ -353,6 +361,10 @@ extern int emcJogAbs(int nr, double pos, double vel, int jjogmode);
  
  
  extern int emcJointUpdate(EMC_JOINT_STAT stat[], int numJoints);
@@ -2153,7 +2153,7 @@ index 67c8d34..94d6a19 100644
  
  extern int emcJointSetMaxJerk(int joint, double jerk);
  
-@@ -483,6 +495,11 @@ extern int emcSpindleBrakeRelease(int spindle);
+@@ -481,6 +493,11 @@ extern int emcSpindleBrakeRelease(int spindle);
  extern int emcSpindleBrakeEngage(int spindle);
  
  extern int emcSpindleUpdate(EMC_SPINDLE_STAT stat[], int num_spindles);
@@ -2166,7 +2166,7 @@ index 67c8d34..94d6a19 100644
  // implementation functions for EMC_COOLANT types
  
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index e4a04b1..feab3fb 100644
+index 7d4e3eb..c4f9417 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
 @@ -356,6 +356,17 @@ class EMC_JOINT_UNHOME:public EMC_JOINT_CMD_MSG {
@@ -2197,7 +2197,7 @@ index e4a04b1..feab3fb 100644
  };
  
  // declarations for EMC_TRAJ classes
-@@ -1190,6 +1204,9 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+@@ -1181,6 +1195,9 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
      bool spindle_override_enabled;
      bool at_speed;
      bool homed;
@@ -2207,7 +2207,7 @@ index e4a04b1..feab3fb 100644
  };
  
  class EMC_MOTION_STAT:public EMC_MOTION_STAT_MSG {
-@@ -2002,6 +2019,18 @@ class EMC_SPINDLE_OFF:public EMC_SPINDLE_CMD_MSG {
+@@ -1993,6 +2010,18 @@ class EMC_SPINDLE_OFF:public EMC_SPINDLE_CMD_MSG {
      int wait_for_spindle_at_speed; // wait for at-speed (spindle stopped) before next feed
  };
  
@@ -2267,10 +2267,10 @@ index d2634e9..f889dd3 100644
  
      // clear out the pending command
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index fd0335e..900c430 100644
+index 030bb81..3f86aad 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -171,6 +171,61 @@ volatile int done;
+@@ -174,6 +174,61 @@ volatile int done;
  static int emctask_shutdown(void);
  extern void backtrace(int signo);
  int _task = 1; // control preview behaviour when remapping
@@ -2332,7 +2332,7 @@ index fd0335e..900c430 100644
  static int joints = 0;
  uint64_t task_beat = 0;  // Task's main loop heartbeat counter
  
-@@ -182,8 +237,13 @@ extern void setup_signal_handlers(); // backtrace, gdb-in-new-window supportx
+@@ -185,8 +240,13 @@ extern void setup_signal_handlers(); // backtrace, gdb-in-new-window supportx
  
  int all_homed(void) {
      for (int i = 0; i < emcStatus->motion.traj.joints; i++) {
@@ -2348,7 +2348,7 @@ index fd0335e..900c430 100644
      }
      return 1;
  }
-@@ -436,21 +496,27 @@ static EMC_TRAJ_SET_SPINDLESYNC *emcTrajSetSpindlesyncMsg;
+@@ -439,21 +499,27 @@ static EMC_TRAJ_SET_SPINDLESYNC *emcTrajSetSpindlesyncMsg;
  // per-channel-homing problem.
  static int homingWaitJoint = -1;         // joint (-1 = all) we're waiting on
  static bool homingWaiting = false;       // true while EMC_TASK_EXEC::WAITING_FOR_HOMING is active
@@ -2380,7 +2380,7 @@ index fd0335e..900c430 100644
  // True only while emcTaskExecute() is issuing a command taken off the
  // interp_list. emcTaskIssueCommand() serves both that queued path and the
  // immediate commands emcTaskPlan() sends straight through (the GUI's Home
-@@ -462,6 +528,19 @@ static EMC_TASK_MODE homingPriorTaskMode = EMC_TASK_MODE::MANUAL;
+@@ -465,6 +531,19 @@ static EMC_TASK_MODE homingPriorTaskMode = EMC_TASK_MODE::MANUAL;
  // an immediate home keeps its original pass-through behaviour.
  static bool issuingQueuedCommand = false;
  
@@ -2400,7 +2400,7 @@ index fd0335e..900c430 100644
  static EMC_SPINDLE_SPEED *spindle_speed_msg;
  static EMC_SPINDLE_ORIENT *spindle_orient_msg;
  static EMC_SPINDLE_WAIT_ORIENT_COMPLETE *wait_spindle_orient_complete_msg;
-@@ -951,6 +1030,13 @@ static bool emcTaskArmSingleStep()
+@@ -984,6 +1063,13 @@ static bool emcTaskArmSingleStep()
      return true;
  }
  
@@ -2414,7 +2414,7 @@ index fd0335e..900c430 100644
  static void emcTaskStopClear()
  {
      bool was_active = emcStatus &&
-@@ -1063,6 +1149,19 @@ static EMC_TASK_HOLD_WAIT emcTaskHoldWait()
+@@ -1149,6 +1235,19 @@ static EMC_TASK_HOLD_WAIT emcTaskHoldWait()
      if (emcStatus->io.status == RCS_STATUS::EXEC) {
          return EMC_TASK_HOLD_WAIT::IO;
      }
@@ -2434,7 +2434,7 @@ index fd0335e..900c430 100644
      return EMC_TASK_HOLD_WAIT::NONE;
  }
  
-@@ -1210,6 +1309,31 @@ static int emcTaskPlan(void)
+@@ -1321,6 +1420,30 @@ static int emcTaskPlan(void)
          return emcTaskIssueCommand(emcCommand);
      }
  
@@ -2445,7 +2445,6 @@ index fd0335e..900c430 100644
 +            emcStatus->task.interpState != EMC_TASK_INTERP::IDLE ||
 +            emcStatus->task.execState != EMC_TASK_EXEC::DONE ||
 +            emcStatus->task.task_paused ||
-+            emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE ||
 +            emcTaskCommand || interp_list.len() || mdi_execute_queue.len() ||
 +            mdi_execute_wait || mdi_execute_next || mdi_execute_level >= 0 ||
 +            emcTaskPlanIsWait() ||
@@ -2466,8 +2465,8 @@ index fd0335e..900c430 100644
      if (emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE &&
              (type == EMC_TASK_PLAN_RUN_TYPE ||
               type == EMC_TASK_PLAN_RESUME_TYPE ||
-@@ -1233,6 +1357,36 @@ static int emcTaskPlan(void)
-         return 0;
+@@ -1344,6 +1467,36 @@ static int emcTaskPlan(void)
+         return -1;
      }
  
 +    if (availability_pending.active) {
@@ -2503,7 +2502,7 @@ index fd0335e..900c430 100644
      // handle any new command
      switch (emcStatus->task.state) {
      case EMC_TASK_STATE::OFF:
-@@ -1745,9 +1899,7 @@ static int emcTaskPlan(void)
+@@ -1852,9 +2005,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -2514,7 +2513,7 @@ index fd0335e..900c430 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -2013,6 +2165,8 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
+@@ -2119,6 +2270,8 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
      case EMC_TRAJ_CLEAR_PROBE_TRIPPED_FLAG_TYPE:	// and this
      case EMC_AUX_INPUT_WAIT_TYPE:
      case EMC_SPINDLE_WAIT_ORIENT_COMPLETE_TYPE:
@@ -2523,7 +2522,7 @@ index fd0335e..900c430 100644
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
  
-@@ -2219,10 +2373,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2325,10 +2478,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		emcTrajSetMode(EMC_TRAJ_MODE::FREE);
  	    }
  	    homingWaitJoint = target_joint;
@@ -2536,7 +2535,7 @@ index fd0335e..900c430 100644
  	    if (retval != 0) {
  		// emcJointHome() rejected the request outright (e.g. an
  		// invalid joint number) -- homing will never start, so the
-@@ -2232,9 +2388,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2338,9 +2493,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		// from it) stays stuck at FREE/MANUAL until the operator
  		// manually cycles mode again.
  		homingWaiting = false;
@@ -2547,7 +2546,7 @@ index fd0335e..900c430 100644
  	    }
  	}
  	break;
-@@ -2248,6 +2402,24 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2354,6 +2507,24 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	retval = emcJointUnhome(unhome_msg->joint);
  	break;
  
@@ -2572,7 +2571,7 @@ index fd0335e..900c430 100644
      case EMC_JOG_CONT_TYPE:
  	jog_cont_msg = reinterpret_cast<EMC_JOG_CONT *>(cmd);
  	retval = emcJogCont(jog_cont_msg->joint_or_axis,
-@@ -2615,6 +2787,26 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2719,6 +2890,26 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	retval = emcSpindleOff(spindle_off_msg->spindle, spindle_off_msg->wait_for_spindle_at_speed);
  	break;
  
@@ -2599,7 +2598,7 @@ index fd0335e..900c430 100644
      case EMC_SPINDLE_BRAKE_RELEASE_TYPE:
      spindle_brake_release_msg = reinterpret_cast<EMC_SPINDLE_BRAKE_RELEASE *>(cmd);
  	retval = emcSpindleBrakeRelease(spindle_brake_release_msg->spindle);
-@@ -3074,7 +3266,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -3174,7 +3365,14 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	break;
  
      case EMC_TASK_PLAN_SYNCH_TYPE:
@@ -2614,7 +2613,7 @@ index fd0335e..900c430 100644
  	if (retval > INTERP_MIN_ERROR) {
  	    retval = -1;
  	}
-@@ -3189,6 +3388,11 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3289,6 +3487,11 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
  	return EMC_TASK_EXEC::DONE;
  	break;
  
@@ -2626,7 +2625,7 @@ index fd0335e..900c430 100644
      case EMC_TASK_PLAN_RUN_TYPE:
      case EMC_TASK_PLAN_PAUSE_TYPE:
      case EMC_TASK_PLAN_END_TYPE:
-@@ -3271,6 +3475,12 @@ static int emcTaskExecute(void)
+@@ -3371,6 +3574,12 @@ static int emcTaskExecute(void)
      int status;			// status of child from EMC_SYSTEM_CMD
      pid_t pid;			// pid returned from waitpid()
  
@@ -2639,7 +2638,7 @@ index fd0335e..900c430 100644
      // first check for an abandoned system command and abort it
      if (emcSystemCmdPid != 0 &&
  	emcStatus->task.execState !=
-@@ -3399,11 +3609,59 @@ static int emcTaskExecute(void)
+@@ -3495,11 +3704,58 @@ static int emcTaskExecute(void)
  	break;
  
      case EMC_TASK_EXEC::WAITING_FOR_MOTION:
@@ -2652,8 +2651,7 @@ index fd0335e..900c430 100644
 +                    EMCMOT_AVAILABILITY_HOMING) {
 +                // Like a queued G28.2, the home does not start while the
 +                // program is paused or stopped; it starts after Resume.
-+                if (emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED ||
-+                    emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE)
++                if (emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED)
 +                    break;
 +                // Acquisition homes an unhomed joint through the queued G28.2
 +                // home cycle: FREE dip, WAITING_FOR_HOMING, mode restore.
@@ -2699,7 +2697,7 @@ index fd0335e..900c430 100644
  	    emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  	    emcTaskEager = 1;
  	}
-@@ -3531,12 +3789,17 @@ static int emcTaskExecute(void)
+@@ -3627,12 +3883,17 @@ static int emcTaskExecute(void)
  		homingStarted = true;
  		break; // still running; no timeout once started (see HOMING_START_TIMEOUT comment)
  	    }
@@ -2722,7 +2720,7 @@ index fd0335e..900c430 100644
  		// HOMING_START_TIMEOUT before concluding it was rejected.
  		if (etime() - homingIssueTime < HOMING_START_TIMEOUT) {
  		    break;
-@@ -3548,11 +3811,8 @@ static int emcTaskExecute(void)
+@@ -3644,11 +3905,8 @@ static int emcTaskExecute(void)
  		emcTaskEager = 1;
  		homingWaiting = false;
  		// Nothing physically moved, so it's safe to restore the
@@ -2736,7 +2734,7 @@ index fd0335e..900c430 100644
  		break;
  	    }
  	    // It ran and has now stopped; did it reach the expected end state?
-@@ -3618,7 +3878,9 @@ static int emcTaskExecute(void)
+@@ -3714,7 +3972,9 @@ static int emcTaskExecute(void)
  				    "coordinated motion until every joint is homed"));
  		emcStatus->task.execState = EMC_TASK_EXEC::ERROR;
  	    } else if (success) {
@@ -2760,7 +2758,7 @@ index ea3bdc8..4a7089e 100644
  int emcTaskSetState(EMC_TASK_STATE state);
  int emcTaskPlanInit();
 diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
-index aa63ab4..27418ce 100644
+index 6ecd6a4..903d850 100644
 --- a/src/emc/task/taskintf.cc
 +++ b/src/emc/task/taskintf.cc
 @@ -799,6 +799,9 @@ int emcJointOverrideLimits(int joint)
@@ -2839,7 +2837,7 @@ index aa63ab4..27418ce 100644
  // EMC_TRAJ functions
  
  int emcTrajSetJoints(int joints)
-@@ -1918,9 +1964,11 @@ int emcMotionInit()
+@@ -1911,9 +1957,11 @@ int emcMotionInit()
  
  int emcMotionHalt()
  {
@@ -2852,7 +2850,7 @@ index aa63ab4..27418ce 100644
      r1 = -1;
      for (t = 0; t < EMCMOT_MAX_JOINTS; t++) {
  	if (0 == emcJointHalt(t)) {
-@@ -1933,7 +1981,7 @@ int emcMotionHalt()
+@@ -1926,7 +1974,7 @@ int emcMotionHalt()
      r4 = emcPositionSave();
      r5 = ini_hal_exit();
  
@@ -2861,7 +2859,7 @@ index aa63ab4..27418ce 100644
  }
  
  int emcMotionAbort()
-@@ -1943,6 +1991,8 @@ int emcMotionAbort()
+@@ -1936,6 +1984,8 @@ int emcMotionAbort()
      int r3 = 0;
      int t;
  
@@ -2870,7 +2868,7 @@ index aa63ab4..27418ce 100644
      r1 = -1;
      for (t = 0; t < EMCMOT_MAX_JOINTS; t++) {
  	if (0 == emcJogAbort(t)) {
-@@ -1950,8 +2000,6 @@ int emcMotionAbort()
+@@ -1943,8 +1993,6 @@ int emcMotionAbort()
  	}
      }
  
@@ -2879,7 +2877,7 @@ index aa63ab4..27418ce 100644
      return (r1 == 0 && r2 == 0 && r3 == 0) ? 0 : -1;
  }
  
-@@ -2195,10 +2243,42 @@ int emcSpindleUpdate(EMC_SPINDLE_STAT stat[], int num_spindles){
+@@ -2188,10 +2236,42 @@ int emcSpindleUpdate(EMC_SPINDLE_STAT stat[], int num_spindles){
  		stat[s].css_factor = emcmotStatus.spindle_status[s].css_factor;
  		stat[s].css_xoffset = emcmotStatus.spindle_status[s].xoffset;
  		stat[s].at_speed = emcmotStatus.spindle_status[s].at_speed;
@@ -2922,7 +2920,7 @@ index aa63ab4..27418ce 100644
  int emcMotionUpdate(EMC_MOTION_STAT * stat)
  {
      int r1, r2, r3, r4;
-@@ -2280,6 +2360,7 @@ int emcMotionUpdate(EMC_MOTION_STAT * stat)
+@@ -2273,6 +2353,7 @@ int emcMotionUpdate(EMC_MOTION_STAT * stat)
  
      stat->jogging_active = emcmotStatus.jogging_active;
      stat->homing_active = emcmotStatus.homing_active;
@@ -2930,7 +2928,7 @@ index aa63ab4..27418ce 100644
      stat->numExtraJoints = emcmotStatus.numExtraJoints;
  
      // set the status flag
-@@ -2288,6 +2369,18 @@ int emcMotionUpdate(EMC_MOTION_STAT * stat)
+@@ -2281,6 +2362,18 @@ int emcMotionUpdate(EMC_MOTION_STAT * stat)
  
      // FIXME-AJ: joints not axes
      for (joint = 0; joint < stat->traj.joints; joint++) {
@@ -2949,7 +2947,7 @@ index aa63ab4..27418ce 100644
  	if (stat->joint[joint].status == RCS_STATUS::ERROR) {
  	    error = 1;
  	    break;
-@@ -2297,6 +2390,15 @@ int emcMotionUpdate(EMC_MOTION_STAT * stat)
+@@ -2290,6 +2383,15 @@ int emcMotionUpdate(EMC_MOTION_STAT * stat)
  	    break;
  	}
      }

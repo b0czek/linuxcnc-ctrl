@@ -3,25 +3,32 @@ From: Dariusz <dariusz@localhost>
 Date: Mon, 17 Aug 2026 22:08:20 +0200
 Subject: [PATCH] linuxcnc: clear G76 passes safely on Stop and Step
 
-Give each generated G76 pass an internal identity spanning its safe approach, synchronized cut, and exact clearance retract. Stop latches the active pass and finishes only its marked retract, including when the target arrives after the cut or the request crosses the cut/retract handoff.
+Give each generated G76 pass an internal identity spanning its safe approach, synchronized cut, and exact clearance retract. A hold (Pause, or the hold of a resumable Stop) latches the active pass and finishes only its marked retract, including when the target arrives after the cut or the request crosses the cut/retract handoff.
 
 Split Single Step into two internal units per pass: return to the pass start while remaining at safe clearance, followed by the infeed, synchronized thread, and clearance retract together. Teach motion-level Step to preserve those same boundaries when later passes were already queued by AUTO_RUN, while ordinary unmarked motion retains source-line stepping.
 
 Preserve pass ownership on synthetic blend arcs, make marked clearance endpoints non-blendable, reset pass-step state on abort and mode changes, and extend resumable-stop coverage to cylindrical and tapered Stop-to-Step handoffs, exit tapers, arc blending, deterministic cut/retract timing, and two-step safe-approach/thread-clearance sequencing.
 
-Ported onto v2.10.0-pre2 and the ported resumable Stop, which tracks a
-finishing position-synchronized run with stop_sync_run and decides every
-hold with tpStopHolds(). stop_tc returns only as the G76 clearance target:
-tpStopHolds() holds nothing while that target is pending, an ordinary G33
-or rigid tap keeps the stop_sync_run boundary, and a not-yet-active chained
-G76 cut that continues the current synchronization also latches its pass.
+Planner: tpPause() keeps the established ABI and picks tpStop() (the hold)
+or, with emcmotStatus->stepping set by EMCMOT_STEP, tpStep(). The hold
+binds stop_tc to the pass's marked clearance retract; tpHolds() holds
+nothing while that target is pending, an ordinary G33 or rigid tap keeps
+the stop_sync_run boundary, and a not-yet-active chained G76 cut that
+continues the current synchronization also latches its pass. A Step that
+reached its target holds there without latching anything. tpClearStep()
+and tpClearHoldTargets() are the one place that forgets step and hold
+targets (tpClear, tpResume, tpStop, tpStep, tpAbort); command.c and
+control.c only set emcmotStatus->stepping and call tpPause(). Alternate
+planners leave step_target_pending clear, and motion falls back to
+source-line stepping. Pause clears an armed Step.
+
 Upstream now holds the spindle override for the whole G76 cycle; the lock
 is issued inside the first pass so that the first Single Step unit is still
-the safe approach. The in-flight Single Step scenarios move to the patch
+the safe approach. The in-flight Single Step scenarios are in the patch
 that adds in-flight stepping.
 ---
  docs/src/gcode/g-code.adoc         |  15 +++
- src/emc/motion/command.c           |  34 ++++-
+ src/emc/motion/command.c           |  25 +++-
  src/emc/motion/control.c           |  25 +++-
  src/emc/motion/motion.h            |   2 +
  src/emc/nml_intf/canon.hh          |   8 ++
@@ -35,18 +42,18 @@ that adds in-flight stepping.
  src/emc/sai/saicanon.cc            |   6 +
  src/emc/task/emccanon.cc           |  63 ++++++++-
  src/emc/task/emctask.cc            |   4 +-
- src/emc/task/emctaskmain.cc        |  74 ++++++++---
+ src/emc/task/emctaskmain.cc        |  84 +++++++++---
  src/emc/task/task.hh               |   2 +-
  src/emc/task/taskintf.cc           |   5 +-
  src/emc/tp/tc_types.h              |   2 +
- src/emc/tp/tp.c                    | 204 +++++++++++++++++++++++++++--
+ src/emc/tp/tp.c                    | 202 ++++++++++++++++++++++++++---
  src/emc/tp/tp.h                    |   3 +-
  src/emc/tp/tp_types.h              |  16 ++-
  tests/interp/compile/use-rs274.cc  |   5 +
- 23 files changed, 497 insertions(+), 51 deletions(-)
+ 23 files changed, 484 insertions(+), 63 deletions(-)
 
 diff --git a/docs/src/gcode/g-code.adoc b/docs/src/gcode/g-code.adoc
-index 6f196b6..3b3d18c 100644
+index 6f196b6..c807138 100644
 --- a/docs/src/gcode/g-code.adoc
 +++ b/docs/src/gcode/g-code.adoc
 @@ -2309,6 +2309,21 @@ pass, so a relief groove will be required at the entry unless the
@@ -62,9 +69,9 @@ index 6f196b6..3b3d18c 100644
 +non-blendable endpoints while stepping, so motion reaches zero velocity at
 +both boundaries.
 +
-+When resumable Stop is enabled, a Stop requested during a G76 cut or its
-+immediate clearance retract completes that explicitly marked retract before
-+stopping. A later rapid outside the G76 pass is not part of this safe boundary.
++A Pause or Stop requested during a G76 cut or its immediate clearance retract
++completes that explicitly marked retract before holding. A later rapid outside
++the G76 pass is not part of this safe boundary.
 +If later passes were already queued by `AUTO_RUN`, subsequent Single Steps
 +still alternate between one approach and its synchronized cut plus clearance.
 +
@@ -72,20 +79,10 @@ index 6f196b6..3b3d18c 100644
  spindle speed and will be a <<gcode:g0,rapid move>>. With a slow spindle,
  the exit move might take only a small fraction of a revolution. If the
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index 35cf0db..a8e8ae3 100644
+index 06542ad..ad63931 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
-@@ -545,6 +545,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
- 	    }
- 	    emcmotInternal->coord_tp.stopping = 0;
- 	    emcmotInternal->coord_tp.stop_sync_run = 0;
-+	    emcmotInternal->coord_tp.stop_tc = 0;
-+	    emcmotInternal->coord_tp.stop_target_pending = 0;
-+	    emcmotInternal->coord_tp.stop_pass_id = 0;
- 	    emcmotStatus->stopped = 0;
- 	    /* check for coord or free space motion active */
- 	    if (GET_MOTION_TELEOP_FLAG()) {
-@@ -1113,7 +1116,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1112,7 +1112,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  					emcmotStatus->enables_new,
  					issue_atspeed,
  					emcmotCommand->turn,
@@ -96,29 +93,17 @@ index 35cf0db..a8e8ae3 100644
          //KLUDGE ignore zero length line
          if (res_addline < 0) {
              reportError(_("can't add linear move at line %d, error code %d"),
-@@ -1335,8 +1340,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
- 
- 	case EMCMOT_STOP:
- 	    rtapi_print_msg(RTAPI_MSG_DBG, "STOP");
+@@ -1328,6 +1330,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* pause the motion */
+ 	    /* can happen at any time */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "PAUSE");
++	    /* Pause overrides an armed Step: with stepping clear, tpPause()
++	       holds instead of re-arming the Step. */
 +	    emcmotStatus->stepping = 0;
- 	    emcmotInternal->coord_tp.stopping = 1;
- 	    emcmotInternal->coord_tp.stop_sync_run = 0;
-+	    emcmotInternal->coord_tp.stop_tc = 0;
-+	    emcmotInternal->coord_tp.stop_target_pending = 0;
-+	    emcmotInternal->coord_tp.stop_pass_id = 0;
+ 	    emcmotStatus->stopped = 0;
  	    tpPause(&emcmotInternal->coord_tp);
  	    emcmotStatus->paused = 1;
- 	    emcmotStatus->stopped = 0;
-@@ -1363,19 +1372,32 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
- 	    emcmotStatus->stepping = 0;
- 	    emcmotInternal->coord_tp.stopping = 0;
- 	    emcmotInternal->coord_tp.stop_sync_run = 0;
-+	    emcmotInternal->coord_tp.stop_tc = 0;
-+	    emcmotInternal->coord_tp.stop_target_pending = 0;
-+	    emcmotInternal->coord_tp.stop_pass_id = 0;
- 	    tpResume(&emcmotInternal->coord_tp);
- 	    emcmotStatus->paused = 0;
- 	    emcmotStatus->stopped = 0;
+@@ -1358,13 +1363,21 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_STEP:
@@ -130,22 +115,20 @@ index 35cf0db..a8e8ae3 100644
 -                emcmotInternal->idForStep = emcmotStatus->id;
 +                TP_STRUCT *tp = &emcmotInternal->coord_tp;
 +                tpResume(tp);
++                /* With stepping set, the default planner's tpPause() arms
++                   a G76 pass target. Otherwise resume and step until the
++                   source line changes. */
                  emcmotStatus->stepping = 1;
 -                tpResume(&emcmotInternal->coord_tp);
-+                tp->stepping_to_pass_clearance = 1;
-+                tp->step_target_pending = 0;
 +                tpPause(tp);
 +                if (!tp->step_target_pending) {
-+                    tp->step_tc = 0;
-+                    tp->step_pass_id = 0;
-+                    tp->stepping_to_pass_clearance = 0;
 +                    emcmotInternal->idForStep = emcmotStatus->id;
 +                    tpResume(tp);
 +                }
                  emcmotStatus->paused = 1;
              } else {
  		reportError(_("MOTION: can't STEP while already executing"));
-@@ -1665,7 +1687,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1654,7 +1667,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  				emcmotStatus->enables_new,
  				issue_atspeed,
  				-1,
@@ -157,26 +140,27 @@ index 35cf0db..a8e8ae3 100644
  		emcmotStatus->commandStatus = EMCMOT_COMMAND_BAD_EXEC;
  		tpAbort(&emcmotInternal->coord_tp);
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index ccd0f34..e347bf1 100644
+index 5c6a6d2..b75a21b 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
-@@ -2083,10 +2083,13 @@ static void output_to_hal(void)
+@@ -2083,11 +2083,13 @@ static void output_to_hal(void)
       * Alternate trajectory planners only provide the established tpPause()
-      * interface.  Treat a completed fallback pause as a completed Stop.  The
-      * default planner sets stop_sync_run while a position-synchronized run
--     * must finish, so do not complete Stop at an intermediate zero velocity
--     * in that case, such as an exact-stop boundary between two G33 moves.
-+     * must finish, and latches stop_target_pending while a G76 pass must
-+     * reach its marked clearance, so do not complete Stop at an intermediate
-+     * zero velocity in either case, such as an exact-stop boundary between
-+     * two G33 moves.
+      * interface and do not report when their hold has come to rest; do it
+      * for them.  The default planner sets stop_sync_run while a
+-     * position-synchronized run must finish, so do not report rest at an
+-     * intermediate zero velocity in that case, such as an exact-stop boundary
+-     * between two G33 moves.
++     * position-synchronized run must finish, and latches stop_target_pending
++     * while a G76 pass must reach its marked clearance, so do not report rest
++     * at an intermediate zero velocity in either case, such as an exact-stop
++     * boundary between two G33 moves.
       */
-     if (emcmotInternal->coord_tp.stopping &&
+     if (emcmotInternal->coord_tp.pausing &&
 +            !emcmotInternal->coord_tp.stop_target_pending &&
              !emcmotInternal->coord_tp.stop_sync_run &&
              fabs(emcmotStatus->current_vel) < TP_VEL_EPSILON) {
          emcmotStatus->stopped = 1;
-@@ -2314,10 +2317,20 @@ static void update_status(void)
+@@ -2315,10 +2317,19 @@ static void update_status(void)
      /* check to see if we should pause in order to implement
         single emcmotStatus->stepping */
  
@@ -186,26 +170,25 @@ index ccd0f34..e347bf1 100644
 -      emcmotStatus->paused = 1;
 +    if (emcmotStatus->stepping) {
 +        TP_STRUCT *tp = &emcmotInternal->coord_tp;
-+        bool pass_step_done = tp->stepping_to_pass_clearance &&
++        bool pass_step_done = tp->stepping_to_motion_target &&
 +            !tp->step_target_pending;
-+        bool line_step_done = !tp->stepping_to_pass_clearance &&
++        bool line_step_done = !tp->stepping_to_motion_target &&
 +            emcmotInternal->idForStep != emcmotStatus->id;
 +        if (pass_step_done || line_step_done) {
-+            tp->step_tc = 0;
-+            tp->step_pass_id = 0;
-+            tp->stepping_to_pass_clearance = 0;
-+            tpPause(tp);
++            /* With stepping clear, tpPause() holds at the Step target and
++               forgets the Step. */
 +            emcmotStatus->stepping = 0;
++            tpPause(tp);
 +            emcmotStatus->paused = 1;
 +        }
      }
      // State Tags handling
      // Get the current executing trajectory component (the "Source of Truth")
 diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
-index 1915616..ad391e1 100644
+index d00c6c5..7afe4b3 100644
 --- a/src/emc/motion/motion.h
 +++ b/src/emc/motion/motion.h
-@@ -278,6 +278,8 @@ extern "C" {
+@@ -277,6 +277,8 @@ extern "C" {
      struct state_tag_t tag;
  
      int switchkins_type;        /* switchkins type requested by G12.1 */
@@ -234,7 +217,7 @@ index 68cf5d4..ee99e8e 100644
  // it to the interp list in certain cases
  extern void ON_RESET(void);
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 7a02127..891516e 100644
+index f1f88fa..857c83b 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -212,6 +212,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
@@ -247,7 +230,7 @@ index 7a02127..891516e 100644
      case EMC_TASK_PLAN_SET_OPTIONAL_STOP_TYPE:
  	((EMC_TASK_PLAN_SET_OPTIONAL_STOP *) buffer)->update(cms);
  	break;
-@@ -473,6 +476,8 @@ const char *emc_symbol_lookup(uint32_t type)
+@@ -470,6 +473,8 @@ const char *emc_symbol_lookup(uint32_t type)
  	return "EMC_TASK_PLAN_STEP";
      case EMC_TASK_PLAN_SYNCH_TYPE:
  	return "EMC_TASK_PLAN_SYNCH";
@@ -256,7 +239,7 @@ index 7a02127..891516e 100644
      case EMC_TASK_PLAN_SET_OPTIONAL_STOP_TYPE:
  	return "EMC_TASK_PLAN_SET_OPTIONAL_STOP";
      case EMC_TASK_PLAN_SET_BLOCK_DELETE_TYPE:
-@@ -761,6 +766,11 @@ void EMC_TASK_PLAN_SYNCH::update(CMS * cms)
+@@ -756,6 +761,11 @@ void EMC_TASK_PLAN_SYNCH::update(CMS * cms)
      EMC_TASK_CMD_MSG::update(cms);
  }
  
@@ -268,7 +251,7 @@ index 7a02127..891516e 100644
  /*
  *	NML/CMS Update function for EMC_COOLANT_CMD_MSG
  *	Automatically generated by NML CodeGen Java Applet.
-@@ -1099,6 +1109,8 @@ void EMC_TRAJ_LINEAR_MOVE::update(CMS * cms)
+@@ -1094,6 +1104,8 @@ void EMC_TRAJ_LINEAR_MOVE::update(CMS * cms)
      cms->update(vlimit_scale);
      cms->update(feed_mode);
      cms->update(indexer_jnum);
@@ -278,10 +261,10 @@ index 7a02127..891516e 100644
  
  /*
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index fb1faa8..c98adba 100644
+index 3d09416..56fbcf5 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -145,6 +145,7 @@ struct PM_CARTESIAN;
+@@ -144,6 +144,7 @@ struct PM_CARTESIAN;
  #define EMC_TASK_PLAN_OPTIONAL_STOP_TYPE             ((NMLTYPE) 519)
  #define EMC_TASK_PLAN_REVERSE_TYPE                   ((NMLTYPE) 520)
  #define EMC_TASK_PLAN_FORWARD_TYPE                   ((NMLTYPE) 521)
@@ -289,7 +272,7 @@ index fb1faa8..c98adba 100644
  
  #define EMC_TASK_STAT_TYPE                           ((NMLTYPE) 599)
  
-@@ -395,7 +396,8 @@ extern int emcTrajResume();
+@@ -393,7 +394,8 @@ extern int emcTrajResume();
  extern int emcTrajDelay(double delay);
  extern int emcTrajLinearMove(const EmcPose& end, int type, double vel,
                               double ini_maxvel, double acc, double ini_maxjerk,
@@ -300,10 +283,10 @@ index fb1faa8..c98adba 100644
          normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
          double vlimit_scale);
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index b41c212..6a5632c 100644
+index c2b2f16..ecf8ff6 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -752,7 +752,9 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
+@@ -743,7 +743,9 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
          ini_maxjerk(0.0),
          vlimit_scale(1.0),
          feed_mode(0),
@@ -314,7 +297,7 @@ index b41c212..6a5632c 100644
      {};
  
      // For internal NML/CMS use only.
-@@ -766,6 +768,8 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
+@@ -757,6 +759,8 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
      double vlimit_scale;        // see emcmot_command_t
      int feed_mode;
      int indexer_jnum;
@@ -323,7 +306,7 @@ index b41c212..6a5632c 100644
  };
  
  class EMC_TRAJ_CIRCULAR_MOVE:public EMC_TRAJ_CMD_MSG {
-@@ -1445,6 +1449,19 @@ class EMC_TASK_PLAN_SYNCH:public EMC_TASK_CMD_MSG {
+@@ -1436,6 +1440,19 @@ class EMC_TASK_PLAN_SYNCH:public EMC_TASK_CMD_MSG {
      void update(CMS * cms);
  };
  
@@ -684,10 +667,10 @@ index 55fb417..90cc136 100644
  }
 -
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index ec76402..14f26b5 100644
+index c169178..453c4ec 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -503,6 +503,22 @@ static int programStartLine = 0;	// which line to run program from
+@@ -506,6 +506,22 @@ static int programStartLine = 0;	// which line to run program from
  int stepping = 0;
  int steppingWait = 0;
  static int steppedLine = 0;
@@ -710,7 +693,24 @@ index ec76402..14f26b5 100644
  
  // Variables to handle MDI call interrupts
  // Depth of call level before interrupted MDI call
-@@ -873,8 +889,7 @@ static void emcTaskResumeInterpreter()
+@@ -831,11 +847,11 @@ static bool allow_while_idle_type() {
+  * While a Pause or Stop holds the program, a queued command is issued only if
+  * the hold lets it finish. Until motion has come to rest, commands that only
+  * add to the coordinated motion queue may still be issued: the planner holds
+- * whatever it does not let finish, and a synchronized run may need its
+- * remaining segments. Every other command (spindle, coolant, I/O, dwell, tool
+- * change, homing, program end ...) waits until after Resume, so that it
+- * neither runs behind the output state a Stop records and restores nor runs
+- * out of program order.
++ * whatever it does not let finish, and a synchronized run or a latched G76
++ * pass may need its remaining segments. Every other command (spindle,
++ * coolant, I/O, dwell, tool change, homing, program end, a G76 pass-group
++ * fence ...) waits until after Resume, so that it neither runs behind the
++ * output state a Stop records and restores nor runs out of program order.
+  */
+ static bool emcTaskHoldAllowsFetch()
+ {
+@@ -894,8 +910,7 @@ static void emcTaskResumeInterpreter()
          emcStatus->task.interpState = interpResumeState;
      }
      emcStatus->motion.traj.single_stepping = 0;
@@ -719,8 +719,8 @@ index ec76402..14f26b5 100644
 +    emcTaskResetSteppingState();
  }
  
- static void emcTaskStepInterpreter()
-@@ -1576,6 +1591,10 @@ static int emcTaskPlan(void)
+ /*
+@@ -1678,6 +1693,10 @@ static int emcTaskPlan(void)
  		    emcStatus->motion.traj.single_stepping = 1;
  		    stepping = 1;	// set stepping mode in case it's not
  		    steppingWait = 0;	// clear the wait
@@ -731,7 +731,7 @@ index ec76402..14f26b5 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1728,6 +1747,10 @@ static int emcTaskPlan(void)
+@@ -1831,6 +1850,10 @@ static int emcTaskPlan(void)
  		    emcStatus->motion.traj.single_stepping = 1;
  		    stepping = 1;	// set stepping mode in case it's not
  		    steppingWait = 0;	// clear the wait
@@ -742,7 +742,7 @@ index ec76402..14f26b5 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1985,6 +2008,11 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
+@@ -2088,6 +2111,11 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
  
@@ -754,7 +754,7 @@ index ec76402..14f26b5 100644
      case EMC_TRAJ_DELAY_TYPE:
  	return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
  	break;
-@@ -2290,7 +2318,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2393,7 +2421,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                                     emcTrajLinearMoveMsg->type, emcTrajLinearMoveMsg->vel,
                                     emcTrajLinearMoveMsg->ini_maxvel, emcTrajLinearMoveMsg->acc, emcTrajLinearMoveMsg->ini_maxjerk,
                                     emcTrajLinearMoveMsg->vlimit_scale,
@@ -765,7 +765,7 @@ index ec76402..14f26b5 100644
  	break;
  
      case EMC_TRAJ_CIRCULAR_MOVE_TYPE:
-@@ -2661,6 +2691,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2763,6 +2793,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    if (mode_msg->mode != emcStatus->task.mode ||
  		    mode_msg->mode != EMC_TASK_MODE::MANUAL) {
  		emcTaskStopClear();
@@ -774,7 +774,7 @@ index ec76402..14f26b5 100644
  	    }
  	    if (mode_msg->mode == EMC_TASK_MODE::MANUAL &&
  		emcStatus->task.mode != EMC_TASK_MODE::MANUAL) {
-@@ -2694,8 +2726,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2796,8 +2828,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  		emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  		emcStatus->motion.traj.single_stepping = 0;
@@ -784,7 +784,7 @@ index ec76402..14f26b5 100644
  
  		// now queue up command to resynch interpreter
  		emcTaskQueueTaskPlanSynchCmd();
-@@ -2708,6 +2739,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2810,6 +2841,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	state_msg = reinterpret_cast<EMC_TASK_SET_STATE *>(cmd);
  	if (state_msg->state != EMC_TASK_STATE::ON) {
  	    emcTaskStopClear();
@@ -793,7 +793,7 @@ index ec76402..14f26b5 100644
  	}
  	retval = emcTaskSetState(state_msg->state);
  	break;
-@@ -2792,8 +2825,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2894,8 +2927,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_PLAN_EXECUTE_TYPE:
  	emcStatus->motion.traj.single_stepping = 0;
@@ -803,7 +803,7 @@ index ec76402..14f26b5 100644
  	execute_msg = reinterpret_cast<EMC_TASK_PLAN_EXECUTE *>(cmd);
          if (!all_homed() && !no_force_homing) { //!no_force_homing = force homing before MDI
              emcOperatorError(_("Can't issue MDI command when not homed"));
-@@ -2888,8 +2920,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2990,8 +3022,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
              break;
          }
  	emcStatus->motion.traj.single_stepping = 0;
@@ -813,7 +813,7 @@ index ec76402..14f26b5 100644
  	if (!taskplanopen && emcStatus->task.file[0] != 0) {
  	    emcTaskPlanOpen(emcStatus->task.file);
  	}
-@@ -2958,6 +2989,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -3055,6 +3086,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	}
  	break;
  
@@ -824,7 +824,7 @@ index ec76402..14f26b5 100644
      case EMC_TASK_PLAN_SET_OPTIONAL_STOP_TYPE:
  	os_msg = reinterpret_cast<EMC_TASK_PLAN_SET_OPTIONAL_STOP *>(cmd);
  	emcTaskPlanSetOptionalStop(os_msg->state);
-@@ -3066,6 +3101,7 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3163,6 +3198,7 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
      case EMC_TASK_PLAN_END_TYPE:
      case EMC_TASK_PLAN_INIT_TYPE:
      case EMC_TASK_PLAN_SYNCH_TYPE:
@@ -832,7 +832,7 @@ index ec76402..14f26b5 100644
      case EMC_TASK_PLAN_EXECUTE_TYPE:
      case EMC_TASK_PLAN_OPTIONAL_STOP_TYPE:
  	return EMC_TASK_EXEC::DONE;
-@@ -3118,11 +3154,18 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
+@@ -3215,11 +3251,18 @@ static EMC_TASK_EXEC emcTaskCheckPostconditions(NMLmsg * cmd)
  #define STEPPING_CHECK()                                                   \
  if (stepping) {                                                            \
    if (! steppingWait) {                                                    \
@@ -854,7 +854,7 @@ index ec76402..14f26b5 100644
        break;                                                               \
      }                                                                      \
    }                                                                        \
-@@ -3184,8 +3227,7 @@ static int emcTaskExecute(void)
+@@ -3281,8 +3324,7 @@ static int emcTaskExecute(void)
  	emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  	emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  	emcStatus->motion.traj.single_stepping = 0;
@@ -864,7 +864,7 @@ index ec76402..14f26b5 100644
  
  	// now queue up command to resynch interpreter
  	emcTaskQueueTaskPlanSynchCmd();
-@@ -3207,6 +3249,7 @@ static int emcTaskExecute(void)
+@@ -3301,6 +3343,7 @@ static int emcTaskExecute(void)
  		if (NULL != emcTaskCommand) {
  		    emcTaskEager = 1;
  		    emcStatus->task.currentLine = interp_list.get_line_number();
@@ -872,7 +872,7 @@ index ec76402..14f26b5 100644
  		    // callLevel is set by emcTaskUpdate() from the executing
  		    // move's StateTag; the interpreter's live level at dequeue
  		    // time leads motion by the whole read-ahead queue.
-@@ -4203,8 +4246,7 @@ int main(int argc, char *argv[])
+@@ -4300,8 +4343,7 @@ int main(int argc, char *argv[])
  	    emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
  	    emcStatus->task.execState = EMC_TASK_EXEC::DONE;
  		emcStatus->motion.traj.single_stepping = 0;
@@ -900,10 +900,10 @@ index d8c619c..79dbeb6 100644
  #endif
 -
 diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
-index 3f66a0b..3328659 100644
+index d46d8f5..34a0b98 100644
 --- a/src/emc/task/taskintf.cc
 +++ b/src/emc/task/taskintf.cc
-@@ -1576,7 +1576,8 @@ int emcTrajSetTermCond(int cond, double tolerance)
+@@ -1569,7 +1569,8 @@ int emcTrajSetTermCond(int cond, double tolerance)
  }
  
  int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
@@ -913,7 +913,7 @@ index 3f66a0b..3328659 100644
  {
  #ifdef ISNAN_TRAP
      if (std::isnan(end.tran.x) || std::isnan(end.tran.y) || std::isnan(end.tran.z) ||
-@@ -1600,6 +1601,8 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
+@@ -1593,6 +1594,8 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
      emcmotCommand.ini_maxjerk = ini_maxjerk;
      emcmotCommand.vlimit_scale = vlimit_scale;
      emcmotCommand.turn = indexer_jnum;
@@ -936,50 +936,63 @@ index 47018b2..bd8ad13 100644
                              // this segment (g64 mode)
  
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index e481a43..a9dfacc 100644
+index cec1c74..32ab9ac 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
-@@ -240,10 +240,12 @@ STATIC int tpGetMachineActiveLimit(double * const act_limit, PmCartesian const *
-  * does a blend arc that the trapezoidal planner inserts at the end of the
-  * run: it carries the run's last stretch into the following move. Every
-  * other segment is held.
-+ * While a G76 Stop target is pending, nothing is held until the pass's marked
-+ * clearance retract has completed.
-  */
- STATIC bool tpStopHolds(TP_STRUCT const * const tp,
-         TC_STRUCT const * const tc) {
--    if (!tp->stopping) {
-+    if (!tp->stopping || tp->stop_target_pending) {
-         return false;
-     }
-     bool synchronized = tc->synchronized == TC_SYNC_POSITION ||
-@@ -355,7 +357,10 @@ STATIC inline double tpGetRealFinalVel(TP_STRUCT const * const tp,
-      * If the term_cond gets changed out from under us, detect this and force final velocity to zero
-      */
- 
--    if (emcmotStatus->stepping || tc->term_cond != TC_TERM_COND_TANGENT || tp->reverse_run) {
-+    if ((emcmotStatus->stepping && !tp->stepping_to_pass_clearance) ||
-+            (tp->stop_pass_id && tc == tp->stop_tc) ||
-+            (tp->stepping_to_pass_clearance && tc == tp->step_tc) ||
-+            tc->term_cond != TC_TERM_COND_TANGENT || tp->reverse_run) {
-         return 0.0;
-     }
- 
-@@ -486,6 +491,13 @@ int tpClear(TP_STRUCT * const tp)
-     tp->pausing = 0;
-     tp->stopping = 0;
+@@ -232,6 +232,18 @@ STATIC int tpGetMachineActiveLimit(double * const act_limit, PmCartesian const *
+ STATIC void tpClearHoldTargets(TP_STRUCT * const tp)
+ {
      tp->stop_sync_run = 0;
 +    tp->stop_tc = 0;
 +    tp->stop_target_pending = 0;
 +    tp->stop_pass_id = 0;
++}
++
++/* Forget an armed or finished Single Step. */
++STATIC void tpClearStep(TP_STRUCT * const tp)
++{
 +    tp->step_tc = 0;
 +    tp->step_target_pending = 0;
 +    tp->step_pass_id = 0;
-+    tp->stepping_to_pass_clearance = 0;
++    tp->stepping_to_motion_target = 0;
+ }
+ 
+ /**
+@@ -246,10 +258,12 @@ STATIC void tpClearHoldTargets(TP_STRUCT * const tp)
+  * placement, and so does a blend arc that the trapezoidal planner inserts at
+  * the end of the run: it carries the run's last stretch into the following
+  * move. Every other segment is held.
++ * While a G76 hold target is pending, nothing is held until the pass's marked
++ * clearance retract has completed.
+  */
+ STATIC bool tpHolds(TP_STRUCT const * const tp,
+         TC_STRUCT const * const tc) {
+-    if (!tp->pausing) {
++    if (!tp->pausing || tp->stop_target_pending) {
+         return false;
+     }
+     bool synchronized = tc->synchronized == TC_SYNC_POSITION ||
+@@ -357,7 +371,10 @@ STATIC inline double tpGetRealFinalVel(TP_STRUCT const * const tp,
+      * If the term_cond gets changed out from under us, detect this and force final velocity to zero
+      */
+ 
+-    if (emcmotStatus->stepping || tc->term_cond != TC_TERM_COND_TANGENT || tp->reverse_run) {
++    if ((emcmotStatus->stepping && !tp->stepping_to_motion_target) ||
++            (tp->stop_pass_id && tc == tp->stop_tc) ||
++            (tp->stepping_to_motion_target && tc == tp->step_tc) ||
++            tc->term_cond != TC_TERM_COND_TANGENT || tp->reverse_run) {
+         return 0.0;
+     }
+ 
+@@ -487,6 +504,7 @@ int tpClear(TP_STRUCT * const tp)
+     tp->aborting = 0;
+     tp->pausing = 0;
+     tpClearHoldTargets(tp);
++    tpClearStep(tp);
      tp->reverse_run = 0;
      tp->synchronized = 0;
      tp->uu_per_rev = 0.0;
-@@ -908,6 +920,8 @@ STATIC int tpInitBlendArcFromPrev(TP_STRUCT const * const tp,
+@@ -909,6 +927,8 @@ STATIC int tpInitBlendArcFromPrev(TP_STRUCT const * const tp,
  
      // copy state tag from previous segment during blend motion
      blend_tc->tag = prev_tc->tag;
@@ -988,11 +1001,11 @@ index e481a43..a9dfacc 100644
  
      return TP_ERR_OK;
  }
-@@ -1573,6 +1587,23 @@ tp_err_t tpCreateLineLineBlend(TP_STRUCT * const tp, TC_STRUCT * const prev_tc,
+@@ -1574,6 +1594,23 @@ tp_err_t tpCreateLineLineBlend(TP_STRUCT * const tp, TC_STRUCT * const prev_tc,
   */
  STATIC inline int tpAddSegmentToQueue(TP_STRUCT * const tp, TC_STRUCT * const tc, int inc_id) {
  
-+    if (inc_id && tp->stopping && tp->stop_target_pending &&
++    if (inc_id && tp->stop_target_pending &&
 +            tp->stop_pass_id && !tp->stop_tc &&
 +            tc->g76_pass_id != tp->stop_pass_id) {
 +        rtapi_print_msg(RTAPI_MSG_ERR,
@@ -1000,7 +1013,7 @@ index e481a43..a9dfacc 100644
 +                tp->stop_pass_id);
 +        return TP_ERR_FAIL;
 +    }
-+    if (inc_id && tp->stepping_to_pass_clearance &&
++    if (inc_id && tp->stepping_to_motion_target &&
 +            tp->step_target_pending && tp->step_pass_id && !tp->step_tc &&
 +            tc->g76_pass_id != tp->step_pass_id) {
 +        rtapi_print_msg(RTAPI_MSG_ERR,
@@ -1012,19 +1025,19 @@ index e481a43..a9dfacc 100644
      tc->id = tp->nextId;
      if (tcqPut(&tp->queue, tc) == -1) {
          rtapi_print_msg(RTAPI_MSG_ERR, "tcqPut failed.\n");
-@@ -1582,6 +1613,20 @@ STATIC inline int tpAddSegmentToQueue(TP_STRUCT * const tp, TC_STRUCT * const tc
+@@ -1583,6 +1620,20 @@ STATIC inline int tpAddSegmentToQueue(TP_STRUCT * const tp, TC_STRUCT * const tc
          tp->nextId++;
      }
  
 +    TC_STRUCT *queued_tc = tcqLast(&tp->queue);
 +    if (queued_tc && queued_tc->g76_pass_clearance == 1) {
-+        if (tp->stopping && tp->stop_target_pending && !tp->stop_tc &&
++        if (tp->stop_target_pending && !tp->stop_tc &&
 +                queued_tc->g76_pass_id == tp->stop_pass_id) {
 +            tp->stop_tc = queued_tc;
 +        }
 +    }
 +    if (queued_tc && queued_tc->g76_pass_clearance &&
-+            tp->stepping_to_pass_clearance && tp->step_target_pending &&
++            tp->stepping_to_motion_target && tp->step_target_pending &&
 +            !tp->step_tc &&
 +            queued_tc->g76_pass_id == tp->step_pass_id) {
 +        tp->step_tc = queued_tc;
@@ -1033,7 +1046,7 @@ index e481a43..a9dfacc 100644
      // Store end of current move as new final goal of TP
      // KLUDGE: endpoint is garbage for rigid tap since it's supposed to retract past the start point.
      if (tc->motion_type != TC_RIGIDTAP) {
-@@ -1605,6 +1650,10 @@ STATIC int handleModeChange(TC_STRUCT * const prev_tc, TC_STRUCT * const tc)
+@@ -1606,6 +1657,10 @@ STATIC int handleModeChange(TC_STRUCT * const prev_tc, TC_STRUCT * const tc)
          tp_debug_print("Blending disabled: can't blend between rapid and feed motions\n");
          tcSetTermCond(prev_tc, tc, TC_TERM_COND_STOP);
      }
@@ -1044,7 +1057,7 @@ index e481a43..a9dfacc 100644
      if (prev_tc->synchronized != TC_SYNC_POSITION &&
              tc->synchronized == TC_SYNC_POSITION) {
          tp_debug_print("Blending disabled: changing spindle sync mode from %d to %d\n",
-@@ -2102,6 +2151,10 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
+@@ -2103,6 +2158,10 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
          tp_debug_print(" queue empty\n");
          return NO_BLEND;
      }
@@ -1055,7 +1068,7 @@ index e481a43..a9dfacc 100644
      if (prev_tc->progress > prev_tc->target / 2.0) {
          tp_debug_print(" prev_tc progress (%f) is too large, aborting blend arc\n", prev_tc->progress);
          return NO_BLEND;
-@@ -2151,7 +2204,8 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
+@@ -2152,7 +2211,8 @@ tc_blend_type_t tpHandleBlendArc(TP_STRUCT * const tp, TC_STRUCT * const tc) {
  int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
              double vel, double ini_maxvel, double acc, double ini_maxjerk,
              double vlimit_scale, unsigned char enables,
@@ -1065,7 +1078,7 @@ index e481a43..a9dfacc 100644
  {
      if (tpErrorCheck(tp) < 0) {
          return TP_ERR_FAIL;
-@@ -2167,12 +2221,18 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
+@@ -2168,12 +2228,18 @@ int tpAddLine(TP_STRUCT * const tp, EmcPose end, int canon_motion_type,
              enables,
              atspeed);
      tc.tag = tag;
@@ -1084,25 +1097,29 @@ index e481a43..a9dfacc 100644
  
      // Copy in motion parameters
      tcSetupMotion(&tc,
-@@ -3370,7 +3430,7 @@ STATIC void tpHandleEmptyQueue(TP_STRUCT * const tp)
+@@ -3360,9 +3426,9 @@ STATIC void tpHandleEmptyQueue(TP_STRUCT * const tp)
  
      tpUpdateMovementStatus(tp, NULL);
  
--    if (!tp->stopping) {
-+    if (!tp->stopping && !tp->step_target_pending) {
+-    /* A hold outlasts an empty queue: motion queued later must not run past
+-       it. */
+-    if (aborted || !tp->pausing) {
++    /* A hold, and a Step waiting for its G76 target, outlast an empty queue:
++       motion queued later must not run past them. */
++    if (aborted || (!tp->pausing && !tp->step_target_pending)) {
          tpResume(tp);
      }
  }
-@@ -3432,6 +3492,17 @@ STATIC int tpCompleteSegment(TP_STRUCT * const tp,
+@@ -3424,6 +3490,17 @@ STATIC int tpCompleteSegment(TP_STRUCT * const tp,
      // Clean up Ruckig planner resources
      tcCleanupRuckig(tc);
  
-+    if (tp->stopping && tp->stop_target_pending && tc == tp->stop_tc) {
++    if (tp->stop_target_pending && tc == tp->stop_tc) {
 +        tp->stop_target_pending = 0;
 +        tp->stop_tc = 0;
 +        tp->stop_pass_id = 0;
 +    }
-+    if (tp->stepping_to_pass_clearance && tp->step_target_pending &&
++    if (tp->stepping_to_motion_target && tp->step_target_pending &&
 +            tc == tp->step_tc) {
 +        tp->step_target_pending = 0;
 +        tp->step_tc = 0;
@@ -1111,30 +1128,17 @@ index e481a43..a9dfacc 100644
      //TODO make progress to match target?
      // done with this move
      if (tp->reverse_run) {
-@@ -4314,6 +4385,10 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
+@@ -4291,7 +4368,8 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
+     //If we have a NULL pointer, then the queue must be empty, so we're done.
      if(!tc) {
-         if (tp->stopping) {
-             tpHandleEmptyQueue(tp);
-+            if (tp->stop_target_pending && tp->stop_pass_id &&
-+                    !tp->stop_tc) {
-+                return TP_ERR_WAITING;
-+            }
-             if (tp->stopping) {
-                 tp->stop_sync_run = 0;
-                 tp->pausing = 1;
-@@ -4321,6 +4396,11 @@ int tpRunCycle(TP_STRUCT * const tp, long period)
-             }
-             return TP_ERR_WAITING;
-         }
-+        if (tp->stepping_to_pass_clearance && tp->step_target_pending &&
-+                tp->step_pass_id && !tp->step_tc) {
-+            tpHandleEmptyQueue(tp);
-+            return TP_ERR_WAITING;
-+        }
          tpHandleEmptyQueue(tp);
-         return TP_ERR_WAITING;
-     }
-@@ -4469,6 +4549,42 @@ int tpSetSpindleSync(TP_STRUCT * const tp, int spindle, double sync, int mode) {
+-        if (tp->pausing) {
++        // A G76 hold target that task has not queued yet is still to come.
++        if (tp->pausing && !tp->stop_target_pending) {
+             tp->stop_sync_run = 0;
+             emcmotStatus->stopped = 1;
+         }
+@@ -4438,35 +4516,121 @@ int tpSetSpindleSync(TP_STRUCT * const tp, int spindle, double sync, int mode) {
      return TP_ERR_OK;
  }
  
@@ -1174,102 +1178,104 @@ index e481a43..a9dfacc 100644
 +    return tc ? tc->g76_pass_id : 0;
 +}
 +
+ /*
+  * Hold: Pause, and the motion part of a resumable Stop. Motion decelerates on
+- * the path, except a position-synchronized run (G33, G33.1, rigid tap), which
+- * runs to its end first. A position-synchronized head is let finish when it
+- * is active, and also when it is not yet active but continues a
+- * synchronization already in effect: tpRunCycle() activates the next chained
+- * G33 one servo period after the previous one is popped, and a hold handled
+- * in that period must not halt the thread.
++ * the path, except what cannot stop part way, which runs to its end first:
++ *
++ * - A G76 cut that has passed spindle index, or its explicitly marked
++ *   retract, extends the hold to that pass's clearance. This also covers the
++ *   handoff cycle where the marked retract has become queue head but is not
++ *   active yet, and a chained cut (an entry taper followed by the drive line)
++ *   that is not yet active but continues the synchronization already in
++ *   effect. If task has not delivered the retract yet, retain the pass ID and
++ *   bind the exact target as soon as it enters the TP queue.
++ * - Any other position-synchronized run (G33, G33.1, rigid tap) finishes. A
++ *   position-synchronized head is let finish when it is active, and also when
++ *   it is not yet active but continues a synchronization already in effect:
++ *   tpRunCycle() activates the next chained G33 one servo period after the
++ *   previous one is popped, and a hold handled in that period must not halt
++ *   the thread.
++ *
++ * A Single Step that has reached its target holds there: nothing runs past
++ * it.
+  */
+ STATIC int tpStop(TP_STRUCT * const tp)
+ {
++    bool step_reached = tp->stepping_to_motion_target &&
++        !tp->step_target_pending;
++    tpClearStep(tp);
+     tpClearHoldTargets(tp);
+     tp->pausing = 1;
+     emcmotStatus->stopped = 0;
+ 
+     TC_STRUCT *tc = tcqItem(&tp->queue, 0);
+-    if (tc && tc->synchronized == TC_SYNC_POSITION &&
+-            (tc->active || emcmotStatus->spindleSync)) {
++    if (!tc || step_reached) {
++        return TP_ERR_OK;
++    }
++    bool continues_sync = tc->synchronized == TC_SYNC_POSITION &&
++        (tc->active || emcmotStatus->spindleSync);
++    if (tc->g76_pass_id &&
++            ((continues_sync &&
++              tp->spindle.waiting_for_index != tc->id) ||
++             tc->g76_pass_clearance == 1)) {
++        tp->stop_pass_id = tc->g76_pass_id;
++        tp->stop_tc = tpFindG76PassClearance(tp, tp->stop_pass_id);
++        tp->stop_target_pending = 1;
++    } else if (!tc->g76_pass_id && continues_sync) {
+         tp->stop_sync_run = 1;
+     }
+     return TP_ERR_OK;
+ }
+ 
++/*
++ * Single Step through a G76 pass unit (see tpFindG76StepTarget()), then
++ * hold. Requested by EMCMOT_STEP through the established tpPause() ABI with
++ * emcmotStatus->stepping set. Other motion, and alternate planners, leave
++ * step_target_pending clear, and command.c falls back to source-line
++ * stepping.
++ */
++STATIC int tpStep(TP_STRUCT * const tp)
++{
++    tpClearStep(tp);
++    tpClearHoldTargets(tp);
++    int pass_id = tpGetQueuedG76PassId(tp);
++    if (pass_id) {
++        tp->stepping_to_motion_target = 1;
++        tp->step_pass_id = pass_id;
++        tp->step_tc = tpFindG76StepTarget(tp, pass_id);
++        tp->step_target_pending = 1;
++        tp->pausing = 0;
++    } else {
++        tp->pausing = 1;
++    }
++    return TP_ERR_OK;
++}
++
  int tpPause(TP_STRUCT * const tp)
  {
      if (0 == tp) {
-@@ -4476,22 +4592,75 @@ int tpPause(TP_STRUCT * const tp)
+         return TP_ERR_FAIL;
      }
+-    return tpStop(tp);
++    return emcmotStatus->stepping ? tpStep(tp) : tpStop(tp);
+ }
  
-     if (tp->stopping) {
-+        tp->step_tc = 0;
-+        tp->step_target_pending = 0;
-+        tp->step_pass_id = 0;
-+        tp->stepping_to_pass_clearance = 0;
-         TC_STRUCT *tc = tcqItem(&tp->queue, 0);
-         /*
--         * A position-synchronized head is let finish when it is active, and
--         * also when it is not yet active but continues a synchronization
--         * already in effect: tpRunCycle() activates the next chained G33 one
--         * servo period after the previous one is popped, and a Stop handled
--         * in that period must not halt the thread.
-+         * A G76 cut that has passed spindle index, or its explicitly marked
-+         * retract, extends Stop to that pass's clearance. This also covers
-+         * the handoff cycle where the marked retract has become queue head
-+         * but is not active yet, and a chained cut (an entry taper followed
-+         * by the drive line) that is not yet active but continues the
-+         * synchronization already in effect. If task has not delivered the
-+         * retract yet, retain the pass ID and bind the exact target as soon
-+         * as it enters the TP queue.
-          */
--        if (tc && tc->synchronized == TC_SYNC_POSITION &&
-+        bool in_g76_cut_or_clearance = tc && tc->g76_pass_id &&
-+            ((tc->synchronized == TC_SYNC_POSITION &&
-+              (tc->active || emcmotStatus->spindleSync) &&
-+              tp->spindle.waiting_for_index != tc->id) ||
-+             tc->g76_pass_clearance == 1);
-+        if (in_g76_cut_or_clearance) {
-+            tp->stop_pass_id = tc->g76_pass_id;
-+            tp->stop_tc = tpFindG76PassClearance(tp, tp->stop_pass_id);
-+            tp->stop_target_pending = 1;
-+            tp->stop_sync_run = 0;
-+            tp->pausing = 0;
-+        } else if (tc && !tc->g76_pass_id &&
-+                tc->synchronized == TC_SYNC_POSITION &&
-                 (tc->active || emcmotStatus->spindleSync)) {
-+            /*
-+             * Preserve the established G33 and rigid-tap Stop boundary. A
-+             * position-synchronized head is let finish when it is active, and
-+             * also when it is not yet active but continues a synchronization
-+             * already in effect: tpRunCycle() activates the next chained G33
-+             * one servo period after the previous one is popped, and a Stop
-+             * handled in that period must not halt the thread.
-+             */
-+            tp->stop_pass_id = 0;
-+            tp->stop_tc = 0;
-+            tp->stop_target_pending = 0;
-             tp->stop_sync_run = 1;
-             tp->pausing = 0;
-         } else {
-+            tp->stop_pass_id = 0;
-+            tp->stop_tc = 0;
-+            tp->stop_target_pending = 0;
-             tp->stop_sync_run = 0;
-             tp->pausing = 1;
-         }
-+    } else if (emcmotStatus->stepping &&
-+            tp->stepping_to_pass_clearance) {
-+        /*
-+         * EMCMOT_STEP requests default-TP pass targeting through the existing
-+         * tpPause ABI. Alternate planners leave step_target_pending clear and
-+         * command.c falls back to established source-line stepping.
-+         */
-+        int pass_id = tpGetQueuedG76PassId(tp);
-+        if (pass_id) {
-+            tp->step_pass_id = pass_id;
-+            tp->step_tc = tpFindG76StepTarget(tp, pass_id);
-+            tp->step_target_pending = 1;
-+            tp->pausing = 0;
-+        } else {
-+            tp->step_tc = 0;
-+            tp->step_target_pending = 0;
-+            tp->step_pass_id = 0;
-+            tp->stepping_to_pass_clearance = 0;
-+            tp->pausing = 1;
-+        }
-     } else {
-         tp->pausing = 1;
+ int tpResume(TP_STRUCT * const tp)
+@@ -4474,8 +4638,13 @@ int tpResume(TP_STRUCT * const tp)
+     if (0 == tp) {
+         return TP_ERR_FAIL;
      }
-@@ -4506,6 +4675,17 @@ int tpResume(TP_STRUCT * const tp)
++    tpClearStep(tp);
+     tpClearHoldTargets(tp);
      tp->pausing = 0;
-     tp->stopping = 0;
-     tp->stop_sync_run = 0;
-+    tp->stop_tc = 0;
-+    tp->stop_target_pending = 0;
-+    tp->stop_pass_id = 0;
-+    tp->step_tc = 0;
-+    tp->step_target_pending = 0;
-+    tp->step_pass_id = 0;
-+    tp->stepping_to_pass_clearance = 0;
 +    if (MOTION_ID_VALID(tp->spindle.waiting_for_index)) {
 +        emcmotStatus->spindle_status[
 +            tp->spindle.spindle_num].spindle_index_enable = 1;
@@ -1277,17 +1283,14 @@ index e481a43..a9dfacc 100644
      emcmotStatus->stopped = 0;
      return TP_ERR_OK;
  }
-@@ -4518,6 +4698,10 @@ int tpAbort(TP_STRUCT * const tp)
+@@ -4488,6 +4657,7 @@ int tpAbort(TP_STRUCT * const tp)
  
      if (!tp->aborting) {
          /* const to abort, signal a pause and set our abort flag */
-+        tp->step_tc = 0;
-+        tp->step_target_pending = 0;
-+        tp->step_pass_id = 0;
-+        tp->stepping_to_pass_clearance = 0;
-         tpPause(tp);
++        tpClearStep(tp);
+         tpClearHoldTargets(tp);
+         tp->pausing = 1;
          tp->aborting = 1;
-     }
 diff --git a/src/emc/tp/tp.h b/src/emc/tp/tp.h
 index 7d2eff1..f0a85a8 100644
 --- a/src/emc/tp/tp.h
@@ -1303,27 +1306,27 @@ index 7d2eff1..f0a85a8 100644
  		PmCartesian normal, int turn, int canon_motion_type, double vel,
  		double ini_maxvel, double acc, double ini_maxjerk,
 diff --git a/src/emc/tp/tp_types.h b/src/emc/tp/tp_types.h
-index d11e695..2963bcc 100644
+index ffe69ad..041d3e6 100644
 --- a/src/emc/tp/tp_types.h
 +++ b/src/emc/tp/tp_types.h
 @@ -150,8 +150,8 @@ typedef struct {
      syncdio_t syncdio; //record tpSetDout's here
  
      /*
--     * Keep Stop extension fields at the end so existing alternate trajectory
+-     * Keep hold extension fields at the end so existing alternate trajectory
 -     * planners retain the offsets of every member in the established ABI.
-+     * Keep Stop/Step extension fields at the end so existing alternate
++     * Keep hold/Step extension fields at the end so existing alternate
 +     * trajectory planners retain every established member offset.
       */
-     int stopping;
      /*
-@@ -160,6 +160,18 @@ typedef struct {
-      * queue or the queue empties.
+      * Set while a hold (pausing) lets a position-synchronized run (a G33
+@@ -159,6 +159,18 @@ typedef struct {
+      * head of the queue or the queue empties.
       */
      int stop_sync_run;
 +    /*
-+     * G76 Stop target: the marked clearance retract of the pass that was
-+     * cutting when Stop arrived. stop_target_pending stays set until that
++     * G76 hold target: the marked clearance retract of the pass that was
++     * cutting when the hold arrived. stop_target_pending stays set until that
 +     * retract completes; stop_tc is bound once the retract is queued.
 +     */
 +    TC_STRUCT *stop_tc;
@@ -1332,7 +1335,7 @@ index d11e695..2963bcc 100644
 +    TC_STRUCT *step_tc;
 +    int step_target_pending;
 +    int step_pass_id;
-+    int stepping_to_pass_clearance;
++    int stepping_to_motion_target;
  
  } TP_STRUCT;
  

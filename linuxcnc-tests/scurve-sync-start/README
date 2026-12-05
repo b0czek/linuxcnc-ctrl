@@ -1,0 +1,3 @@
+Spindle-synchronized moves with the S-curve planner (PLANNER_TYPE = 1) must not
+make Ruckig fail: a feed-per-revolution move started at once after M3, while
+spindle feedback still reads 0, and the final placement of a rigid tap.

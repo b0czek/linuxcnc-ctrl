@@ -24,10 +24,10 @@ so the new concurrency checks never refuse it.
  5 files changed, 119 insertions(+), 78 deletions(-)
 
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index c40dcb7..c40ebd6 100644
+index b12691f..5948f92 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
-@@ -1757,10 +1757,29 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1729,10 +1729,29 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	                   joint_num);
                  return;
  	    }
@@ -60,7 +60,7 @@ index c40dcb7..c40ebd6 100644
  		break;
  	    }
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index 7f55169..c75c227 100644
+index 711beca..629247f 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -2742,18 +2742,13 @@ static void update_status(void)

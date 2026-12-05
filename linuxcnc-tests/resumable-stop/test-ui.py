@@ -387,6 +387,92 @@ def run_pause_inflight_single_step_test():
     wait_for_program_complete(40.0, timeout=10.0)
 
 
+def outputs_on():
+    return (
+        hal.get_value("spindle.0.on")
+        and hal.get_value("spindle.0.speed-out") > 0.0
+        and hal.get_value("iocontrol.0.coolant-mist")
+        and hal.get_value("iocontrol.0.coolant-flood")
+    )
+
+
+def outputs_off():
+    return (
+        not hal.get_value("spindle.0.on")
+        and abs(hal.get_value("spindle.0.speed-out")) < 0.001
+        and not hal.get_value("iocontrol.0.coolant-mist")
+        and not hal.get_value("iocontrol.0.coolant-flood")
+    )
+
+
+def run_pause_then_stop_parks_test():
+    # Pause is a feed hold only: spindle and coolant stay on. Stop while
+    # paused parks in place: no motion, spindle and both coolants off. Resume
+    # switches them back on and waits for spindle at-speed before the feed
+    # continues.
+    open_auto_program("pause-park.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: 0.5 < s.position[0] < 6.0 and outputs_on(),
+        "program did not reach the feed with spindle and coolant on",
+    )
+
+    c.auto(linuxcnc.AUTO_PAUSE)
+    wait_for(
+        lambda: s.task_paused and s.paused and abs(s.current_vel) < 1e-9,
+        "Pause did not hold the feed",
+    )
+    paused_x = s.position[0]
+    time.sleep(0.3)
+    s.poll()
+    if s.stop_state != linuxcnc.STOP_IDLE:
+        fail("Pause changed the Stop state to %d" % s.stop_state)
+    if not outputs_on():
+        fail("Pause switched spindle or coolant off")
+    if abs(s.position[0] - paused_x) > 0.001:
+        fail("feed moved while paused: %.6f -> %.6f" % (paused_x, s.position[0]))
+
+    c.program_stop()
+    wait_complete("Stop while paused did not complete")
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STOPPED and outputs_off(),
+        "Stop while paused did not park spindle and coolant",
+    )
+    time.sleep(0.25)
+    s.poll()
+    if abs(s.position[0] - paused_x) > 0.001:
+        fail("Stop while paused moved the axis: %.6f -> %.6f"
+             % (paused_x, s.position[0]))
+
+    # at-speed false while parked: Resume restores both outputs and holds
+    # the feed in STARTING until the spindle reports at-speed.
+    hal.set_p("spindle.0.at-speed", "false")
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STARTING and outputs_on(),
+        "Resume did not restore spindle, mist and flood",
+    )
+    assert_held_in_starting(paused_x, "Resume after Stop while paused")
+    hal.set_p("spindle.0.at-speed", "true")
+    wait_resumed_after_atspeed(paused_x, "Resume after Stop while paused")
+    if not outputs_on():
+        fail("spindle or coolant off after Resume")
+
+    # A Pause and Resume after that leaves spindle and coolant alone too.
+    c.auto(linuxcnc.AUTO_PAUSE)
+    wait_for(
+        lambda: s.task_paused and abs(s.current_vel) < 1e-9,
+        "second Pause did not hold the feed",
+    )
+    if not outputs_on():
+        fail("second Pause switched spindle or coolant off")
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for_program_complete(10.0)
+    assert_outputs_stopped_after_program()
+    if hal.get_value("iocontrol.0.coolant-mist"):
+        fail("mist coolant was not stopped by program completion")
+
+
 def run_rapid_resume_without_at_speed_test():
     hal.set_p("spindle.0.at-speed", "false")
     open_auto_program("rapid-then-feed.ngc")
@@ -1638,6 +1724,269 @@ def run_pause_while_starting_test():
     assert_outputs_stopped_after_program()
 
 
+def assert_stays_stopped(stopped_x, message, hold=0.6):
+    time.sleep(hold)
+    s.poll()
+    if s.stop_state != linuxcnc.STOP_STOPPED or not s.task_paused:
+        fail("%s: left STOPPED (stop_state %d)" % (message, s.stop_state))
+    if abs(s.position[0] - stopped_x) > 0.001:
+        fail("%s: feed moved: %.6f -> %.6f" % (message, stopped_x, s.position[0]))
+
+
+def run_manual_spindle_while_starting_test():
+    # A manual spindle command while Resume waits in STARTING cancels the
+    # Resume. Otherwise a manual spindle off followed by at-speed (true for a
+    # stopped spindle on many comparators) would continue the feed with the
+    # spindle stopped.
+    open_auto_program("resume-atspeed.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    stopped_x = stop_feed_at(0.3, "manual spindle off while starting")
+    hal.set_p("spindle.0.at-speed", "false")
+    c.auto(linuxcnc.AUTO_RESUME)
+    assert_held_in_starting(stopped_x, "manual spindle off while starting")
+    c.spindle(linuxcnc.SPINDLE_OFF)
+    wait_for(lambda: not hal.get_value("spindle.0.on"),
+             "manual spindle off while starting: spindle stayed on")
+    hal.set_p("spindle.0.at-speed", "true")
+    assert_stays_stopped(stopped_x, "manual spindle off while starting")
+    if hal.get_value("spindle.0.on"):
+        fail("manual spindle off while starting: spindle on while STOPPED")
+
+    # A manual spindle on in the other direction cancels the Resume too.
+    hal.set_p("spindle.0.at-speed", "false")
+    c.auto(linuxcnc.AUTO_RESUME)
+    assert_held_in_starting(stopped_x, "manual reverse while starting")
+    c.spindle(linuxcnc.SPINDLE_REVERSE, 300.0, 0)
+    wait_for(lambda: s.spindle[0]["direction"] == -1,
+             "manual reverse while starting: spindle did not reverse")
+    hal.set_p("spindle.0.at-speed", "true")
+    assert_stays_stopped(stopped_x, "manual reverse while starting")
+
+    # Resume restores the program's spindle (forward) and continues.
+    c.auto(linuxcnc.AUTO_RESUME)
+    spin_up_after_restore("Resume after manual spindle commands")
+    wait_resumed_after_atspeed(stopped_x, "Resume after manual spindle commands")
+    if s.spindle[0]["direction"] != 1:
+        fail("Resume did not restore the program's spindle direction")
+    wait_for_program_complete(4.0)
+    assert_outputs_stopped_after_program()
+
+
+def run_manual_coolant_while_starting_test():
+    # A manual coolant command while Resume waits in STARTING cancels the
+    # Resume as well: every restored output is switched off again.
+    open_auto_program("pause-park.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: 0.5 < s.position[0] < 6.0 and outputs_on(),
+        "program did not reach the feed with spindle and coolant on",
+    )
+    c.program_stop()
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STOPPED and outputs_off(),
+        "Stop did not park spindle and coolant",
+    )
+    stopped_x = s.position[0]
+    hal.set_p("spindle.0.at-speed", "false")
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STARTING and outputs_on(),
+        "Resume did not restore spindle, mist and flood",
+    )
+    c.flood(linuxcnc.FLOOD_OFF)
+    wait_for(lambda: not hal.get_value("iocontrol.0.coolant-flood"),
+             "manual flood off while starting: flood stayed on")
+    hal.set_p("spindle.0.at-speed", "true")
+    assert_stays_stopped(stopped_x, "manual flood off while starting")
+    if not outputs_off():
+        fail("manual flood off while starting: outputs left on while STOPPED")
+
+    c.auto(linuxcnc.AUTO_RESUME)
+    spin_up_after_restore("Resume after manual flood off")
+    wait_resumed_after_atspeed(stopped_x, "Resume after manual flood off")
+    if not outputs_on():
+        fail("Resume did not restore spindle, mist and flood")
+    wait_for_program_complete(10.0)
+    assert_outputs_stopped_after_program()
+
+
+def run_manual_outputs_while_stopped_test():
+    # Manual spindle and coolant commands are accepted while STOPPED. Resume
+    # then restores what the Stop saved (spindle at its program speed and
+    # direction, mist and flood on) and leaves alone what the Stop did not
+    # save.
+    open_auto_program("pause-park.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: 0.5 < s.position[0] < 6.0 and outputs_on(),
+        "program did not reach the feed with spindle and coolant on",
+    )
+    c.program_stop()
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STOPPED and outputs_off(),
+        "Stop did not park spindle and coolant",
+    )
+    stopped_x = s.position[0]
+
+    c.spindle(linuxcnc.SPINDLE_REVERSE, 100.0, 0)
+    c.mist(linuxcnc.MIST_ON)
+    wait_for(
+        lambda: hal.get_value("spindle.0.on")
+        and s.spindle[0]["direction"] == -1
+        and hal.get_value("iocontrol.0.coolant-mist"),
+        "manual commands while stopped did not take effect",
+    )
+    assert_stays_stopped(stopped_x, "manual commands while stopped", hold=0.3)
+    c.mist(linuxcnc.MIST_OFF)
+    c.spindle(linuxcnc.SPINDLE_OFF)
+    wait_for(outputs_off, "manual off commands while stopped did not take effect")
+
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_resumed_after_atspeed(stopped_x, "Resume after manual commands")
+    if not outputs_on():
+        fail("Resume did not restore spindle, mist and flood")
+    if s.spindle[0]["direction"] != 1 or not math.isclose(
+            s.spindle[0]["speed"], 300.0, abs_tol=0.01):
+        fail("Resume did not restore the program's spindle: direction %d speed %.3f"
+             % (s.spindle[0]["direction"], s.spindle[0]["speed"]))
+
+    # An output the Stop did not save stays as the operator left it.
+    open_auto_program("resume-atspeed.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    stopped_x = stop_feed_at(0.3, "unsaved flood")
+    c.flood(linuxcnc.FLOOD_ON)
+    wait_for(lambda: hal.get_value("iocontrol.0.coolant-flood"),
+             "manual flood on while stopped did not take effect")
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_resumed_after_atspeed(stopped_x, "Resume with unsaved flood")
+    if not hal.get_value("iocontrol.0.coolant-flood"):
+        fail("Resume switched off flood the operator switched on while stopped")
+    wait_for_program_complete(4.0)
+    assert_outputs_stopped_after_program()
+
+
+def run_manual_spindle_while_stopping_test(label, send):
+    # A manual spindle command while Stop waits in STOPPING is refused, as
+    # while a program runs: Stop saves the spindle only once motion is at
+    # rest, and would save the manual state for Resume to restore.
+    open_auto_program("system-command.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: s.exec_state == linuxcnc.EXEC_WAITING_FOR_SYSTEM_CMD
+        and hal.get_value("spindle.0.speed-out") > 0.0,
+        "M101 did not start",
+    )
+    while e.poll():
+        pass
+    c.program_stop()
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STOPPING
+        and s.hold_wait == linuxcnc.HOLD_WAIT_SYSTEM_COMMAND,
+        "Stop did not wait for M101",
+        timeout=1.0,
+    )
+    send()
+    if c.wait_complete(2.0) != linuxcnc.RCS_ERROR:
+        fail("manual %s during STOPPING was not refused" % label)
+    deadline = time.time() + 2.0
+    while True:
+        err = e.poll()
+        if err and "while the program is stopping" in err[1]:
+            break
+        if time.time() > deadline:
+            fail("manual %s during STOPPING gave no operator error" % label)
+        time.sleep(0.02)
+    s.poll()
+    if s.stop_state != linuxcnc.STOP_STOPPING:
+        fail("M101 finished before manual %s was sent" % label)
+    if not hal.get_value("spindle.0.on") or s.spindle[0]["direction"] != 1:
+        fail("refused manual %s changed the spindle" % label)
+
+    wait_for(
+        lambda: s.stop_state == linuxcnc.STOP_STOPPED and s.task_paused,
+        "Stop did not complete after M101",
+    )
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for(lambda: s.position[0] > 0.05,
+             "refused manual %s: Resume did not continue the feed" % label)
+    if not hal.get_value("spindle.0.on") or s.spindle[0]["direction"] != 1:
+        fail("refused manual %s: feed resumed without the program's spindle"
+             % label)
+    wait_for_program_complete(5.0)
+    assert_outputs_stopped_after_program()
+
+
+def wait_paused_in_dwell(program="dwell.ngc"):
+    open_auto_program(program)
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: s.exec_state == linuxcnc.EXEC_WAITING_FOR_DELAY
+        and s.delay_left > 2.0,
+        "G4 did not enter its dwell",
+    )
+    c.auto(linuxcnc.AUTO_PAUSE)
+    wait_for(lambda: s.task_paused, "task did not pause during G4")
+
+
+def run_pause_dwell_test():
+    # A G4 dwell is frozen while paused, as it is while stopped (dwell): the
+    # rest of it runs after Resume.
+    wait_paused_in_dwell()
+    paused_delay = s.delay_left
+    time.sleep(0.5)
+    s.poll()
+    if s.delay_left < paused_delay - 0.1:
+        fail("G4 delay elapsed while paused: %.3f -> %.3f"
+             % (paused_delay, s.delay_left))
+    if s.exec_state != linuxcnc.EXEC_WAITING_FOR_DELAY:
+        fail("G4 ended while paused")
+
+    c.auto(linuxcnc.AUTO_RESUME)
+    time.sleep(0.5)
+    s.poll()
+    if not math.isclose(s.position[0], 0.0, abs_tol=0.001):
+        fail("motion started before the rest of the G4 delay elapsed")
+    if s.delay_left > paused_delay - 0.3:
+        fail("G4 delay did not run on after Resume: %.3f" % s.delay_left)
+    wait_for_program_complete(5.0)
+
+
+def run_pause_step_empty_queue_test():
+    # Pause during a dwell leaves nothing queued in motion. Single Step then
+    # has no queued motion to step, so task resumes the planner's hold
+    # instead: the Step finishes the dwell's line, and the next Step moves
+    # the following line and stops at its end.
+    wait_paused_in_dwell("dwell-step.ngc")
+    if s.queue != 0:
+        fail("motion queue not empty during G4: %d" % s.queue)
+    if not s.paused:
+        fail("Pause did not hold motion")
+    c.auto(linuxcnc.AUTO_STEP)
+    wait_for(
+        lambda: not s.paused,
+        "Step while paused with an empty queue left motion held",
+    )
+    wait_for(
+        lambda: s.exec_state != linuxcnc.EXEC_WAITING_FOR_DELAY
+        and s.task_paused,
+        "Step did not finish the dwell",
+    )
+    time.sleep(0.3)
+    s.poll()
+    if not math.isclose(s.position[0], 0.0, abs_tol=0.001):
+        fail("Step from the dwell ran on into the next line")
+    c.auto(linuxcnc.AUTO_STEP)
+    wait_for(
+        lambda: math.isclose(s.position[0], 5.0, abs_tol=0.001)
+        and abs(s.current_vel) < 1e-9
+        and s.task_paused
+        and s.interp_state != linuxcnc.INTERP_IDLE,
+        "Step did not run the line after the dwell and stop",
+    )
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for_program_complete(10.0)
+
+
 def run_refused_while_stopping_test(label, send):
     # Resume, Run or Step during STOPPING is refused, not remembered: the
     # operator resumes once the machine has stopped. Stop then completes and
@@ -2235,6 +2584,7 @@ SCENARIOS = {
     "step-stopping-refused": lambda: run_refused_while_stopping_test(
         "Step", lambda: c.auto(linuxcnc.AUTO_STEP)),
     "pause-inflight-step": run_pause_inflight_single_step_test,
+    "pause-then-stop": run_pause_then_stop_parks_test,
     "inflight-step-short": run_inflight_short_block_step_test,
     "resume-s0": run_resume_zero_speed_test,
     "multi-spindle": run_multi_spindle_stop_resume_test,
@@ -2247,6 +2597,15 @@ SCENARIOS = {
     "g95-between-g33": run_g95_between_g33_stop_resume_test,
     "inflight-step-g33-chain": run_inflight_step_g33_chain_test,
     "spindle-state": run_stopped_spindle_s_word_test,
+    "manual-spindle-starting": run_manual_spindle_while_starting_test,
+    "manual-coolant-starting": run_manual_coolant_while_starting_test,
+    "manual-while-stopped": run_manual_outputs_while_stopped_test,
+    "manual-spindle-off-stopping": lambda: run_manual_spindle_while_stopping_test(
+        "spindle off", lambda: c.spindle(linuxcnc.SPINDLE_OFF)),
+    "manual-spindle-reverse-stopping": lambda: run_manual_spindle_while_stopping_test(
+        "spindle reverse", lambda: c.spindle(linuxcnc.SPINDLE_REVERSE, 300.0, 0)),
+    "pause-dwell": run_pause_dwell_test,
+    "pause-step-empty-queue": run_pause_step_empty_queue_test,
 }
 
 scenario = os.environ.get("RESUMABLE_STOP_SCENARIO")
