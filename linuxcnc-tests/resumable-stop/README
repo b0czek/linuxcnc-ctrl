@@ -12,6 +12,9 @@ are its subdirectories, which can run in parallel:
              the trapezoidal re-run of fperrev
   threading  G33, G33.1 and G95 Stop cases, commands queued behind them, and
              the trapezoidal re-run of g33-chain
+  start-angle  the D word start angle (0029): thread phase of G76 and G33
+             cuts after Stop or Pause in the index or angle wait, an index
+             pulse while stopped, Stop mid-cut and Single Step
   general    everything else, including the at-speed, dwell, orientation and
              homing scenarios and the trapezoidal re-runs of ordinary and
              single-step
@@ -118,3 +121,12 @@ Arc blending is enabled for all scenarios, so the exact-clearance assertions
 also prove that a marked G76 retract endpoint is not trimmed by a following
 rapid. The handoff stress case uses a slow synchronized feed and issues Stop at
 least 20 task cycles before the cut endpoint.
+The start-angle scenarios sample the spindle and axis positions every half
+millisecond and read each cut's thread phase: the spindle angle, past its
+index pulse and past the encoder's index angle, at which Z is 2 mm into the
+cut, less 2 mm of pitch. It must equal D in an uninterrupted run (D180, and
+D90 for G76.1 and a tapered drive line), after Stop mid-cut, after Stop or
+Pause while a G76 pass waits for its angle (held in place, then a fresh index
+and the full angle), after an index pulse delivered while stopped in the index
+wait (with D180 and without D), after Single Step through the passes, and
+after Stop in a G33's angle wait, which lets the G33 finish first.

@@ -1,0 +1,5 @@
+Checks the D word start angle (0029) on the threading cycles of this series
+(0008): every pass of G76.1 alternating infeed and of a tapered drive line,
+entry tapers included, passes the angle to START_SPEED_FEED_SYNCH, the exit
+taper does not (as in upstream G76), and a negative D is used as its
+magnitude. D on G96 (CSS speed limit) and G41 (tool number) still works.

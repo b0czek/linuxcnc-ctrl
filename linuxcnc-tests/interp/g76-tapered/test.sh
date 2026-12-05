@@ -34,7 +34,6 @@ fi
 # Each invalid program must be rejected with its own message.
 declare -A expected_error=(
     [invalid-both-modes.ngc]="Two g codes used from same modal group"
-    [invalid-d.ngc]="D word with no G41, G41.1, G42, G42.1, G71, G71.1, G71.2 G73, G83 or G96 to use it"
     [invalid-y.ngc]="Cannot move Y axis with G76"
     [invalid-zero-z.ngc]="In G76, a tapered drive line must have nonzero Z length"
 )

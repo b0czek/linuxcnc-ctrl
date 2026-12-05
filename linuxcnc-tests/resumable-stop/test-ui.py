@@ -4,6 +4,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import hal
@@ -2547,6 +2548,274 @@ def run_stopped_spindle_s_word_test():
     wait_for_program_complete(8.0)
 
 
+# --- D word start angle (0029) ---------------------------------------------
+#
+# A synchronized cut starts D degrees past its spindle index pulse. The
+# encoder resets spindle.0.revs at that pulse, so the thread phase of a cut
+# can be read off the spindle angle at which Z reaches a fixed depth into the
+# cut: phase = revs - depth / pitch, which is D / 360 once the axis tracks the
+# spindle. A Stop, Pause or Single Step must not change it.
+
+PHASE_DEPTH = 2.0   # mm into the cut at which the phase is read
+PHASE_TOL = 0.05    # rev; the simulated encoder resolves 1/48 rev
+ENCODER_COUNTS = 48  # encoder_0 counts per revolution (core_sim.hal)
+
+
+class SpindlePhaseSampler:
+    def __init__(self):
+        self.samples = []
+        self.times = []
+        self.falls = 0
+        self.running = True
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        previous = None
+        while self.running:
+            sample = (
+                bool(hal.get_value("spindle.0.index-enable")),
+                hal.get_value("spindle.0.revs"),
+                hal.get_value("joint.0.motor-pos-cmd"),
+                hal.get_value("joint.2.motor-pos-cmd"),
+                hal.get_value("encoder_0.rawcounts"),
+            )
+            if previous is not None and previous[0] and not sample[0]:
+                self.falls += 1
+            self.samples.append(sample)
+            self.times.append(time.monotonic())
+            previous = sample
+            time.sleep(0.0005)
+
+    def stop(self):
+        self.running = False
+        self.thread.join()
+
+    def last(self):
+        return self.samples[-1]
+
+    def cuts(self, pitch):
+        """Phase and pitch of every cut that ran after an index pulse.
+
+        The phase is read twice: from spindle.0.revs, which counts from the
+        index pulse the cut synchronized to, and from the encoder's raw count,
+        which no index pulse resets, against the angle at which the encoder
+        sees its index. Only the second shows a cut synchronized to a pulse
+        that was not the spindle's index.
+        """
+        data = list(zip(self.samples, self.times))
+        groups = []
+        index_counts = []
+        start = None
+        for i in range(1, len(data)):
+            if data[i - 1][0][0] and not data[i][0][0]:
+                start = i
+                index_counts.append(data[i][0][4] % ENCODER_COUNTS)
+            elif not data[i - 1][0][0] and data[i][0][0] and start is not None:
+                groups.append(data[start:i])
+                start = None
+        if start is not None:
+            groups.append(data[start:])
+        if not index_counts:
+            return []
+        index_count = max(set(index_counts), key=index_counts.count)
+
+        def at_z(group, z_target, field):
+            for (a, ta), (b, tb) in zip(group, group[1:]):
+                if a[3] > z_target >= b[3]:
+                    # Python threads can be starved (c.wait_complete() keeps
+                    # the interpreter lock); a reading across a gap is void.
+                    if tb - ta > 0.02:
+                        fail("spindle phase sampler missed %.3f s" % (tb - ta))
+                    f = (a[3] - z_target) / (a[3] - b[3])
+                    return a[field] + f * (b[field] - a[field])
+            return None
+
+        result = []
+        for group in groups:
+            z_rest = group[0][0][3]
+            revs = at_z(group, z_rest - PHASE_DEPTH, 1)
+            if revs is None:
+                continue  # an index pulse that no cut followed
+            raw = at_z(group, z_rest - PHASE_DEPTH, 4)
+            true_phase = ((raw - index_count) / ENCODER_COUNTS
+                          - PHASE_DEPTH / pitch) % 1.0
+            r1 = at_z(group, z_rest - 1.0, 1)
+            r3 = at_z(group, z_rest - 3.0, 1)
+            measured_pitch = 2.0 / (r3 - r1) if r1 is not None and r3 and r3 > r1 else 0.0
+            result.append((revs - PHASE_DEPTH / pitch, true_phase, measured_pitch))
+        return result
+
+
+def check_thread_phases(sampler, expected_cuts, angle, label, pitch=1.0):
+    sampler.stop()
+    cuts = sampler.cuts(pitch)
+    for i, (phase, true_phase, measured_pitch) in enumerate(cuts):
+        print("%s cut %d: phase %.4f rev past its index, %.4f past the "
+              "spindle index angle, pitch %.4f"
+              % (label, i, phase, true_phase, measured_pitch))
+    if len(cuts) != expected_cuts:
+        fail("%s ran %d synchronized cuts after an index pulse, expected %d"
+             % (label, len(cuts), expected_cuts))
+    expected = angle / 360.0
+    for i, (phase, true_phase, measured_pitch) in enumerate(cuts):
+        if abs(phase - expected) > PHASE_TOL:
+            fail("%s cut %d started %.4f rev past its index, expected %.4f"
+                 % (label, i, phase, expected))
+        off = abs(true_phase - expected % 1.0)
+        if min(off, 1.0 - off) > PHASE_TOL:
+            fail("%s cut %d is %.4f rev past the spindle index angle, "
+                 "expected %.4f" % (label, i, true_phase, expected % 1.0))
+        if abs(measured_pitch - pitch) > 0.02 * pitch:
+            fail("%s cut %d advanced %.4f mm/rev, expected %.4f"
+                 % (label, i, measured_pitch, pitch))
+
+
+def assert_held(message, hold=0.25):
+    held_x, held_z = s.position[0], s.position[2]
+    time.sleep(hold)
+    s.poll()
+    if not (math.isclose(s.position[0], held_x, abs_tol=0.001)
+            and math.isclose(s.position[2], held_z, abs_tol=0.001)):
+        fail("%s moved while held" % message)
+
+
+def wait_in_angle_hold(sampler, falls, message):
+    """Wait until the cut after index pulse number FALLS waits for its angle."""
+    def holding():
+        if sampler.falls < falls:
+            return False
+        index_enable, revs = sampler.last()[:2]
+        return not index_enable and 0.05 < revs < 0.3 and abs(s.current_vel) < 0.001
+    wait_for(holding, "%s did not wait for its start angle" % message, timeout=20.0,
+             poll_interval=0.002)
+
+
+def run_g76_angle_reference_test():
+    sampler = SpindlePhaseSampler()
+    open_auto_program("g76-d.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for_program_complete(20.0, expected_z=-5.0, timeout=60.0)
+    check_thread_phases(sampler, 3, 180.0, "uninterrupted G76 D180")
+
+
+def run_g76_angle_variants_test():
+    sampler = SpindlePhaseSampler()
+    open_auto_program("g76-d-variants.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for_program_complete(20.0, expected_z=-5.0, timeout=90.0)
+    check_thread_phases(sampler, 6, 90.0, "G76.1 and tapered G76 D90")
+
+
+def run_g76_angle_stop_cut_test():
+    sampler = SpindlePhaseSampler()
+    open_auto_program("g76-d.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: s.position[0] < 9.5 and -4.5 < s.position[2] < -0.5,
+        "G76 D180 did not enter its first cut", timeout=20.0)
+    c.program_stop()
+    wait_for(lambda: s.stop_state == linuxcnc.STOP_STOPPED and s.task_paused,
+             "G76 D180 did not stop after its first pass", timeout=15.0)
+    if s.position[2] > -4.90 or not math.isclose(s.position[0], 10.4, abs_tol=0.05):
+        fail("G76 D180 did not stop at the first pass clearance: X=%.4f Z=%.4f"
+             % (s.position[0], s.position[2]))
+    assert_held("G76 D180")
+    resume_and_wait_for_x_motion(s.position[0])
+    wait_for_program_complete(20.0, expected_z=-5.0, timeout=60.0)
+    check_thread_phases(sampler, 3, 180.0, "G76 D180 Stop mid-cut")
+
+
+def run_g76_angle_hold_interrupt_test(pause):
+    label = "G76 D180 %s in the angle wait" % ("Pause" if pause else "Stop")
+    sampler = SpindlePhaseSampler()
+    open_auto_program("g76-d.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    # The second pass: its approach and infeed are done, the index has passed
+    # and the axis waits at rest for the spindle to turn through D.
+    wait_in_angle_hold(sampler, 2, label)
+    held_x, held_z = s.position[0], s.position[2]
+    if pause:
+        c.auto(linuxcnc.AUTO_PAUSE)
+        wait_for(lambda: s.task_paused and s.paused, "%s did not hold" % label)
+    else:
+        c.program_stop()
+        wait_for(lambda: s.stop_state == linuxcnc.STOP_STOPPED and s.task_paused,
+                 "%s did not reach STOPPED" % label, timeout=15.0)
+    # Nothing of the cut has run: it is held where it waited.
+    if not (math.isclose(s.position[0], held_x, abs_tol=0.001)
+            and math.isclose(s.position[2], held_z, abs_tol=0.001)):
+        fail("%s ran the cut before holding: X=%.4f Z=%.4f, waited at X=%.4f Z=%.4f"
+             % (label, s.position[0], s.position[2], held_x, held_z))
+    # Let the spindle turn on past the angle (Pause) or stand still (Stop):
+    # neither may start the cut.
+    time.sleep(1.5)
+    assert_held(label)
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for_program_complete(20.0, expected_z=-5.0, timeout=60.0)
+    check_thread_phases(sampler, 3, 180.0, label)
+
+
+def run_g76_angle_index_while_stopped_test(program="g76-d.ngc", angle=180.0):
+    label = "G76 D%g index while stopped" % angle
+    subprocess.run(["halcmd", "unlinkp", "encoder_0.phase-Z"], check=True)
+    hal.set_p("encoder_0.phase-Z", "false")
+    sampler = SpindlePhaseSampler()
+    open_auto_program(program)
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: hal.get_value("spindle.0.index-enable")
+        and s.position[0] < 9.95
+        and math.isclose(s.position[2], 0.0, abs_tol=0.001)
+        and abs(s.current_vel) < 0.001
+        # stop half a turn from the index angle, so that the pulse below
+        # comes at a spindle angle a real index never does
+        and 18 <= hal.get_value("encoder_0.rawcounts") % ENCODER_COUNTS <= 30,
+        "%s: the first cut did not wait for its index" % label, timeout=15.0,
+        poll_interval=0.002)
+    c.program_stop()
+    wait_for(lambda: s.stop_state == linuxcnc.STOP_STOPPED and s.task_paused,
+             "%s did not reach STOPPED" % label)
+    # An index pulse while the spindle coasts down after the park must not be
+    # taken as the cut's index, nor start its angle wait.
+    hal.set_p("encoder_0.phase-Z", "true")
+    time.sleep(0.05)
+    hal.set_p("encoder_0.phase-Z", "false")
+    time.sleep(0.5)
+    assert_held(label)
+    subprocess.run(["halcmd", "net", "spindle-phase-Z", "encoder_0.phase-Z"],
+                   check=True)
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for_program_complete(20.0, expected_z=-5.0, timeout=60.0)
+    check_thread_phases(sampler, 3, angle, label)
+
+
+def run_g33_angle_stop_test():
+    label = "G33 D180 Stop in the angle wait"
+    sampler = SpindlePhaseSampler()
+    open_auto_program("g33-d.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_in_angle_hold(sampler, 1, label)
+    c.program_stop()
+    # A G33 run finishes before the hold (0004), angle wait included.
+    wait_for(lambda: s.stop_state == linuxcnc.STOP_STOPPED and s.task_paused,
+             "%s did not reach STOPPED" % label, timeout=15.0)
+    if s.position[2] > -4.90 or s.position[0] > 10.1:
+        fail("%s did not finish the G33 before STOPPED: X=%.4f Z=%.4f"
+             % (label, s.position[0], s.position[2]))
+    resume_and_wait_for_x_motion(s.position[0])
+    wait_for_program_complete(20.0, expected_z=-5.0, timeout=30.0)
+    check_thread_phases(sampler, 1, 180.0, label)
+
+
+def run_g76_angle_single_step_test():
+    sampler = SpindlePhaseSampler()
+    run_g76_single_step_program(
+        "g76-d-step.ngc", ((10.4, 10.4), (10.2, 10.2), (10.0, 10.0)),
+        "G76 D180")
+    check_thread_phases(sampler, 3, 180.0, "G76 D180 Single Step")
+
+
 SCENARIOS = {
     "idle-rejected": run_idle_program_stop_rejected_test,
     "ordinary": run_ordinary_stop_resume_test,
@@ -2606,6 +2875,16 @@ SCENARIOS = {
         "spindle reverse", lambda: c.spindle(linuxcnc.SPINDLE_REVERSE, 300.0, 0)),
     "pause-dwell": run_pause_dwell_test,
     "pause-step-empty-queue": run_pause_step_empty_queue_test,
+    "g76-angle-reference": run_g76_angle_reference_test,
+    "g76-angle-variants": run_g76_angle_variants_test,
+    "g76-angle-stop-cut": run_g76_angle_stop_cut_test,
+    "g76-angle-stop-wait": lambda: run_g76_angle_hold_interrupt_test(False),
+    "g76-angle-pause-wait": lambda: run_g76_angle_hold_interrupt_test(True),
+    "g76-angle-index-stopped": run_g76_angle_index_while_stopped_test,
+    "g76-index-stopped": lambda: run_g76_angle_index_while_stopped_test(
+        "g76.ngc", 0.0),
+    "g76-angle-single-step": run_g76_angle_single_step_test,
+    "g33-angle-stop-wait": run_g33_angle_stop_test,
 }
 
 scenario = os.environ.get("RESUMABLE_STOP_SCENARIO")
