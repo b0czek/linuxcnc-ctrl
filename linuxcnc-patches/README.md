@@ -206,7 +206,7 @@ Tests: `interp/tool-wear`, `interp/tool-line-length`, `tool-wear-abort`,
   flanks. Full-depth and spring passes stay centered, and `Q0` centers every
   pass. Status reports it as `G76`.
 
-`D` is not accepted on either code.
+Both take 0029's start angle `D`.
 
 Tests: `interp/g76-tapered`, `g76-tapered-pitch`.
 
