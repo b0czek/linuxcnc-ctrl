@@ -362,7 +362,7 @@ void START_CUTTER_RADIUS_COMPENSATION(int side) {
 void STOP_CUTTER_RADIUS_COMPENSATION() {
   recording::record(recording::CutterCompensation{CANON_SIDE_OFF});
 }
-void START_SPEED_FEED_SYNCH(int, double, bool) {}
+void START_SPEED_FEED_SYNCH(int, double, bool, double) {}
 void STOP_SPEED_FEED_SYNCH() {}
 void STOP() {}
 

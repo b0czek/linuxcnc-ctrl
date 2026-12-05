@@ -206,7 +206,7 @@ Tests: `interp/tool-wear`, `interp/tool-line-length`, `tool-wear-abort`,
   flanks. Full-depth and spring passes stay centered, and `Q0` centers every
   pass. Status reports it as `G76`.
 
-`D` is not accepted on either code.
+Both take 0029's start angle `D`.
 
 Tests: `interp/g76-tapered`, `g76-tapered-pitch`.
 
@@ -413,3 +413,20 @@ Ruckig, and the final retract of a rigid tap runs trapezoidal like the rest of
 the tap.
 
 Tests: `scurve-sync-start`.
+
+### 0029 — Spindle start angle (`D`) for `G33` and `G76`
+
+Backport of upstream commits dae3be8 and 284e4ef. `D` on `G33`, `G76` and
+`G76.1` is the start angle in degrees past the spindle index pulse: each
+synchronized cut, every `G76` pass included, holds at rest after the index
+until the spindle has turned through it. No `D` is 0; a negative `D` is used
+as its magnitude; 360 or more is not reduced. `START_SPEED_FEED_SYNCH()` takes
+a defaulted angle argument. The sync origin stays on the index, so a thread no
+longer shifts with spindle speed.
+
+Stop or Pause while a `G76` pass waits for its index or its angle holds it
+there; Resume waits for a fresh index and the full angle. A `G33` run finishes
+first, as in 0004.
+
+Tests: upstream `tests/interp/g76-d-word`, `tests/motion/spindle-angle-offset`;
+`interp/g76-d-word-series`, `resumable-stop/start-angle`.
