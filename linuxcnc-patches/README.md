@@ -126,7 +126,14 @@ way finishes first: a run of `G33`/`G33.1` synchronized moves, a rigid tap, a
 `G28.2` homing cycle, a tool change or other I/O command, and a running user
 M-code (`M100`–`M199`, executor requests, availability handshakes). Commands
 behind the hold (`M5`, `S`, `M9`, ...) run in program order after Resume. A
-`G4` dwell is frozen while a Stop is in progress.
+`G4` dwell is frozen while held, by Pause or Stop; its rest runs after
+Resume.
+
+Manual spindle and coolant commands work while `STOPPED`; Resume restores
+what the Stop saved and leaves other outputs as the operator set them. A
+manual spindle or coolant command while `STARTING`, like Stop or Pause,
+returns to `STOPPED`; a restored spindle found off or reversed when motion
+would continue does too, with an operator error.
 
 Interface:
 
@@ -136,10 +143,10 @@ Interface:
   task-status protobuf; `STOPPED` is reported only at rest. `interp_state` is
   `PAUSED` throughout a Stop.
 - `hold_wait` names what a Stop or Pause is waiting for
+- Raw `EMC_TRAJ_PAUSE` is refused outside AUTO PAUSED and raw
+  `EMC_TRAJ_RESUME` in AUTO PAUSED; use the task-level Pause and Resume
 
-Limitations: Resume, Run and Step are refused while `STOPPING`. Position-
-synchronized threading (`G33`, `G33.1`, `G76`) and rigid tapping always use
-the trapezoidal planner, so they run without jerk limiting.
+Limitations: Resume, Run and Step are refused while `STOPPING`.
 
 Tests: `resumable-stop/{general,threading,g76-stop,g76-step}`.
 
@@ -387,3 +394,20 @@ a blend accounts for the next segment's velocity instead of its distance. Both
 are upstream planner bugs, also present in plain `v2.10.0-pre2`.
 
 Tests: `sync-feed-noise`.
+
+### 0027 — Run position-synchronized moves trapezoidal with the S-curve planner
+
+Backport of upstream commit 44685c2. With `PLANNER_TYPE = 1`, `G33`, `G33.1`
+and `G76` moves run on the trapezoidal planner, so they follow the spindle
+instead of oscillating around it; they are not jerk limited.
+
+Tests: upstream `tests/motion/spindle-sync-scurve`.
+
+### 0028 — Avoid Ruckig failures in spindle-synchronized moves
+
+With `PLANNER_TYPE = 1`, a `G95` move whose spindle feedback reads 0 (spindle
+stopped, or just after `M3`) waits in velocity control instead of failing in
+Ruckig, and the final retract of a rigid tap runs trapezoidal like the rest of
+the tap.
+
+Tests: `scurve-sync-start`.

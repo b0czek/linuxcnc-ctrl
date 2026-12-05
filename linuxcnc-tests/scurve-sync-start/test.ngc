@@ -1,0 +1,11 @@
+G21 G90 G94
+G0 X0 Z0
+(feed per revolution at once after M3, while spindle feedback is still 0)
+S300 M3
+G95 G1 X3 F0.1
+G94
+(a rigid tap: its final placement starts from the retraction speed)
+G0 X10 Z0
+G33.1 Z-5 K1
+M5
+M2

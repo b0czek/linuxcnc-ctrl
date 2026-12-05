@@ -28,7 +28,7 @@ aborting queued AUTO state, that spindle and coolant outputs are disabled
 while stopped, and that Resume restores them before continuing the same
 program to completion. test.ini selects the jerk-limited trajectory planner
 (PLANNER_TYPE = 1) for every scenario, although position-synchronized moves
-(G33, G76, G33.1) always use the trapezoidal planner; the ordinary,
+(G33, G76, G33.1) use the trapezoidal planner (0027, 0028); the ordinary,
 single-step, fperrev and g33-chain scenarios run a second time with the
 default trapezoidal planner (PLANNER_TYPE = 0), which joins the end of a G33
 to the following feed with a blend arc. Every run rejects zero-limit Ruckig
@@ -77,6 +77,19 @@ The pause-starting scenario pauses while Resume waits in STARTING and checks
 that the program returns to STOPPED with the spindle off and stays there when
 at-speed arrives, then resumes normally. The resume-s0 scenario checks that
 Resume does not wait for at-speed for a spindle restored at S0.
+The manual-spindle-starting scenario switches the spindle off by hand, and
+then reverses it, while Resume waits in STARTING, and checks that each
+cancels the Resume back to STOPPED: at-speed arriving afterwards does not
+move the feed. manual-coolant-starting does the same with flood off.
+manual-while-stopped checks that manual spindle and coolant commands work
+while STOPPED, that Resume restores the saved spindle speed and direction
+and coolant, and that it leaves an output the Stop did not save as the
+operator set it.
+The pause-dwell scenario checks that a G4 dwell is frozen while paused, as
+the dwell scenario checks for Stop, and that its rest runs after Resume.
+pause-step-empty-queue pauses during a dwell (nothing queued in motion) and
+checks that Single Step releases the planner's hold, finishes the dwell's
+line and that the next Step moves one line.
 The spindle-state scenario checks that an S-word for a spindle stopped by M5
 leaves it stopped after a Stop and Resume of the other spindle.
 The G76 scenarios check that Stop executes only the

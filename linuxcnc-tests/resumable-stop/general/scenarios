@@ -27,3 +27,8 @@ trapezoidal:inflight-step-short
 system-command
 set-auto-stopped
 step-after-dwell-stop
+manual-spindle-starting
+manual-coolant-starting
+manual-while-stopped
+pause-dwell
+pause-step-empty-queue

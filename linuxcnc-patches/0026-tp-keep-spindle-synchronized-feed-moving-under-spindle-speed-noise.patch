@@ -23,10 +23,10 @@ encoder reading is. Two planner defects combined:
  1 file changed, 21 insertions(+), 4 deletions(-)
 
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index 62c2084..2d0575f 100644
+index c3f2870..e3a28af 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
-@@ -3223,6 +3223,22 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_
+@@ -3215,6 +3215,22 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_
      int res = (req_a < 0.0 || (req_a == 0.0 && req_v < tc->currentvel)) ?
                TP_SCURVE_ACCEL_DECEL : TP_SCURVE_ACCEL_ACCEL;
  
@@ -49,7 +49,7 @@ index 62c2084..2d0575f 100644
      return res;
  }
  
-@@ -3743,12 +3759,13 @@ STATIC tp_err_t tpActivateSegment(TP_STRUCT * const tp, TC_STRUCT * const tc) {
+@@ -3735,12 +3751,13 @@ STATIC tp_err_t tpActivateSegment(TP_STRUCT * const tp, TC_STRUCT * const tc) {
   */
  STATIC void tpSyncVelocityMode(TP_STRUCT * const tp, TC_STRUCT * const tc, TC_STRUCT * const nexttc) {
      double speed = emcmotStatus->spindle_status[tp->spindle.spindle_num].spindleSpeedIn;

@@ -94,10 +94,10 @@ index b75a21b..913c5b5 100644
                 forgets the Step. */
              emcmotStatus->stepping = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 3cc499c..42f444c 100644
+index ba4064c..489a8ba 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -504,6 +504,7 @@ static int programStartLine = 0;	// which line to run program from
+@@ -506,6 +506,7 @@ static int programStartLine = 0;	// which line to run program from
  int stepping = 0;
  int steppingWait = 0;
  static int steppedLine = 0;
@@ -105,7 +105,7 @@ index 3cc499c..42f444c 100644
  /*
   * Pass groups delimit commands that are still owned by task. Motion that was
   * already queued before resumable Stop is stepped by TP to its marked G76
-@@ -519,6 +520,7 @@ void emcTaskResetSteppingState()
+@@ -521,6 +522,7 @@ void emcTaskResetSteppingState()
      steppedLine = 0;
      currentPassGroup = 0;
      steppedPassGroup = 0;
@@ -113,7 +113,7 @@ index 3cc499c..42f444c 100644
  }
  
  // Variables to handle MDI call interrupts
-@@ -931,6 +933,25 @@ static void emcTaskStepFromStop()
+@@ -933,6 +935,25 @@ static void emcTaskStepFromStop()
      }
  }
  
@@ -139,7 +139,7 @@ index 3cc499c..42f444c 100644
  static void emcTaskStopClear()
  {
      bool was_active = emcStatus &&
-@@ -1608,13 +1629,7 @@ static int emcTaskPlan(void)
+@@ -1670,13 +1691,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -154,7 +154,7 @@ index 3cc499c..42f444c 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1688,20 +1703,9 @@ static int emcTaskPlan(void)
+@@ -1749,20 +1764,9 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -176,7 +176,7 @@ index 3cc499c..42f444c 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1767,13 +1771,7 @@ static int emcTaskPlan(void)
+@@ -1827,13 +1831,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -191,7 +191,7 @@ index 3cc499c..42f444c 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -4135,6 +4133,10 @@ int main(int argc, char *argv[])
+@@ -4201,6 +4199,10 @@ int main(int argc, char *argv[])
  	// update subordinate status
  
  	emcMotionUpdate(&emcStatus->motion);
@@ -238,7 +238,7 @@ index bd8ad13..5d6e0b4 100644
                              // this segment (g64 mode)
  
 diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
-index f36ff3f..62c2084 100644
+index 32ab9ac..c3f2870 100644
 --- a/src/emc/tp/tp.c
 +++ b/src/emc/tp/tp.c
 @@ -127,6 +127,8 @@ STATIC int tpUpdateCycle(TP_STRUCT * const tp,
@@ -296,7 +296,7 @@ index f36ff3f..62c2084 100644
      // Store end of current move as new final goal of TP
      // KLUDGE: endpoint is garbage for rigid tap since it's supposed to retract past the start point.
      if (tc->motion_type != TC_RIGIDTAP) {
-@@ -3507,6 +3531,7 @@ STATIC int tpCompleteSegment(TP_STRUCT * const tp,
+@@ -3499,6 +3523,7 @@ STATIC int tpCompleteSegment(TP_STRUCT * const tp,
              tc == tp->step_tc) {
          tp->step_target_pending = 0;
          tp->step_tc = 0;
@@ -304,7 +304,7 @@ index f36ff3f..62c2084 100644
      }
  
      //TODO make progress to match target?
-@@ -4572,6 +4597,158 @@ STATIC int tpGetQueuedG76PassId(TP_STRUCT * const tp)
+@@ -4552,6 +4577,158 @@ STATIC int tpGetQueuedG76PassId(TP_STRUCT * const tp)
      return tc ? tc->g76_pass_id : 0;
  }
  
@@ -463,7 +463,7 @@ index f36ff3f..62c2084 100644
  /*
   * Hold: Pause, and the motion part of a resumable Stop. Motion decelerates on
   * the path, except what cannot stop part way, which runs to its end first:
-@@ -4597,6 +4774,7 @@ STATIC int tpStop(TP_STRUCT * const tp)
+@@ -4577,6 +4754,7 @@ STATIC int tpStop(TP_STRUCT * const tp)
  {
      bool step_reached = tp->stepping_to_motion_target &&
          !tp->step_target_pending;
@@ -471,7 +471,7 @@ index f36ff3f..62c2084 100644
      tpClearStep(tp);
      tpClearHoldTargets(tp);
      tp->pausing = 1;
-@@ -4622,25 +4800,43 @@ STATIC int tpStop(TP_STRUCT * const tp)
+@@ -4602,25 +4780,43 @@ STATIC int tpStop(TP_STRUCT * const tp)
  }
  
  /*
@@ -523,7 +523,7 @@ index f36ff3f..62c2084 100644
      }
      return TP_ERR_OK;
  }
-@@ -4658,6 +4854,7 @@ int tpResume(TP_STRUCT * const tp)
+@@ -4638,6 +4834,7 @@ int tpResume(TP_STRUCT * const tp)
      if (0 == tp) {
          return TP_ERR_FAIL;
      }

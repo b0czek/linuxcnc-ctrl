@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Sat, 5 Dec 2026 12:25:50 +0100
+Subject: [PATCH] tp: avoid Ruckig failures in spindle-synchronized moves
+
+With PLANNER_TYPE = 1 two spindle-synchronized cases still reach Ruckig
+with limits it cannot plan; it logs the failure and the segment falls back
+to the trapezoidal planner. Both occur without any Stop or Pause, also
+with upstream's 44685c2 (previous patch) applied:
+
+- A feed per revolution (G95, TC_SYNC_VELOCITY) takes its speed limit
+  from spindle feedback, which reads 0 while the spindle is stopped or
+  just after M3. Ruckig position control rejects the zero maximum
+  velocity ("ruckig_plan_position: invalid limits (v=0.000000, ...)",
+  repeated). Stay in velocity control while that limit is zero, as for a
+  zero feed override.
+- The final placement of a rigid tap is no longer position synchronized,
+  so 44685c2 leaves it to the S-curve planner, but it starts from the
+  retraction's speed and acceleration with too little distance to stop
+  ("Ruckig planning failed (first attempt), Back to tp 0"). Run the whole
+  tap trapezoidal.
+
+Test: linuxcnc-tests/scurve-sync-start (linuxcnc-ctrl) runs a G95 move at
+once after M3 and a G33.1 with PLANNER_TYPE = 1 and fails on any logged
+Ruckig failure; without this patch it fails on both.
+---
+ src/emc/tp/tp.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
+index 669d8e9..1dfce1e 100644
+--- a/src/emc/tp/tp.c
++++ b/src/emc/tp/tp.c
+@@ -2942,8 +2942,14 @@ int tpCalculateSCurveAccel(TP_STRUCT const * const tp, TC_STRUCT * const tc, TC_
+     bool is_aborting = tp->aborting;
+ 
+     // Check if feed_override = 0 (not pause/abort, but velocity limited to 0)
++    // A feed per revolution (TC_SYNC_VELOCITY) follows spindle feedback, so
++    // its limit is zero while the spindle is stopped or its feedback still
++    // reads 0 after M3. Ruckig position control rejects a zero maximum
++    // velocity; stay in velocity control until the limit is usable.
+     bool use_velocity_control = (is_pausing || is_aborting ||
+-                                   emcmotStatus->net_feed_scale <= TP_VEL_EPSILON);
++                                   emcmotStatus->net_feed_scale <= TP_VEL_EPSILON ||
++                                   (tc->synchronized == TC_SYNC_VELOCITY &&
++                                    tc_target_vel <= TP_VEL_EPSILON));
+     // Normal operation parameters
+     double effective_max_vel = tc_target_vel;
+     double effective_target_vel = tc_finalvel;
+@@ -3978,6 +3984,16 @@ STATIC int tpUpdateCycle(TP_STRUCT * const tp,
+         *mode = TP_SCURVE_ACCEL_ERROR;
+     }
+ 
++    /* The final placement of a rigid tap is no longer position synchronized,
++     * but it starts from the speed and acceleration of the retraction, which
++     * the S-curve planner cannot bring to rest within its short distance:
++     * Ruckig fails and the segment falls back to trapezoidal anyway. Run the
++     * whole tap trapezoidal. */
++    if (mode && tc->motion_type == TC_RIGIDTAP) {
++        planner_type = 0;
++        *mode = TP_SCURVE_ACCEL_ERROR;
++    }
++
+     if(planner_type != 1){
+         // If the slowdown is not too great, use velocity ramping instead of trapezoidal velocity
+         // Also, don't ramp up for parabolic blends
