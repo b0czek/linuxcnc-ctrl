@@ -110,6 +110,8 @@ NmlSpindleStatus from_spindle(const EMC_SPINDLE_STAT& source) {
   result.spindle_override_enabled = source.spindle_override_enabled;
   result.homed = source.homed;
   result.available = source.available;
+  result.position = source.position;
+  result.index_referenced = source.index_referenced;
   return result;
 }
 

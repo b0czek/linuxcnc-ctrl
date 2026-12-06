@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+for mode in reference estop noencoder; do
+    grep -q "^spindle index reference $mode ok\$" "$1"
+done

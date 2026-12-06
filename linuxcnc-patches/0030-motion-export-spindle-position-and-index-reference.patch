@@ -1,0 +1,365 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Sun, 6 Dec 2026 11:20:09 +0100
+Subject: [PATCH] motion: export spindle position and index reference
+
+EMC_SPINDLE_STAT gains position, motion's spindle.N.revs as read
+(signed revolutions, unmodified, no M4 sign flip), and index_referenced.
+Both are in the Python stat spindle dictionary.
+
+index_referenced is set when HAL clears a spindle index-enable that
+motion armed, so the index search of every position-synchronized move
+(G33, G76, rigid tap) sets it. It is cleared when the spindle's
+availability is released (0017, which also happens at Machine Off for an
+availability-controlled spindle) and on E-stop: task sends the new
+EMCMOT_CLEAR_SPINDLE_INDEX_REFERENCE on the E-stop edge, which also drops
+an index-enable motion still has armed. Machine Off keeps it.
+
+A spindle start (EMCMOT_SPINDLE_ON with a nonzero state) arms
+index-enable once while the spindle is not referenced, available, not
+already armed and not position-synchronized by the planner, so the first
+index after the start resets spindle.revs. A pending arm does not disturb
+the planner: tpActivateSegment() sets index-enable itself and waits for
+it to clear, and its D word angle hold counts from that same pulse. With
+index-enable unconnected the arm stays pending and the spindle stays
+unreferenced; nothing waits for it.
+
+The clear command is only sent for a spindle that is referenced or has
+index-enable armed, so motion-logger expectations are unchanged.
+
+Limits: the encoder needs one index pulse per spindle revolution; an
+encoder count reset outside motion goes unnoticed; LinuxCNC's software
+encoder component counts in 32 bits and wraps on very long runs.
+---
+ docs/src/config/python-interface.adoc         | 11 ++++++
+ docs/src/man/man9/motion.9.adoc               |  2 ++
+ src/emc/motion-logger/motion-logger.c         |  5 +++
+ src/emc/motion/command.c                      | 10 ++++++
+ src/emc/motion/control.c                      | 36 +++++++++++++++++++
+ src/emc/motion/mot_priv.h                     |  2 ++
+ src/emc/motion/motion.h                       |  4 +++
+ src/emc/nml_intf/emc.cc                       |  2 ++
+ src/emc/nml_intf/emc.hh                       |  1 +
+ src/emc/nml_intf/emc_nml.hh                   |  2 ++
+ src/emc/nml_intf/emcops.cc                    |  4 ++-
+ src/emc/task/emctaskmain.cc                   |  8 +++++
+ src/emc/task/taskintf.cc                      | 16 +++++++++
+ src/emc/usr_intf/axis/extensions/emcmodule.cc |  2 ++
+ tests/motion/spindle-angle-offset/test-ui.py  |  4 ++-
+ 15 files changed, 107 insertions(+), 2 deletions(-)
+
+diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
+index f02e07b..3193ac9 100644
+--- a/docs/src/config/python-interface.adoc
++++ b/docs/src/config/python-interface.adoc
+@@ -551,6 +551,14 @@ the joint dictionary entry above.
+ 
+ *increasing*:: '(returns integer)' - unclear.
+ 
++*index_referenced*:: '(returns boolean)' -
++  true once the encoder has cleared an index-enable that motion armed, so
++  `position` counts from an index pulse. Set by every spindle-synchronized
++  move's index search, and by the first index after a spindle start: a
++  spindle started while not referenced arms index-enable once, so
++  `spindle.N.revs` resets there. Cleared when the spindle's availability is
++  released and on E-stop, not on Machine Off.
++
+ *orient_fault*:: '(returns integer)'
+ 
+ *orient_state*:: '(returns integer)'
+@@ -558,6 +566,9 @@ the joint dictionary entry above.
+ *override*:: '(returns float)' -
+   spindle speed override scale.
+ 
++*position*:: '(returns float)' -
++  `spindle.N.revs` as motion reads it: signed revolutions, unmodified.
++
+ *override_enabled*:: '(returns boolean)' -
+   value of the spindle override enabled flag.
+ 
+diff --git a/docs/src/man/man9/motion.9.adoc b/docs/src/man/man9/motion.9.adoc
+index bcf8c31..a424321 100644
+--- a/docs/src/man/man9/motion.9.adoc
++++ b/docs/src/man/man9/motion.9.adoc
+@@ -531,6 +531,8 @@ Example: loadrt motmod ... **unlock_joints_mask=**0x38 creates unlock pins for j
+ **spindle.**_M_**.index-enable** I/O BIT::
+   For correct operation of spindle synchronized moves, this signal must
+   be hooked to the index-enable pin of the spindle encoder.
++  A spindle start also sets it once while the spindle is not index
++  referenced, so the encoder resets `spindle.M.revs` at the next index.
+ **spindle.**_M_**.inhibit** IN BIT::
+   When TRUE, the spindle speed is set and held to 0.
+ **spindle.**_M_**.is-oriented** IN BIT::
+diff --git a/src/emc/motion-logger/motion-logger.c b/src/emc/motion-logger/motion-logger.c
+index ee94aea..9afaf4c 100644
+--- a/src/emc/motion-logger/motion-logger.c
++++ b/src/emc/motion-logger/motion-logger.c
+@@ -657,6 +657,11 @@ int main(int argc, char* argv[]) {
+                           c->spindle, c->available);
+                 break;
+ 
++            case EMCMOT_CLEAR_SPINDLE_INDEX_REFERENCE:
++                log_print("CLEAR_SPINDLE_INDEX_REFERENCE spindle=%d\n",
++                          c->spindle);
++                break;
++
+             case EMCMOT_JOG_POWER:
+                 log_print("JOG_POWER x_direction=%d, z_direction=%d, feed_per_rev=%.6g, taper_slope=%.6g\n",
+                           c->power_x_direction, c->power_z_direction,
+diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
+index bc25963..fbf76aa 100644
+--- a/src/emc/motion/command.c
++++ b/src/emc/motion/command.c
+@@ -2160,6 +2160,15 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    }
+ 	    break;
+ 
++    case EMCMOT_CLEAR_SPINDLE_INDEX_REFERENCE:
++        spindle_num = emcmotCommand->spindle;
++        if (spindle_num < 0 || spindle_num >= emcmotConfig->numSpindles) {
++            emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_PARAMS;
++            break;
++        }
++        clear_spindle_index_reference(spindle_num);
++        break;
++
+     case EMCMOT_SET_SPINDLE_PARAMS:
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "SPINDLE_SETUP: spindle %d/%d max_pos %f min_pos %f"
+                 "max_neg %f min_neg %f, home: %f, %f, %d",
+@@ -2231,6 +2240,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	            emcmotStatus->spindle_status[n].brake = 0; //disengage brake
+             }
+             apply_spindle_limits(&emcmotStatus->spindle_status[n]);
++            if (emcmotCommand->state) arm_spindle_index_reference(n);
+             if (emcmotCommand->wait_for_spindle_at_speed ==
+                     EMCMOT_SPINDLE_AT_SPEED_PRESERVE && emcmotCommand->state) {
+                 /* A resumable Stop restoring this spindle: task waits for
+diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
+index 2d668eb..e01e9fc 100644
+--- a/src/emc/motion/control.c
++++ b/src/emc/motion/control.c
+@@ -723,12 +723,44 @@ void availability_release_spindle(int n, availability_fault_t fault)
+     s->locked = 0;
+     s->orient_state = EMCMOT_ORIENT_NONE;
+     s->spindle_index_enable = 0;
++    s->index_referenced = 0;
+     hal_set_bool(emcmot_hal_data->spindle[n].spindle_index_enable, 0);
+     old_motion_index[n] = old_hal_index[n] = 0;
+     hal_set_bool(emcmot_hal_data->spindle[n].spindle_orient, 0);
+     hal_set_bool(emcmot_hal_data->spindle[n].spindle_locked, 0);
+ }
+ 
++/* A spindle start arms index-enable once while the spindle is not index
++ * referenced, so that the first index pulse references spindle.revs. Not
++ * while the planner tracks the spindle position (G33, G76, rigid tap): the
++ * pulse resets spindle.revs. A pending arm is harmless to the planner's own
++ * index search, which waits for the next pulse either way. */
++void arm_spindle_index_reference(int n)
++{
++    spindle_status_t *s = &emcmotStatus->spindle_status[n];
++    if (s->index_referenced || s->spindle_index_enable ||
++        s->availability.state != EMCMOT_AVAILABILITY_AVAILABLE)
++        return;
++    if (emcmotStatus->spindleSync &&
++        emcmotInternal->coord_tp.spindle.spindle_num == n)
++        return;
++    s->spindle_index_enable = 1;
++}
++
++/* E-stop: the encoder count may not survive it. Also drop an index-enable
++ * motion still has armed, so that a later pulse does not reference against a
++ * count reset after it. */
++void clear_spindle_index_reference(int n)
++{
++    spindle_status_t *s = &emcmotStatus->spindle_status[n];
++    s->index_referenced = 0;
++    if (s->spindle_index_enable) {
++        s->spindle_index_enable = 0;
++        hal_set_bool(emcmot_hal_data->spindle[n].spindle_index_enable, 0);
++        old_motion_index[n] = old_hal_index[n] = 0;
++    }
++}
++
+ void availability_cancel(int all)
+ {
+     int n;
+@@ -2632,6 +2664,10 @@ static void output_to_hal(void)
+ 
+ 		if(!hal_get_bool(emcmot_hal_data->spindle[spindle_num].spindle_index_enable)
+ 				&& old_hal_index[spindle_num]) {
++			/* The encoder cleared an index-enable that motion armed: it
++			   reset spindle.revs at an index pulse. */
++			if (emcmotStatus->spindle_status[spindle_num].spindle_index_enable)
++				emcmotStatus->spindle_status[spindle_num].index_referenced = 1;
+ 			emcmotStatus->spindle_status[spindle_num].spindle_index_enable = 0;
+ 		}
+ 
+diff --git a/src/emc/motion/mot_priv.h b/src/emc/motion/mot_priv.h
+index a0b6ea1..ea81814 100644
+--- a/src/emc/motion/mot_priv.h
++++ b/src/emc/motion/mot_priv.h
+@@ -380,6 +380,8 @@ void availability_begin_joint_release(int n);
+ void availability_release_joint(int n, availability_fault_t fault);
+ void availability_release_spindle(int n, availability_fault_t fault);
+ void availability_cancel(int all);
++void arm_spindle_index_reference(int n);
++void clear_spindle_index_reference(int n);
+ int availability_transition_busy(void);
+ int power_jog_permitted(int spindle);
+ 
+diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
+index 0f5b27c..ff507c1 100644
+--- a/src/emc/motion/motion.h
++++ b/src/emc/motion/motion.h
+@@ -184,6 +184,7 @@ extern "C" {
+         EMCMOT_SET_JOINT_AVAILABILITY,
+         EMCMOT_SET_SPINDLE_AVAILABILITY,
+         EMCMOT_JOG_POWER,
++        EMCMOT_CLEAR_SPINDLE_INDEX_REFERENCE, /* E-stop: forget the reference */
+ 
+     } cmd_code_t;
+ 
+@@ -606,6 +607,9 @@ Suggestion: Split this in to an Error and a Status flag register..
+ 	int orient_state;       // orient_state_t
+ 	int spindle_index_enable;  /* hooked to a canon encoder index-enable */
+ 	double spindleRevs;     /* position of spindle in revolutions */
++	/* An index-enable that motion armed has been cleared by HAL: spindleRevs
++	   counts from an index pulse. Cleared on release and E-stop. */
++	int index_referenced;
+ 	double spindleSpeedIn;  /* velocity of spindle in revolutions per minute */
+ 	int at_speed;
+ 	/* Resumable Stop's at-speed wait (see process_inputs()). */
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index 4b94355..80f1f0b 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -1126,6 +1126,8 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
+     cms->update(available);
+     cms->update(availability_state);
+     cms->update(availability_fault);
++    cms->update(position);
++    cms->update(index_referenced);
+ }
+ 
+ /*
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index 572d699..61506c3 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -510,6 +510,7 @@ extern int emcSpindleSetAvailabilityConfig(int spindle, int controlled,
+                                            int initial_available,
+                                            double timeout);
+ extern int emcSpindleSetAvailability(int spindle, int available);
++extern int emcSpindleClearIndexReference(int spindle);
+ 
+ // implementation functions for EMC_COOLANT types
+ 
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index f20d29a..9cf2db1 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -1216,6 +1216,8 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+     int available;
+     int availability_state;
+     int availability_fault;
++    double position;		// spindle.revs: signed revolutions
++    bool index_referenced;	// position counts from an index pulse
+ };
+ 
+ class EMC_MOTION_STAT:public EMC_MOTION_STAT_MSG {
+diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
+index b109c91..13f2a5c 100644
+--- a/src/emc/nml_intf/emcops.cc
++++ b/src/emc/nml_intf/emcops.cc
+@@ -224,7 +224,9 @@ EMC_SPINDLE_STAT::EMC_SPINDLE_STAT()
+     homed(OFF),
+     available(1),
+     availability_state(3),
+-    availability_fault(0)
++    availability_fault(0),
++    position(0.0),
++    index_referenced(false)
+ {
+ }
+ 
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index f445d0c..7dcb0f7 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -4788,6 +4788,14 @@ int main(int argc, char *argv[])
+ 	    emcJointUnhome(-2); // only those joints which are volatile_home
+ 	}
+ 	prev_traj_enabled = emcStatus->motion.traj.enabled;
++	// E-stop forgets the spindle index references: the encoder count may
++	// not survive it. Machine Off keeps them.
++	static bool prev_aux_estop = false;
++	if (emcStatus->io.aux.estop && !prev_aux_estop) {
++	    for (int s = 0; s < emcStatus->motion.traj.spindles; s++)
++		emcSpindleClearIndexReference(s);
++	}
++	prev_aux_estop = emcStatus->io.aux.estop;
+ 	// synchronize subordinate states
+ 	if (emcStatus->io.aux.estop) {
+ 	    emcTaskStopClear();
+diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
+index 4c24ffd..794e015 100644
+--- a/src/emc/task/taskintf.cc
++++ b/src/emc/task/taskintf.cc
+@@ -2249,6 +2249,9 @@ int emcSpindleUpdate(EMC_SPINDLE_STAT stat[], int num_spindles){
+ 		stat[s].css_factor = emcmotStatus.spindle_status[s].css_factor;
+ 		stat[s].css_xoffset = emcmotStatus.spindle_status[s].xoffset;
+ 		stat[s].at_speed = emcmotStatus.spindle_status[s].at_speed;
++		stat[s].position = emcmotStatus.spindle_status[s].spindleRevs;
++		stat[s].index_referenced =
++		    emcmotStatus.spindle_status[s].index_referenced;
+ 		stat[s].availability_state = emcmotStatus.spindle_status[s].availability.state;
+         stat[s].availability_fault = emcmotStatus.spindle_status[s].availability.fault;
+ 		stat[s].available = emcmotStatus.spindle_status[s].availability.state ==
+@@ -2276,6 +2279,19 @@ int emcSpindleSetAvailabilityConfig(int spindle, int controlled,
+     return usrmotWriteEmcmotCommand(&emcmotCommand);
+ }
+ 
++// E-stop forgets the spindle's index reference. Only a spindle that holds
++// one, or has index-enable armed, gets a command.
++int emcSpindleClearIndexReference(int spindle)
++{
++    if (spindle < 0 || spindle >= EMCMOT_MAX_SPINDLES) return -1;
++    if (!emcmotStatus.spindle_status[spindle].index_referenced &&
++        !emcmotStatus.spindle_status[spindle].spindle_index_enable)
++        return 0;
++    emcmotCommand.command = EMCMOT_CLEAR_SPINDLE_INDEX_REFERENCE;
++    emcmotCommand.spindle = spindle;
++    return usrmotWriteEmcmotCommand(&emcmotCommand);
++}
++
+ int emcSpindleSetAvailability(int spindle, int available)
+ {
+     if (spindle < 0 || spindle >= EMCMOT_MAX_SPINDLES) return -1;
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index 25b240e..081b471 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -1474,6 +1474,8 @@ static PyObject *Stat_spindle_one(pyStatChannel *s, int spindleno) {
+     F(available);
+     F(availability_state);
+     F(availability_fault);
++    F(position);
++    F(index_referenced);
+     return res;
+ }
+ #undef F
+diff --git a/tests/motion/spindle-angle-offset/test-ui.py b/tests/motion/spindle-angle-offset/test-ui.py
+index 115039f..fd8beea 100755
+--- a/tests/motion/spindle-angle-offset/test-ui.py
++++ b/tests/motion/spindle-angle-offset/test-ui.py
+@@ -223,7 +223,9 @@ print("collected {} samples".format(len(samples)))
+ #
+ # Analysis
+ #
+-groups = index_resets(samples)
++# The program starts the spindle unreferenced, so motion arms index-enable
++# once for the spindle start: that first index reset is no synchronized move.
++groups = index_resets(samples)[1:]
+ print("{} synchronized moves waited for an index pulse".format(len(groups)))
+ 
+ # The program is three G33 passes (no D, D180, D-180) followed by two G76

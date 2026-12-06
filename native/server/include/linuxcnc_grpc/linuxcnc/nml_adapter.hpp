@@ -193,6 +193,8 @@ struct NmlSpindleStatus {
   bool spindle_override_enabled = false;
   bool homed = false;
   bool available = true;
+  double position = 0.0;
+  bool index_referenced = false;
 };
 
 struct NmlTrajectoryStatus {

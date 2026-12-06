@@ -430,3 +430,31 @@ first, as in 0004.
 
 Tests: upstream `tests/interp/g76-d-word`, `tests/motion/spindle-angle-offset`;
 `interp/g76-d-word-series`, `resumable-stop/start-angle`.
+
+### 0030 — Spindle position and index reference in status
+
+Spindle status (NML, Python `stat.spindle`, protobuf `SpindleStat`) gains:
+
+- `position`: `spindle.N.revs` as motion reads it, signed revolutions,
+  unmodified
+- `index_referenced`: the encoder has cleared an `index-enable` that motion
+  armed, so `position` counts from an index pulse. Every `G33`, `G76` and
+  rigid tap index search sets it. Release of the spindle's availability
+  (0017, also on Machine Off for a controlled spindle) and E-stop clear it;
+  Machine Off alone does not.
+
+A spindle started while not referenced, available and not
+position-synchronized arms `index-enable` once, so the first index after the
+start resets `spindle.N.revs` once. A pending arm shares the index with a
+planner index search and its `D` angle. With `index-enable` unconnected the
+spindle stays unreferenced and nothing waits. E-stop drops a pending arm.
+
+Limits: the encoder needs one index pulse per spindle revolution; an encoder
+count reset outside motion goes unnoticed; LinuxCNC's software `encoder`
+component counts in 32 bits and wraps on very long runs (hostmot2 counts in
+64 bits).
+
+Upstream `tests/motion/spindle-angle-offset` skips the index reset of its
+opening spindle start.
+
+Tests: `spindle-index-reference`.
