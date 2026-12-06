@@ -39,6 +39,11 @@ struct HalAdapterComponentInfo {
   std::optional<int> pid;
 };
 
+struct HalAdapterComponentIdentity {
+  int id = 0;
+  int pid = 0;
+};
+
 struct HalAdapterFunctionInfo {
   std::string name;
   int owner_id = 0;
@@ -196,6 +201,11 @@ class LinuxCncHalAdapter final {
   bool pin_has_writer(const std::string& name) const;
   bool component_exists(const std::string& name) const;
   bool component_ready(const std::string& name) const;
+  // The id and owning process of the ready component `name`, or nullopt when
+  // it does not exist or is not ready. Uses only HAL's query API, so it is
+  // safe to call from any thread.
+  std::optional<HalAdapterComponentIdentity> ready_component(
+      const std::string& name) const;
   int message_level() const;
   void set_message_level(int level);
 

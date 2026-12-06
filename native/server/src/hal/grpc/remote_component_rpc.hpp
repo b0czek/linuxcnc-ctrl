@@ -3,7 +3,9 @@
 #include <grpcpp/support/server_callback.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <string>
 
 #include "linuxcnc/v1/hal.pb.h"
 #include "linuxcnc_grpc/callback_runtime.hpp"
@@ -17,11 +19,11 @@ namespace linuxcnc::server::detail {
 // drives the timer/shutdown hooks.
 class RemoteComponentRpc final {
  public:
-  RemoteComponentRpc(LinuxCncHalAdapter& adapter, BoundedExecutor& worker,
-                     AdmissionCounter& component_admission,
-                     AdmissionCounter& stream_admission,
-                     ActiveCallbackRegistry& callbacks,
-                     const DaemonConfig& config);
+  RemoteComponentRpc(
+      LinuxCncHalAdapter& adapter, BoundedExecutor& worker,
+      AdmissionCounter& component_admission, AdmissionCounter& stream_admission,
+      ActiveCallbackRegistry& callbacks, const DaemonConfig& config,
+      std::function<void(const std::string&)> component_created = {});
   ~RemoteComponentRpc();
 
   RemoteComponentRpc(const RemoteComponentRpc&) = delete;

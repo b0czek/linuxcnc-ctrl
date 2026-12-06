@@ -1,0 +1,3 @@
+# Post-GUI HAL for the live test's remote components (probe_postgui).
+net grpc-postgui-net grpc-postgui.value
+net grpc-postgui-steady-net grpc-postgui-steady.value

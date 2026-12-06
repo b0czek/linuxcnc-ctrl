@@ -29,6 +29,10 @@ struct RemoteComponentResult {
   bool close = false;
 };
 
+// Called with a component's name when the registry creates it in HAL, before
+// the component is ready.
+using RemoteComponentCreated = std::function<void(const std::string& name)>;
+
 // Owns every retained remote HAL proxy. All methods must be called on the
 // serialized HAL worker; transport reactors retain only proxy ID/generation
 // handles and callbacks guarded by their own lifetime gates.
@@ -36,7 +40,8 @@ class RemoteComponentRegistry final {
  public:
   RemoteComponentRegistry(LinuxCncHalAdapter& adapter,
                           AdmissionCounter& component_admission,
-                          const DaemonConfig& config);
+                          const DaemonConfig& config,
+                          RemoteComponentCreated component_created = {});
   ~RemoteComponentRegistry();
 
   RemoteComponentRegistry(const RemoteComponentRegistry&) = delete;

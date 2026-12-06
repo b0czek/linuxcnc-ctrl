@@ -151,6 +151,7 @@ if(LINUXCNC_GRPC_ENABLE_NML AND EXISTS "${LINUXCNC_ROOT}/src/hal/hal.h")
     if(LINUXCNC_HAL_LIBRARY)
         target_sources(linuxcnc-grpc-domain PRIVATE
             src/hal/adapter.cc
+            src/hal/postgui_loader.cc
             src/scope/controller.cc)
         target_compile_definitions(linuxcnc-grpc-domain PUBLIC LINUXCNC_GRPC_HAS_HAL=1)
         target_compile_definitions(linuxcnc-grpc-domain PUBLIC LINUXCNC_GRPC_HAS_SCOPE=1)

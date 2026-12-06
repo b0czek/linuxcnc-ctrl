@@ -5,8 +5,11 @@
 #include <grpcpp/health_check_service_interface.h>
 #include <grpcpp/resource_quota.h>
 #include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <iostream>
@@ -96,8 +99,27 @@ int run_grpc_server(const DaemonConfig& config) {
     auto ini = detail::make_ini_service(active_ini);
     auto program =
         detail::make_program_service(config, workspaces, upload_admission);
+    // The daemon is the LinuxCNC display, so it runs the post-GUI HAL. Like a
+    // display whose post-GUI HAL fails, it then exits with an error, which
+    // ends the LinuxCNC session it serves.
+    auto postgui = make_postgui_plan(config.ini_file, active_ini->entries(),
+                                     config.postgui_components);
+    if (!postgui.enabled() &&
+        (!postgui.hal_files.empty() || !postgui.hal_commands.empty()))
+      std::cerr << "linuxcnc-grpc-server: [HAL] POSTGUI_HALFILE and "
+                   "POSTGUI_HALCMD are not run: no --postgui-component or "
+                   "[HAL] POSTGUI_COMPONENT names a component\n";
+    auto postgui_failed = std::make_shared<std::atomic<bool>>(false);
     auto hal = detail::make_hal_service(config, hal_worker, component_admission,
-                                        stream_admission, hal_telemetry);
+                                        stream_admission, hal_telemetry,
+                                        std::move(postgui),
+                                        [postgui_failed](const std::string&) {
+                                          postgui_failed->store(true);
+                                          // The control thread receives the
+                                          // blocked signal with sigwait() and
+                                          // performs the ordinary shutdown.
+                                          kill(getpid(), SIGTERM);
+                                        });
     auto scope =
         detail::make_scope_service(config, scope_worker, scope_telemetry);
     auto telemetry_websocket = std::make_unique<TelemetryWebSocketServer>(
@@ -142,6 +164,11 @@ int run_grpc_server(const DaemonConfig& config) {
     runtime.start_control_thread(shutdown_signals);
     runtime.wait();
     runtime.finalize();
+    if (postgui_failed->load()) {
+      std::cerr << "linuxcnc-grpc-server: exiting because post-GUI HAL "
+                   "failed\n";
+      return 1;
+    }
     return 0;
   } catch (const std::exception& exception) {
     std::cerr << "linuxcnc-grpc-server: initialization failed: "

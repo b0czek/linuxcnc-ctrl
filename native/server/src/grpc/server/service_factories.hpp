@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "grpc/server/service.hpp"
+#include "linuxcnc_grpc/hal/postgui_loader.hpp"
 
 namespace linuxcnc::server {
 
@@ -37,7 +38,8 @@ std::unique_ptr<ManagedGrpcService> make_program_service(
 std::unique_ptr<ManagedGrpcService> make_hal_service(
     const DaemonConfig& config, BoundedExecutor& worker,
     AdmissionCounter& component_admission, AdmissionCounter& stream_admission,
-    std::shared_ptr<HalValueTelemetry> telemetry);
+    std::shared_ptr<HalValueTelemetry> telemetry, PostGuiPlan postgui,
+    PostGuiLoader::FailureHandler postgui_failed);
 
 std::unique_ptr<ManagedGrpcService> make_scope_service(
     const DaemonConfig& config, BoundedExecutor& worker,

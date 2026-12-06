@@ -1012,6 +1012,16 @@ bool LinuxCncHalAdapter::component_ready(const std::string& name) const {
   return query.comp.ready;
 }
 
+std::optional<HalAdapterComponentIdentity> LinuxCncHalAdapter::ready_component(
+    const std::string& name) const {
+  hal_query_t query{};
+  const int result = hal_comp_by_name(name.c_str(), &query);
+  if (result == -ENOENT) return std::nullopt;
+  checked(result, "hal_comp_by_name");
+  if (!query.comp.ready) return std::nullopt;
+  return HalAdapterComponentIdentity{query.comp.comp_id, query.comp.pid};
+}
+
 int LinuxCncHalAdapter::message_level() const { return rtapi_get_msg_level(); }
 
 void LinuxCncHalAdapter::set_message_level(int level) {

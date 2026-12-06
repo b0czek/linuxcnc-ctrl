@@ -28,6 +28,7 @@
 #include "linuxcnc_grpc/daemon/config.hpp"
 #include "linuxcnc_grpc/hal/adapter.hpp"
 #include "linuxcnc_grpc/hal/grpc/mapping.hpp"
+#include "linuxcnc_grpc/hal/postgui_loader.hpp"
 #include "linuxcnc_grpc/hal/value_telemetry.hpp"
 
 namespace linuxcnc::server::detail {
@@ -110,14 +111,23 @@ class HalServiceImpl final : public HalService::CallbackService,
   HalServiceImpl(const DaemonConfig& config, BoundedExecutor& worker,
                  AdmissionCounter& component_admission,
                  AdmissionCounter& stream_admission,
-                 std::shared_ptr<HalValueTelemetry> telemetry)
+                 std::shared_ptr<HalValueTelemetry> telemetry,
+                 PostGuiPlan postgui,
+                 PostGuiLoader::FailureHandler postgui_failed)
       : adapter_("linuxcnc-grpc", config.max_remote_hal_items),
         worker_(worker),
         stream_admission_(stream_admission),
         telemetry_(std::move(telemetry)),
         topology_period_(config.topology_period),
+        postgui_(postgui.enabled() ? std::make_unique<PostGuiLoader>(
+                                         std::move(postgui), adapter_,
+                                         std::move(postgui_failed))
+                                   : nullptr),
         remote_components_(adapter_, worker_, component_admission,
-                           stream_admission_, callbacks_, config) {
+                           stream_admission_, callbacks_, config,
+                           [this](const std::string& name) {
+                             if (postgui_) postgui_->component_created(name);
+                           }) {
     refresh_topology_snapshot();
     timer_ = std::thread([this] { timer_loop(); });
   }
@@ -126,6 +136,7 @@ class HalServiceImpl final : public HalService::CallbackService,
 
   void shutdown() override {
     if (stopping_.exchange(true)) return;
+    if (postgui_) postgui_->stop();
     topology_wakes_.close();
     callbacks_.shutdown();
     timer_condition_.notify_all();
@@ -722,6 +733,7 @@ class HalServiceImpl final : public HalService::CallbackService,
   std::shared_ptr<HalValueTelemetry> telemetry_;
   const std::chrono::milliseconds topology_period_;
   ActiveCallbackRegistry callbacks_;
+  std::unique_ptr<PostGuiLoader> postgui_;
   RemoteComponentRpc remote_components_;
   SubscriptionHub<std::shared_ptr<const TopologySnapshot>> topology_wakes_;
   std::mutex topology_mutex_;
@@ -741,10 +753,11 @@ class HalServiceImpl final : public HalService::CallbackService,
 std::unique_ptr<ManagedGrpcService> make_hal_service(
     const DaemonConfig& config, BoundedExecutor& worker,
     AdmissionCounter& component_admission, AdmissionCounter& stream_admission,
-    std::shared_ptr<HalValueTelemetry> telemetry) {
-  return std::make_unique<HalServiceImpl>(config, worker, component_admission,
-                                          stream_admission,
-                                          std::move(telemetry));
+    std::shared_ptr<HalValueTelemetry> telemetry, PostGuiPlan postgui,
+    PostGuiLoader::FailureHandler postgui_failed) {
+  return std::make_unique<HalServiceImpl>(
+      config, worker, component_admission, stream_admission,
+      std::move(telemetry), std::move(postgui), std::move(postgui_failed));
 }
 
 }  // namespace linuxcnc::server::detail

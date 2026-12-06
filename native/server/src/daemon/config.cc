@@ -276,7 +276,13 @@ bool parse_config(int argc, char* argv[], DaemonConfig* config, bool* show_help,
       config->workspace_root = value;
     else if (option_value(argument, "--active-program-directory", &value))
       config->active_program_directory = value;
-    else if (option_value(argument, "--tls-certificate", &value))
+    else if (option_value(argument, "--postgui-component", &value)) {
+      if (value.empty()) {
+        if (error) *error = "--postgui-component requires a component name";
+        return false;
+      }
+      config->postgui_components.push_back(value);
+    } else if (option_value(argument, "--tls-certificate", &value))
       config->tls_certificate = value;
     else if (option_value(argument, "--tls-private-key", &value))
       config->tls_private_key = value;
@@ -437,6 +443,8 @@ std::string config_help() {
          "by default)\n"
          "  --ini=PATH --nml=PATH\n"
          "  --workspace-root=PATH --active-program-directory=PATH\n"
+         "  --postgui-component=NAME             (repeatable; run [HAL] "
+         "POSTGUI_* once ready)\n"
          "  --workspace-quota=BYTES --total-quota=BYTES "
          "--workspace-ttl-seconds=N\n"
          "  --max-workspaces=64 --max-workspace-entries=4096\n"
