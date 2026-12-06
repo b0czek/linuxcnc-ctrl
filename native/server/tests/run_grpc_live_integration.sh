@@ -148,18 +148,21 @@ hal_is_ready() {
 
 start_server() {
   local log_file="$1"
+  local ini_file="${2:-$root/live.ini}"
+  shift $(( $# > 1 ? 2 : 1 ))
   "$server" \
     --allow-plaintext \
     "--endpoint=127.0.0.1:${grpc_port}" \
     "--telemetry-endpoint=127.0.0.1:${telemetry_port}" \
     "--health-endpoint=unix:$root/health/health.sock" \
-    "--ini=$root/live.ini" \
+    "--ini=$ini_file" \
     "--nml=$root/live.nml" \
     "--workspace-root=$root/workspaces" \
     "--active-program-directory=$root/active" \
     "--workspace-ttl-seconds=3600" \
     "--command-queue-capacity=1" \
     "--gcode-batch-size=8" \
+    "$@" \
     > "$log_file" 2>&1 &
   server_pid=$!
 
@@ -353,3 +356,68 @@ if ! timeout 15s "$integration" "127.0.0.1:${grpc_port}" \
 fi
 grep -q "LIVE_REACQUIRE_READY" "$root/reacquire.log"
 stop_server_with_deadline "$root/restarted-server.log"
+
+# Post-GUI HAL: the daemon waits for the named remote components, nets them,
+# and nets a replacement again. Each INI adds post-GUI entries to [HAL].
+with_postgui() {
+  local output="$1"
+  shift
+  cp "$root/live.ini" "$output"
+  for entry in "$@"; do
+    sed -i "/^\[HAL\]/a $entry" "$output"
+  done
+}
+with_postgui "$root/postgui.ini" \
+  "POSTGUI_HALFILE = $fixture_dir/postgui.hal" \
+  "POSTGUI_HALCMD = net grpc-postgui-net grpc-postgui.value"
+start_server "$root/postgui-server.log" "$root/postgui.ini" \
+  --postgui-component=grpc-postgui --postgui-component=grpc-postgui-steady
+if ! timeout 60s "$integration" "127.0.0.1:${grpc_port}" \
+    "$fixture_dir/simple_linear.ngc" "127.0.0.1:${telemetry_port}" \
+    --probe-postgui \
+    > "$root/postgui.log" 2>&1; then
+  cat "$root/postgui.log" "$root/postgui-server.log" >&2
+  exit 1
+fi
+grep -q "LIVE_POSTGUI_READY" "$root/postgui.log"
+stop_server_with_deadline "$root/postgui-server.log"
+# One load for the first components and one for the replacement; the probe
+# holds the components for a while so that repeated loads would show.
+postgui_loads="$(grep -c "post-GUI HAL: loading .*postgui.hal" \
+  "$root/postgui-server.log" || true)"
+if [[ "$postgui_loads" != 2 ]]; then
+  echo "linuxcnc-grpc-live-integration: expected 2 post-GUI loads, saw $postgui_loads" >&2
+  cat "$root/postgui-server.log" >&2
+  exit 1
+fi
+
+# A failing post-GUI command ends the daemon with an error, as a failing
+# display ends a LinuxCNC session.
+with_postgui "$root/postgui-failing.ini" \
+  "POSTGUI_HALCMD = net grpc-postgui-net grpc-postgui-missing.pin"
+start_server "$root/postgui-failing-server.log" "$root/postgui-failing.ini" \
+  --postgui-component=grpc-postgui --postgui-component=grpc-postgui-steady
+timeout 30s "$integration" "127.0.0.1:${grpc_port}" \
+  "$fixture_dir/simple_linear.ngc" "127.0.0.1:${telemetry_port}" \
+  --probe-postgui > "$root/postgui-failing.log" 2>&1 || true
+failing_deadline=$((SECONDS + 10))
+while kill -0 "$server_pid" 2>/dev/null && (( SECONDS < failing_deadline )); do
+  sleep 0.1
+done
+if kill -0 "$server_pid" 2>/dev/null; then
+  echo "linuxcnc-grpc-live-integration: daemon kept running after post-GUI HAL failed" >&2
+  cat "$root/postgui-failing-server.log" >&2
+  exit 1
+fi
+failing_status=0
+wait "$server_pid" || failing_status=$?
+server_pid=""
+if (( failing_status == 0 )) ||
+   ! grep -q "Pin 'grpc-postgui-missing.pin' does not exist" \
+     "$root/postgui-failing-server.log" ||
+   ! grep -q "exiting because post-GUI HAL failed" \
+     "$root/postgui-failing-server.log"; then
+  echo "linuxcnc-grpc-live-integration: failed post-GUI HAL did not end the daemon with an error" >&2
+  cat "$root/postgui-failing-server.log" >&2
+  exit 1
+fi

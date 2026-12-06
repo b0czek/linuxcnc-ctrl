@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "usage: linuxcnc-grpc-live-integration ENDPOINT GCODE_FIXTURE "
                  "[TELEMETRY_ENDPOINT] [--batch-size=N] "
-                 "[--hold-shutdown|--probe-reacquire]\n";
+                 "[--hold-shutdown|--probe-reacquire|--probe-postgui]\n";
     return 2;
   }
   const std::string endpoint = argc > 1 ? argv[1] : "127.0.0.1:50051";
@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
   }
   if (mode == "--hold-shutdown") return hold_shutdown(endpoint);
   if (mode == "--probe-reacquire") return probe_reacquire(endpoint);
+  if (mode == "--probe-postgui") return probe_postgui(endpoint);
   if (!mode.empty()) {
     std::cerr << "unknown mode: " << mode << "\n";
     return 2;

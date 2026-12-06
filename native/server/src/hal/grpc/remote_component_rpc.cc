@@ -257,11 +257,12 @@ struct RemoteComponentRpc::Impl {
   Impl(LinuxCncHalAdapter& adapter, BoundedExecutor& worker,
        AdmissionCounter& component_admission,
        AdmissionCounter& stream_admission, ActiveCallbackRegistry& callbacks,
-       const DaemonConfig& config)
+       const DaemonConfig& config, RemoteComponentCreated component_created)
       : worker(worker),
         stream_admission(stream_admission),
         callbacks(callbacks),
-        registry(adapter, component_admission, config) {}
+        registry(adapter, component_admission, config,
+                 std::move(component_created)) {}
 
   void register_stream(const std::shared_ptr<LifetimeGate<Reactor>>& gate) {
     std::lock_guard lock(streams_mutex);
@@ -289,9 +290,11 @@ RemoteComponentRpc::RemoteComponentRpc(LinuxCncHalAdapter& adapter,
                                        AdmissionCounter& component_admission,
                                        AdmissionCounter& stream_admission,
                                        ActiveCallbackRegistry& callbacks,
-                                       const DaemonConfig& config)
+                                       const DaemonConfig& config,
+                                       RemoteComponentCreated component_created)
     : impl_(std::make_unique<Impl>(adapter, worker, component_admission,
-                                   stream_admission, callbacks, config)) {}
+                                   stream_admission, callbacks, config,
+                                   std::move(component_created))) {}
 
 RemoteComponentRpc::~RemoteComponentRpc() = default;
 

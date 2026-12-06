@@ -27,6 +27,33 @@ parser. The daemon loads this immutable snapshot before binding its listeners.
 Clients read once per session and query locally. There are no per-key RPCs,
 typed conversion RPCs, or filename parameters. Disk edits require a new session.
 
+## Post-GUI HAL
+
+LinuxCNC leaves `[HAL] POSTGUI_HALFILE` and `POSTGUI_HALCMD` to the display
+program, which runs them once its own HAL pins exist. When the daemon is the
+display (`[DISPLAY] DISPLAY` starts it) and clients own the user-facing pins
+through `RunComponent`, it runs them itself:
+
+- Name the components the files connect with `--postgui-component=NAME`
+  (repeatable) or `[HAL] POSTGUI_COMPONENT = NAME` (repeatable). Without a
+  named component, nothing runs, and the daemon logs that the entries are
+  ignored.
+- Once every named component exists and is ready, the daemon runs each
+  `POSTGUI_HALFILE` with `halcmd -i INI -f FILE` (`haltcl` for `.tcl`), then
+  each `POSTGUI_HALCMD` with `halcmd`, split at whitespace as LinuxCNC's
+  displays do. Relative file paths resolve
+  against the INI's directory. It waits for the components without a time
+  limit; a remote component may first appear long after startup.
+- When a named component is created again, for example after a client
+  destroys and recreates its remote component, the new component has no
+  links, so the daemon runs the files again. A remote component that a client
+  reattaches keeps its links and is not reloaded. Post-GUI files should
+  therefore contain only commands that can run twice, such as `net` and
+  `setp`.
+- If `halcmd` fails, the daemon shuts down and exits with status 1, as a
+  display whose post-GUI HAL fails ends its LinuxCNC session. `halcmd` output
+  goes to the daemon's standard error.
+
 ## Tool table mutation support
 
 `setTool` and `deleteTool` use LinuxCNC-owned transactional NML commands. They

@@ -67,6 +67,7 @@ void verify_chunked_preview_stream(linuxcnc::v1::ProgramService::Stub* program,
                                    std::size_t batch_limit);
 
 int probe_reacquire(const std::string& endpoint);
+int probe_postgui(const std::string& endpoint);
 int hold_shutdown(const std::string& endpoint);
 bool verify_hal_and_scope(const std::shared_ptr<grpc::Channel>& channel,
                           const std::string& telemetry_endpoint);

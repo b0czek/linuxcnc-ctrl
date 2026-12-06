@@ -109,9 +109,10 @@ struct RemoteComponentRegistry::Impl {
   const std::chrono::milliseconds max_sampling_period;
   std::unordered_map<std::string, std::unique_ptr<Proxy>> proxies;
   std::size_t retained_item_count = 0;
+  RemoteComponentCreated component_created;
 
   Impl(LinuxCncHalAdapter& adapter, AdmissionCounter& component_admission,
-       const DaemonConfig& config)
+       const DaemonConfig& config, RemoteComponentCreated component_created)
       : adapter(adapter),
         component_admission(component_admission),
         max_items(config.max_remote_hal_items),
@@ -119,7 +120,8 @@ struct RemoteComponentRegistry::Impl {
         heartbeat_timeout(config.component_heartbeat_timeout),
         default_sampling_period(config.component_default_sampling_period),
         min_sampling_period(config.component_min_sampling_period),
-        max_sampling_period(config.component_max_sampling_period) {}
+        max_sampling_period(config.component_max_sampling_period),
+        component_created(std::move(component_created)) {}
 
   static Proxy::Item* find_item(Proxy& proxy, const HalItemRef& ref) {
     auto name = ref.name();
@@ -296,6 +298,7 @@ struct RemoteComponentRegistry::Impl {
       while (proxies.contains(proxy->id)) proxy->id = random_proxy_id();
       proxy->ownership_token = random_bytes(32);
       proxy->component = adapter.open_component(create.name(), prefix);
+      if (component_created) component_created(create.name());
       proxy->items.reserve(item_count);
       for (const auto& definition : definitions) {
         bool added = false;
@@ -583,8 +586,9 @@ struct RemoteComponentRegistry::Impl {
 
 RemoteComponentRegistry::RemoteComponentRegistry(
     LinuxCncHalAdapter& adapter, AdmissionCounter& component_admission,
-    const DaemonConfig& config)
-    : impl_(std::make_unique<Impl>(adapter, component_admission, config)) {}
+    const DaemonConfig& config, RemoteComponentCreated component_created)
+    : impl_(std::make_unique<Impl>(adapter, component_admission, config,
+                                   std::move(component_created))) {}
 
 RemoteComponentRegistry::~RemoteComponentRegistry() {
   if (impl_) impl_->shutdown();
