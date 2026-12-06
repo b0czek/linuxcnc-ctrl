@@ -188,12 +188,15 @@ int probe_postgui(const std::string& endpoint) {
   (void)get_status_with_retry(
       linuxcnc::v1::MachineService::NewStub(channel).get());
 
-  // Both components are named for post-GUI HAL. The steady one stays, so
-  // reloading for the replacement nets its already linked pin again.
+  // Both components are named for post-GUI HAL. The fixture file nets the
+  // steady one, so reloading for the replacement nets its already linked pin
+  // again; POSTGUI_HALCMD, which runs last, nets grpc-postgui.
   PostGuiComponent steady(hal.get(), "grpc-postgui-steady");
   PostGuiComponent created(hal.get(), "grpc-postgui");
   live_require(wait_for_postgui_pin(hal.get(), "grpc-postgui", true),
                "post-GUI HAL connects a newly created component");
+  live_require(wait_for_postgui_pin(hal.get(), "grpc-postgui-steady", true),
+               "post-GUI HAL files connect their component");
   created.destroy();
   live_require(wait_for_postgui_pin(hal.get(), "grpc-postgui", false),
                "the destroyed component's pin leaves the topology");
@@ -202,8 +205,9 @@ int probe_postgui(const std::string& endpoint) {
   PostGuiComponent replaced(hal.get(), "grpc-postgui");
   live_require(wait_for_postgui_pin(hal.get(), "grpc-postgui", true),
                "post-GUI HAL connects a replacement component");
-  live_require(wait_for_postgui_pin(hal.get(), "grpc-postgui-steady", true),
-               "the unchanged component stays connected");
+  // Hold the components for many loader polls, so the harness can tell one
+  // reload from repeated ones.
+  std::this_thread::sleep_for(std::chrono::seconds(1));
   replaced.destroy();
   steady.destroy();
   std::cout << "LIVE_POSTGUI_READY\n" << std::flush;

@@ -40,7 +40,8 @@ through `RunComponent`, it runs them itself:
   ignored.
 - Once every named component exists and is ready, the daemon runs each
   `POSTGUI_HALFILE` with `halcmd -i INI -f FILE` (`haltcl` for `.tcl`), then
-  each `POSTGUI_HALCMD` with `halcmd -i INI`. Relative file paths resolve
+  each `POSTGUI_HALCMD` with `halcmd`, split at whitespace as LinuxCNC's
+  displays do. Relative file paths resolve
   against the INI's directory. It waits for the components without a time
   limit; a remote component may first appear long after startup.
 - When a named component is created again, for example after a client

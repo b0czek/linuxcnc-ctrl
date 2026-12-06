@@ -91,6 +91,8 @@ class PostGuiLoader final {
   std::condition_variable wake_;
   std::map<std::string, std::uint64_t> creations_;
   bool stopping_ = false;
+  // Touched only by the loader thread.
+  bool query_failed_ = false;
   std::thread thread_;
 };
 

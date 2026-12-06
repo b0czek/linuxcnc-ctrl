@@ -5,11 +5,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include "config.h"
@@ -22,6 +26,8 @@ namespace {
 
 constexpr auto kPollInterval = std::chrono::milliseconds(100);
 constexpr auto kChildPollInterval = std::chrono::milliseconds(20);
+// How long a child may take to exit after SIGTERM before it is killed.
+constexpr auto kChildTerminateGrace = std::chrono::seconds(2);
 constexpr const char* kHalcmd = EMC2_BIN_DIR "/halcmd";
 constexpr const char* kHaltcl = EMC2_BIN_DIR "/haltcl";
 
@@ -147,22 +153,30 @@ void PostGuiLoader::run() noexcept {
 
 bool PostGuiLoader::observe(std::vector<Identity>* identities) {
   identities->clear();
-  std::map<std::string, std::uint64_t> creations;
-  {
-    std::lock_guard lock(mutex_);
-    creations = creations_;
-  }
+  // Query HAL before reading the creation counters. The registry counts a
+  // creation before it makes the component ready, so a ready component's
+  // creation is always already counted; the opposite order could pair a
+  // recreated component with its predecessor's count.
+  std::vector<HalAdapterComponentIdentity> components;
+  components.reserve(plan_.components.size());
   for (const auto& name : plan_.components) {
     std::optional<HalAdapterComponentIdentity> component;
     try {
       component = adapter_.ready_component(name);
-    } catch (const HalAdapterError&) {
+    } catch (const HalAdapterError& error) {
+      if (!query_failed_) log(std::string("cannot query HAL: ") + error.what());
+      query_failed_ = true;
       return false;
     }
+    query_failed_ = false;
     if (!component) return false;
-    const auto found = creations.find(name);
-    identities->push_back({component->id, component->pid,
-                           found == creations.end() ? 0 : found->second});
+    components.push_back(*component);
+  }
+  std::lock_guard lock(mutex_);
+  for (std::size_t index = 0; index < components.size(); ++index) {
+    const auto found = creations_.find(plan_.components[index]);
+    identities->push_back({components[index].id, components[index].pid,
+                           found == creations_.end() ? 0 : found->second});
   }
   return true;
 }
@@ -171,7 +185,10 @@ bool PostGuiLoader::load(std::string* error) {
   const std::string ini = plan_.ini_file.string();
   for (const auto& file : plan_.hal_files) {
     log("loading " + file.string());
-    const bool tcl = file.extension() == ".tcl";
+    auto extension = file.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    const bool tcl = extension == ".tcl";
     const std::vector<std::string> arguments =
         tcl ? std::vector<std::string>{kHaltcl, "-i", ini, file.string()}
             : std::vector<std::string>{kHalcmd, "-i", ini, "-f", file.string()};
@@ -179,7 +196,8 @@ bool PostGuiLoader::load(std::string* error) {
   }
   for (const auto& command : plan_.hal_commands) {
     log("running " + command);
-    std::vector<std::string> arguments{kHalcmd, "-i", ini};
+    // As LinuxCNC's displays run them: halcmd accepts -i only with -f.
+    std::vector<std::string> arguments{kHalcmd};
     std::istringstream words(command);
     for (std::string word; words >> word;) arguments.push_back(word);
     if (!run_halcmd(arguments, error)) return false;
@@ -196,7 +214,9 @@ bool PostGuiLoader::run_halcmd(const std::vector<std::string>& arguments,
   argv.push_back(nullptr);
 
   // The daemon blocks its shutdown signals in every thread; the child must
-  // start with LinuxCNC's ordinary signal handling.
+  // start with LinuxCNC's ordinary signal handling. Its own process group
+  // keeps a terminal's interrupt, meant for the daemon, from failing the
+  // load; the loader terminates the group when it stops.
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
   sigset_t empty;
@@ -208,11 +228,19 @@ bool PostGuiLoader::run_halcmd(const std::vector<std::string>& arguments,
   sigaddset(&defaults, SIGPIPE);
   posix_spawnattr_setsigmask(&attributes, &empty);
   posix_spawnattr_setsigdefault(&attributes, &defaults);
-  posix_spawnattr_setflags(&attributes,
-                           POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+  posix_spawnattr_setpgroup(&attributes, 0);
+  posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK |
+                                            POSIX_SPAWN_SETSIGDEF |
+                                            POSIX_SPAWN_SETPGROUP);
+  // Listener and session sockets must not outlive the daemon in a child, or
+  // in a program a post-GUI file starts with loadusr.
+  posix_spawn_file_actions_t files;
+  posix_spawn_file_actions_init(&files);
+  posix_spawn_file_actions_addclosefrom_np(&files, STDERR_FILENO + 1);
   pid_t child = -1;
   const int spawned =
-      posix_spawn(&child, argv[0], nullptr, &attributes, argv.data(), environ);
+      posix_spawn(&child, argv[0], &files, &attributes, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&files);
   posix_spawnattr_destroy(&attributes);
   const std::string command = join(arguments);
   if (spawned != 0) {
@@ -221,10 +249,11 @@ bool PostGuiLoader::run_halcmd(const std::vector<std::string>& arguments,
     return false;
   }
 
-  bool terminated = false;
+  std::optional<std::chrono::steady_clock::time_point> kill_at;
+  bool killed = false;
   int status = 0;
   while (true) {
-    const pid_t waited = waitpid(child, &status, terminated ? 0 : WNOHANG);
+    const pid_t waited = waitpid(child, &status, WNOHANG);
     if (waited == child) break;
     if (waited < 0) {
       if (errno == EINTR) continue;
@@ -233,13 +262,24 @@ bool PostGuiLoader::run_halcmd(const std::vector<std::string>& arguments,
       return false;
     }
     std::unique_lock lock(mutex_);
-    if (stopping_) {
+    if (stopping_ && !kill_at) {
       lock.unlock();
-      kill(child, SIGTERM);
-      terminated = true;
+      kill(-child, SIGTERM);
+      kill_at = std::chrono::steady_clock::now() + kChildTerminateGrace;
       continue;
     }
-    wake_.wait_for(lock, kChildPollInterval, [this] { return stopping_; });
+    if (kill_at && !killed && std::chrono::steady_clock::now() >= *kill_at) {
+      lock.unlock();
+      kill(-child, SIGKILL);
+      killed = true;
+      continue;
+    }
+    if (stopping_) {
+      lock.unlock();
+      std::this_thread::sleep_for(kChildPollInterval);
+    } else {
+      wake_.wait_for(lock, kChildPollInterval, [this] { return stopping_; });
+    }
   }
   if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return true;
   *error = command + " " + describe_status(status);
