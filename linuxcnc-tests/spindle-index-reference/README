@@ -1,5 +1,6 @@
-Spindle position and index reference in linuxcnc.stat (0030). A simulated
-encoder with one index per revolution drives spindle.0.revs.
+Spindle position and index reference in linuxcnc.stat (0030): the spindle's
+homed flag. A simulated encoder with one index per revolution drives
+spindle.0.revs.
 
 reference.ini  availability-controlled spindle: an M4 start arms index-enable
                and references the spindle, position counts down unmodified, a

@@ -57,7 +57,7 @@ def spindle():
 
 
 def referenced():
-    return spindle()["index_referenced"]
+    return spindle()["homed"]
 
 
 def index_enable():
@@ -179,7 +179,7 @@ elif MODE == "estop":
     done()
     c.state(linuxcnc.STATE_ESTOP)
     done()
-    wait(lambda: not s.spindle[0]["index_referenced"], "E-stop clears")
+    wait(lambda: not s.spindle[0]["homed"], "E-stop clears")
     # E-stop also drops an arm still waiting for its index.
     machine_on()
     mdi("M3 S2")

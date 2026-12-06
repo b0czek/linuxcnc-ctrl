@@ -199,7 +199,6 @@ void fill_status(const NmlStatusSnapshot& source, LinuxCNCStat* target) {
     value->set_homed(spindle.homed);
     value->set_available(spindle.available);
     value->set_position(spindle.position);
-    value->set_index_referenced(spindle.index_referenced);
   }
   for (const auto value : motion_source.digital_input)
     motion->add_digital_input(value);

@@ -34,7 +34,7 @@ NmlStatusSnapshot status_sample() {
   sample.motion_stat.spindles[0].speed = 1000.0;
   sample.motion_stat.spindles[1].speed = 2000.0;
   sample.motion_stat.spindles[1].position = -12.25;
-  sample.motion_stat.spindles[1].index_referenced = true;
+  sample.motion_stat.spindles[1].homed = true;
   sample.motion_stat.digital_input = {0, 1};
   sample.motion_stat.digital_output = {1, 0};
   sample.motion_stat.analog_input = {1.5, 2.5};
@@ -58,9 +58,9 @@ void snapshot_encoding_is_stable() {
   assert(encoded.message.motion().joint(0).homed());
   assert(!encoded.message.motion().joint(0).available());
   assert(encoded.message.motion().spindle(0).position() == 0.0);
-  assert(!encoded.message.motion().spindle(0).index_referenced());
+  assert(!encoded.message.motion().spindle(0).homed());
   assert(encoded.message.motion().spindle(1).position() == -12.25);
-  assert(encoded.message.motion().spindle(1).index_referenced());
+  assert(encoded.message.motion().spindle(1).homed());
   assert(encoded.message.io().tool().tool_in_spindle() == 7);
   assert(encoded.message.tool_table(0).diameter() == 4.0);
 
@@ -78,7 +78,7 @@ void delta_preserves_wire_changes() {
   changed.motion_stat.traj.actual_position.values[0] = 15.0;
   changed.motion_stat.joints[0].homed = false;
   changed.motion_stat.spindles[0].position = 3.5;
-  changed.motion_stat.spindles[0].index_referenced = true;
+  changed.motion_stat.spindles[0].homed = true;
   changed.motion_stat.digital_input = {1, 0};
   changed.io_stat.tool_in_spindle = 8;
   changed.tool_table[0].diameter = 5.0;
@@ -98,7 +98,7 @@ void delta_preserves_wire_changes() {
   assert(delta->motion().spindle_size() == 1);
   assert(delta->motion().spindle(0).index() == 0);
   assert(delta->motion().spindle(0).value().position() == 3.5);
-  assert(delta->motion().spindle(0).value().index_referenced());
+  assert(delta->motion().spindle(0).value().homed());
   assert(delta->motion().replace_digital_input());
   assert(delta->motion().digital_input(0) == 1);
   assert(delta->io().tool().tool_in_spindle() == 8);
