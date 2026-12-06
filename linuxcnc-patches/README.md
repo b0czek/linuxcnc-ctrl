@@ -443,11 +443,14 @@ Every `G33`, `G76` and rigid tap index search sets it. Release of the spindle's
 availability (0017, also on Machine Off for a controlled spindle) and E-stop
 clear it; Machine Off alone does not. Spindle homing stays unimplemented.
 
-A spindle started while not homed, available and not position-synchronized
-arms `index-enable` once, so the first index after the start resets
-`spindle.N.revs` once. A pending arm shares the index with a planner index
-search and its `D` angle. With `index-enable` unconnected the spindle stays
-unhomed and nothing waits. E-stop drops a pending arm.
+A spindle-on command (a start, a speed change or a restore after Stop) while
+the spindle is not homed, available and not position-synchronized arms
+`index-enable` once, so the first index after it resets `spindle.N.revs`
+once. Spindle off and orient (`M19`) drop that arm unless a planner index
+search shares it; a shared arm serves the search and its `D` angle. With
+`index-enable` unconnected the spindle stays unhomed and nothing waits.
+E-stop drops a pending arm; task sends the clear, after its trajectory abort,
+for a spindle its last status shows homed or armed.
 
 Limits: the encoder needs one index pulse per spindle revolution; an encoder
 count reset outside motion goes unnoticed; LinuxCNC's software `encoder`

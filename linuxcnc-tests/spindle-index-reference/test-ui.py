@@ -167,6 +167,20 @@ if MODE == "reference":
     check(referenced(), "not referenced after G33")
     spindle_stop()
 elif MODE == "estop":
+    # Spindle off and orient drop an arm still waiting for its index (the
+    # slow spindle needs up to 30 s per revolution).
+    mdi("M3 S2")
+    wait(index_enable, "slow start arms index-enable")
+    mdi("M5")
+    wait(lambda: not index_enable(), "M5 drops the arm")
+    mdi("M3 S2")
+    wait(index_enable, "slow start arms index-enable again")
+    c.mdi("M19 R0")
+    wait(lambda: not index_enable(), "M19 drops the arm")
+    hal.set_p("spindle.0.is-oriented", "1")
+    done()
+    hal.set_p("spindle.0.is-oriented", "0")
+    check(not referenced(), "referenced without an index")
     mdi("M3 S600")
     wait(referenced, "reference on spindle start")
     spindle_stop()
