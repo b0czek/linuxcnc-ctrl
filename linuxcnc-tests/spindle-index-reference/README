@@ -1,0 +1,16 @@
+Spindle position and index reference in linuxcnc.stat (0030): the spindle's
+homed flag. A simulated encoder with one index per revolution drives
+spindle.0.revs.
+
+reference.ini  availability-controlled spindle: an M4 start arms index-enable
+               and references the spindle, position counts down unmodified, a
+               referenced spindle is not armed again, availability release
+               clears the reference and the next start resets position at the
+               index, and a G33 with D90 started together with the arming M3
+               begins 90 degrees past the index.
+estop.ini      uncontrolled spindle: M5 and M19 drop a pending arm, Machine
+               Off keeps the reference, E-stop clears it and drops a pending
+               arm.
+noencoder.ini  spindle.0.index-enable not connected: a start arms it, the
+               spindle stays unreferenced, feed and G95 moves still run, and
+               E-stop drops the arm.

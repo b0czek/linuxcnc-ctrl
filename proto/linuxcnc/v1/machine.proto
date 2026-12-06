@@ -266,8 +266,14 @@ message SpindleStat {
   OrientState orient_state = 10;
   int32 orient_fault = 11;
   bool spindle_override_enabled = 12;
+  // position counts from an index pulse: set when the encoder clears an
+  // index-enable motion armed (G33, G76, rigid tap, or the first index after a
+  // spindle-on command while not homed); cleared on availability release and
+  // E-stop.
   bool homed = 13;
   bool available = 14;
+  // spindle.N.revs as motion reads it: signed revolutions, unmodified.
+  double position = 15;
 }
 
 message TrajectoryStat {
