@@ -23,6 +23,7 @@ set(LINUXCNC_GRPC_DOMAIN_SOURCES
     src/command_coordinator.cc
     src/daemon/config.cc
     src/filesystem/directory_transaction.cc
+    src/hal/command_policy.cc
     src/hal/value_telemetry.cc
     src/position/history.cc
     src/position/telemetry.cc
@@ -151,7 +152,9 @@ if(LINUXCNC_GRPC_ENABLE_NML AND EXISTS "${LINUXCNC_ROOT}/src/hal/hal.h")
     if(LINUXCNC_HAL_LIBRARY)
         target_sources(linuxcnc-grpc-domain PRIVATE
             src/hal/adapter.cc
+            src/hal/command_runner.cc
             src/hal/postgui_loader.cc
+            src/hal/tool_process.cc
             src/scope/controller.cc)
         target_compile_definitions(linuxcnc-grpc-domain PUBLIC LINUXCNC_GRPC_HAS_HAL=1)
         target_compile_definitions(linuxcnc-grpc-domain PUBLIC LINUXCNC_GRPC_HAS_SCOPE=1)
@@ -457,6 +460,15 @@ if(LINUXCNC_GRPC_BUILD_TESTS)
         -Wall -Wextra -Wpedantic)
     add_test(NAME linuxcnc-grpc-native-edge-tests
              COMMAND linuxcnc-grpc-native-edge-tests)
+    add_executable(linuxcnc-grpc-hal-command-policy-tests
+        tests/hal_command_policy_tests.cc)
+    target_compile_features(linuxcnc-grpc-hal-command-policy-tests PRIVATE cxx_std_20)
+    target_link_libraries(linuxcnc-grpc-hal-command-policy-tests PRIVATE
+        linuxcnc-grpc-domain)
+    target_compile_options(linuxcnc-grpc-hal-command-policy-tests PRIVATE
+        -Wall -Wextra -Wpedantic)
+    add_test(NAME linuxcnc-grpc-hal-command-policy-tests
+             COMMAND linuxcnc-grpc-hal-command-policy-tests)
     add_executable(linuxcnc-grpc-command-completion-tests
         tests/command_completion_tracker_tests.cc)
     target_compile_features(linuxcnc-grpc-command-completion-tests PRIVATE

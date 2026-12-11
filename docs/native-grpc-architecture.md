@@ -27,7 +27,8 @@ atomic values carried by the status stream.
 `IniService` returns the parsed active configuration. `ProgramService` accepts
 bounded tar.zst uploads and publishes immutable workspaces after validation.
 `HalService` provides topology, exact-width scalar access, subscriptions,
-signals, metadata, and server-owned remote component proxies. A
+signals, metadata, live halcmd wiring commands, and server-owned remote
+component proxies. A
 `RunComponent` stream attaches to exactly one proxy, but one transport
 connection may carry multiple independent streams. Proxies, values, pins,
 parameters, and HAL links survive arbitrary disconnects; attachment generation

@@ -27,6 +27,7 @@
 #include "linuxcnc_grpc/callback_runtime.hpp"
 #include "linuxcnc_grpc/daemon/config.hpp"
 #include "linuxcnc_grpc/hal/adapter.hpp"
+#include "linuxcnc_grpc/hal/commands.hpp"
 #include "linuxcnc_grpc/hal/grpc/mapping.hpp"
 #include "linuxcnc_grpc/hal/postgui_loader.hpp"
 #include "linuxcnc_grpc/hal/value_telemetry.hpp"
@@ -37,6 +38,7 @@ namespace {
 using namespace linuxcnc::v1;
 
 constexpr int kMaxHalBatchItems = 1024;
+constexpr std::size_t kMaxHalCommandLines = 256;
 
 ::grpc::Status Invalid(const std::string& message) {
   return {::grpc::StatusCode::INVALID_ARGUMENT, message};
@@ -119,6 +121,7 @@ class HalServiceImpl final : public HalService::CallbackService,
         stream_admission_(stream_admission),
         telemetry_(std::move(telemetry)),
         topology_period_(config.topology_period),
+        commands_(config.ini_file),
         postgui_(postgui.enabled() ? std::make_unique<PostGuiLoader>(
                                          std::move(postgui), adapter_,
                                          std::move(postgui_failed))
@@ -137,8 +140,11 @@ class HalServiceImpl final : public HalService::CallbackService,
   void shutdown() override {
     if (stopping_.exchange(true)) return;
     if (postgui_) postgui_->stop();
+    command_worker_.stop_admission();
     topology_wakes_.close();
     callbacks_.shutdown();
+    // A running batch stops after its current halcmd line.
+    command_worker_.shutdown();
     timer_condition_.notify_all();
     if (timer_.joinable()) timer_.join();
     auto completion = std::make_shared<std::promise<void>>();
@@ -426,6 +432,33 @@ class HalServiceImpl final : public HalService::CallbackService,
     return ::grpc::Status::OK;
   }
 
+  // halcmd lines run on their own worker: a line, loadrt especially, can take
+  // seconds, and must not hold up the HAL worker that serves remote
+  // components. One thread runs batches one after another.
+  ::grpc::ServerUnaryReactor* RunCommands(
+      ::grpc::CallbackServerContext* context, const HalCommandRequest* request,
+      HalCommandResponse* response) override {
+    auto lines = std::make_shared<std::vector<std::string>>(
+        request->lines().begin(), request->lines().end());
+    return new UnaryTaskReactor<HalCommandResponse>(
+        command_worker_, callbacks_, response,
+        [this, lines, origin = context->peer()](
+            const std::stop_token& token, HalCommandResponse* task_response) {
+          if (lines->empty())
+            return Invalid("at least one HAL command line is required");
+          if (lines->size() > kMaxHalCommandLines)
+            return Invalid("at most " + std::to_string(kMaxHalCommandLines) +
+                           " HAL command lines may run at once");
+          for (const auto& result : commands_.run(*lines, token, origin)) {
+            auto* encoded = task_response->add_results();
+            encoded->set_line(result.line);
+            encoded->set_outcome(encode_command_outcome(result.outcome));
+            encoded->set_output(result.output);
+          }
+          return ::grpc::Status::OK;
+        });
+  }
+
   ::grpc::ServerBidiReactor<HalComponentClientMessage,
                             HalComponentServerMessage>*
   RunComponent(::grpc::CallbackServerContext*) override {
@@ -433,6 +466,21 @@ class HalServiceImpl final : public HalService::CallbackService,
   }
 
  private:
+  static linuxcnc::v1::HalCommandOutcome encode_command_outcome(
+      linuxcnc::server::HalCommandOutcome outcome) {
+    switch (outcome) {
+      case linuxcnc::server::HalCommandOutcome::Succeeded:
+        return HAL_COMMAND_OUTCOME_SUCCEEDED;
+      case linuxcnc::server::HalCommandOutcome::Failed:
+        return HAL_COMMAND_OUTCOME_FAILED;
+      case linuxcnc::server::HalCommandOutcome::Rejected:
+        return HAL_COMMAND_OUTCOME_REJECTED;
+      case linuxcnc::server::HalCommandOutcome::NotRun:
+        return HAL_COMMAND_OUTCOME_NOT_RUN;
+    }
+    return HAL_COMMAND_OUTCOME_UNSPECIFIED;
+  }
+
   template <typename Request, typename Response>
   ::grpc::ServerUnaryReactor* task(
       const Request* request, Response* response,
@@ -733,6 +781,8 @@ class HalServiceImpl final : public HalService::CallbackService,
   std::shared_ptr<HalValueTelemetry> telemetry_;
   const std::chrono::milliseconds topology_period_;
   ActiveCallbackRegistry callbacks_;
+  const HalCommandRunner commands_;
+  BoundedExecutor command_worker_{1, 8};
   std::unique_ptr<PostGuiLoader> postgui_;
   RemoteComponentRpc remote_components_;
   SubscriptionHub<std::shared_ptr<const TopologySnapshot>> topology_wakes_;
