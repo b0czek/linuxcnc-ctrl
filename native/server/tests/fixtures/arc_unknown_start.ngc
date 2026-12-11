@@ -1,0 +1,4 @@
+; An arc from an unknown start position has an unknown centre.
+G21 G17 G90
+G2 X10 Y0 I5 J0
+M2

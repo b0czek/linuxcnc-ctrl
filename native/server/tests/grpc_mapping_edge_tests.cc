@@ -1,5 +1,7 @@
 #include <cassert>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <variant>
@@ -20,7 +22,9 @@ void assert_position(const linuxcnc::v1::Position& encoded,
                      const std::vector<double>& expected) {
   assert(encoded.values_size() == static_cast<int>(expected.size()));
   for (int index = 0; index < encoded.values_size(); ++index) {
-    assert(encoded.values(index) == expected[static_cast<std::size_t>(index)]);
+    const double value = expected[static_cast<std::size_t>(index)];
+    assert(std::isnan(value) ? std::isnan(encoded.values(index))
+                             : encoded.values(index) == value);
   }
 }
 
@@ -208,6 +212,33 @@ void gcode_mapping_all_variants_test() {
   assert_position(encoded_extents.max(), {4.0, 5.0, 6.0});
 }
 
+// A position value the preview does not know is NaN on the wire.
+void gcode_mapping_unknown_values_test() {
+  constexpr double unknown = std::numeric_limits<double>::quiet_NaN();
+  linuxcnc::v1::GCodeOperation encoded;
+
+  gcode::TraverseOp traverse;
+  traverse.pos = full_position();
+  traverse.pos.y = unknown;
+  traverse.pos.z = unknown;
+  encode_gcode_operation(traverse, &encoded);
+  linuxcnc::v1::GCodeOperation decoded;
+  assert(decoded.ParseFromString(encoded.SerializeAsString()));
+  assert_position(decoded.pos(),
+                  {1.0, unknown, unknown, -4.0, 5.0, -6.0, 7.0, -8.0, 9.0});
+
+  gcode::RigidTapOp rigid_tap;
+  rigid_tap.pos = {unknown, 2.0, -3.0};
+  encode_gcode_operation(rigid_tap, &encoded);
+  assert_position(encoded.rigid_tap().pos(), {unknown, 2.0, -3.0});
+
+  gcode::G92OffsetOp g92;
+  g92.offset = full_position();
+  g92.offset.x = unknown;
+  encode_gcode_operation(g92, &encoded);
+  assert(std::isnan(encoded.g92_offset().offset().values(0)));
+}
+
 template <typename T>
 void assert_hal_round_trip(const T& source, linuxcnc::v1::HalType type) {
   linuxcnc::v1::HalScalar encoded;
@@ -350,6 +381,7 @@ void hal_topology_mapping_test() {
 
 int main() {
   gcode_mapping_all_variants_test();
+  gcode_mapping_unknown_values_test();
   hal_scalar_and_reference_mapping_test();
   hal_topology_mapping_test();
   return 0;

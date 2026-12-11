@@ -68,6 +68,8 @@ enum class CutterCompensationMode {
 // Basic Types
 // ============================================================================
 
+// NaN marks an axis whose position the preview does not know: the program
+// has not yet moved it from the unknown start position.
 struct Position {
   double x = 0.0;
   double y = 0.0;
@@ -90,6 +92,7 @@ struct Extents {
   Position3 min = {1e99, 1e99, 1e99};
   Position3 max = {-1e99, -1e99, -1e99};
 
+  // Unknown (NaN) coordinates compare false and so never widen the extents.
   void update(double x, double y, double z) {
     if (x < min.x) min.x = x;
     if (y < min.y) min.y = y;

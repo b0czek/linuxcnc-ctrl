@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <utility>
 
 namespace recording = linuxcnc::recording;
@@ -165,6 +167,16 @@ double orthogonal_axis(const EmcPose& position, CANON_PLANE plane) {
   }
 }
 
+constexpr int axis_x = 1 << 0;
+constexpr int axis_y = 1 << 1;
+constexpr int axis_z = 1 << 2;
+
+double start_coordinate(const SessionConfig& config, int axis) {
+  return !config.known_start && (config.axis_mask & axis) != 0
+             ? std::numeric_limits<double>::quiet_NaN()
+             : 0.0;
+}
+
 bool valid_spindle(int spindle) {
   return spindle >= 0 && spindle < EMCMOT_MAX_SPINDLES;
 }
@@ -180,10 +192,24 @@ Session::Session(SessionConfig config) : impl(std::make_unique<Impl>()) {
   impl->max_events = config.max_events;
   impl->max_bytes = config.max_bytes;
   impl->max_control_points = config.max_control_points;
+  impl->position.tran.x = start_coordinate(config, axis_x);
+  impl->position.tran.y = start_coordinate(config, axis_y);
+  impl->position.tran.z = start_coordinate(config, axis_z);
   tool_offset = {};
 }
 
 bool Session::limit_exceeded() const { return impl->exceeded; }
+
+const EmcPose& Session::position() const { return impl->position; }
+
+bool Session::position_known() const {
+  const auto known = [this](int axis, double value) {
+    return (impl->axis_mask & axis) == 0 || !std::isnan(value);
+  };
+  return known(axis_x, impl->position.tran.x) &&
+         known(axis_y, impl->position.tran.y) &&
+         known(axis_z, impl->position.tran.z);
+}
 
 Session::~Session() {
   assert(active_session == impl.get());

@@ -1,0 +1,6 @@
+; The preview does not know where the machine is when the program starts.
+G21 G17 G90
+G0 X5
+G30 Z7
+G0 Y6
+M2

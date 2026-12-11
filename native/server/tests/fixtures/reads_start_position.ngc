@@ -1,0 +1,4 @@
+; LinuxCNC refuses to read a current position that is not a number.
+G21 G90
+G0 X[#5420 + 1]
+M2
