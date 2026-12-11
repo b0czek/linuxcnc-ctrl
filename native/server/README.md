@@ -70,8 +70,11 @@ HAL is next started; the daemon writes no configuration file.
   `halcmd -i INI -f` process reading the line from standard input, so
   halcmd's quoting, comments and `$ENV` and `[SECTION]KEY` substitution from
   the active INI apply to the arguments. The batch stops at the first line
-  that fails; each line's result carries halcmd's output and error text, such
-  as its message when `loadrt` names a module that is already loaded.
+  that fails; each line's result carries halcmd's output and error text.
+  Under uspace, `loadrt` asks the running `rtapi_app` to load the module, and
+  `rtapi_app` writes the reason a load fails, such as `and2: already exists`,
+  to its own output, the LinuxCNC log; halcmd reports only that the load
+  failed.
 - A line that takes longer than 30 seconds is terminated and fails. Batches
   run one at a time on their own thread, so a slow `loadrt` does not delay
   other HAL calls.
