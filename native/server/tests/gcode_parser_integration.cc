@@ -42,12 +42,14 @@ bool nearly_equal(double actual, double expected) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 10) {
+  if (argc != 13) {
     std::cerr << "usage: gcode_parser_integration <ini-path> <gcode-path> "
                  "<operations-gcode-path> <cutter-comp-gcode-path> "
                  "<python-remap-gcode-path> <modal-free-metric-path> "
                  "<missing-linear-units-ini> <xyzau-ini> "
-                 "<rotary-axis-gcode-path>\n";
+                 "<rotary-axis-gcode-path> <unknown-start-gcode-path> "
+                 "<reads-start-position-gcode-path> "
+                 "<arc-unknown-start-gcode-path>\n";
     return 2;
   }
 
@@ -262,6 +264,87 @@ int main(int argc, char** argv) {
         std::string::npos;
   }
   assert(unconfigured_axis_refused);
+
+  // The machine's position when the program starts is unknown, so an axis
+  // stays unknown (NaN) until a motion gives it a position. G30 Z7 first
+  // moves to Z7, keeping X and Y where they are, then moves Z to the stored
+  // G30 position (0 in the fixture parameters).
+  std::vector<TraverseOp> unknown_start_traverses;
+  ParseOptions unknown_start_options;
+  unknown_start_options.ini_path = argv[1];
+  unknown_start_options.batch_size = 1;
+  unknown_start_options.on_batch = [&](OperationBatch&& batch) {
+    for (const auto& op : batch)
+      if (const auto* traverse = std::get_if<TraverseOp>(&op))
+        unknown_start_traverses.push_back(*traverse);
+  };
+  const auto unknown_start = parser.parse_file(argv[10], unknown_start_options);
+  assert(unknown_start_traverses.size() == 4);
+  const auto& first_move = unknown_start_traverses[0].pos;
+  assert(nearly_equal(first_move.x, 5.0));
+  assert(std::isnan(first_move.y) && std::isnan(first_move.z));
+  const auto& g30_intermediate = unknown_start_traverses[1].pos;
+  assert(nearly_equal(g30_intermediate.x, 5.0));
+  assert(std::isnan(g30_intermediate.y));
+  assert(nearly_equal(g30_intermediate.z, 7.0));
+  const auto& g30_stored = unknown_start_traverses[2].pos;
+  assert(std::isnan(g30_stored.y) && nearly_equal(g30_stored.z, 0.0));
+  const auto& known = unknown_start_traverses[3].pos;
+  assert(nearly_equal(known.x, 5.0) && nearly_equal(known.y, 6.0) &&
+         nearly_equal(known.z, 0.0));
+  // Extents cover known positions only, not an invented start.
+  assert(nearly_equal(unknown_start.extents.min.x, 5.0));
+  assert(nearly_equal(unknown_start.extents.max.x, 5.0));
+  assert(nearly_equal(unknown_start.extents.min.y, 6.0));
+  assert(nearly_equal(unknown_start.extents.min.z, 0.0));
+  assert(nearly_equal(unknown_start.extents.max.z, 7.0));
+
+  // LinuxCNC cannot interpret a program that reads the position while it is
+  // unknown. Such a program is previewed from the origin instead of failing.
+  std::vector<Operation> reads_start_operations;
+  ParseOptions reads_start_options;
+  reads_start_options.ini_path = argv[1];
+  reads_start_options.on_batch = [&](OperationBatch&& batch) {
+    reads_start_operations.insert(reads_start_operations.end(),
+                                  std::make_move_iterator(batch.begin()),
+                                  std::make_move_iterator(batch.end()));
+  };
+  const auto reads_start = parser.parse_file(argv[11], reads_start_options);
+  assert(reads_start.operationCount == reads_start_operations.size());
+  assert(count_operations<TraverseOp>(reads_start_operations) == 1);
+  const auto from_origin =
+      std::find_if(reads_start_operations.begin(), reads_start_operations.end(),
+                   [](const auto& op) {
+                     const auto* traverse = std::get_if<TraverseOp>(&op);
+                     return traverse && nearly_equal(traverse->pos.x, 1.0) &&
+                            nearly_equal(traverse->pos.y, 0.0) &&
+                            nearly_equal(traverse->pos.z, 0.0);
+                   });
+  assert(from_origin != reads_start_operations.end());
+
+  // An arc before the position is known would have an unknown centre, but
+  // only positions may be unknown. Such a program is also previewed from the
+  // origin.
+  std::vector<Operation> arc_start_operations;
+  ParseOptions arc_start_options;
+  arc_start_options.ini_path = argv[1];
+  arc_start_options.on_batch = [&](OperationBatch&& batch) {
+    arc_start_operations.insert(arc_start_operations.end(),
+                                std::make_move_iterator(batch.begin()),
+                                std::make_move_iterator(batch.end()));
+  };
+  const auto arc_start = parser.parse_file(argv[12], arc_start_options);
+  assert(arc_start.operationCount == arc_start_operations.size());
+  assert(count_operations<ArcOp>(arc_start_operations) == 1);
+  const auto arc_from_origin = std::find_if(
+      arc_start_operations.begin(), arc_start_operations.end(),
+      [](const auto& op) { return std::holds_alternative<ArcOp>(op); });
+  const auto& arc = std::get<ArcOp>(*arc_from_origin);
+  assert(nearly_equal(arc.arcData.centerFirst, 5.0));
+  assert(nearly_equal(arc.arcData.centerSecond, 0.0));
+  assert(nearly_equal(arc.arcData.axisEndPoint, 0.0));
+  assert(nearly_equal(arc.pos.x, 10.0) && nearly_equal(arc.pos.y, 0.0) &&
+         nearly_equal(arc.pos.z, 0.0));
 
   // A callback can cancel after a bounded batch. Cancellation is observed
   // before the next rs274 read/execute step and never removes that batch.

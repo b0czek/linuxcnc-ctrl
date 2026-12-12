@@ -354,6 +354,24 @@ backpressure to the serialized interpreter instead of growing an unbounded
 preview in daemon memory. Progress may be coalesced under load; operation
 batches are never coalesced or discarded.
 
+The preview does not know where the machine will be when the program starts.
+Each configured X, Y and Z axis starts unknown and stays unknown until a
+motion gives it a position: a bare `G30`, for example, first moves to an
+unknown intermediate point and then to the known stored position, and a first
+`G0 X50` leaves Y and Z unknown. Other axes start at 0. A position value the
+preview does not know is sent as NaN; no other value is ever NaN, and
+infinity is an error. Extents cover known positions only; an axis with no
+known position spans 0.
+
+Batches are held back until every configured X, Y and Z axis is known, or
+until the program ends. Some programs need a known start: LinuxCNC refuses to
+read the current position (`#5420`-`#5428`) while it is not a number, and an
+arc, NURBS spline or inverse-time (G93) feed issued before the position is
+known would have an unknown centre, control point or feed rate. When the
+interpreter fails or such a motion appears before any batch was sent, the
+program is interpreted again from 0 on every axis, as LinuxCNC previews have
+traditionally assumed.
+
 G41/G42 and G40 are relayed as ordered
 `CUTTER_COMPENSATION_CHANGE` operations. Clients can track the `OFF`, `LEFT`,
 or `RIGHT` mode and style the following compensated tool-center path

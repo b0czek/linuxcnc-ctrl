@@ -91,22 +91,32 @@ Position preview_position(const ParseContext& context, const EmcPose& pose) {
           linear_value(context, pose.w)};
 }
 
-bool finite_position(const Position& position) {
-  return std::isfinite(position.x) && std::isfinite(position.y) &&
-         std::isfinite(position.z) && std::isfinite(position.a) &&
-         std::isfinite(position.b) && std::isfinite(position.c) &&
-         std::isfinite(position.u) && std::isfinite(position.v) &&
-         std::isfinite(position.w);
-}
-
 void require_finite(double value) {
   if (!std::isfinite(value))
     throw std::domain_error("non-finite canonical preview value");
 }
 
-void require_finite(const Position& position) {
-  if (!finite_position(position))
-    throw std::domain_error("non-finite canonical preview position");
+// NaN marks a value the preview does not know because it derives from the
+// unknown start position (recording::SessionConfig::known_start). It is sent
+// as NaN, and only in positions. Infinity is never valid.
+void require_finite_or_unknown(double value) {
+  if (std::isinf(value))
+    throw std::domain_error("non-finite canonical preview value");
+}
+
+void require_finite_or_unknown(const Position& position) {
+  for (const double value :
+       {position.x, position.y, position.z, position.a, position.b, position.c,
+        position.u, position.v, position.w}) {
+    if (std::isinf(value))
+      throw std::domain_error("non-finite canonical preview position");
+  }
+}
+
+// A value other than a position must not derive from the unknown start.
+void require_known(double value) {
+  if (std::isnan(value)) throw UnknownStartError();
+  require_finite(value);
 }
 
 void set_plane_end(Plane plane, double first, double second,
@@ -460,40 +470,41 @@ void ParseContext::addOperation(Operation&& operation) {
                       std::is_same_v<T, DwellOp> ||
                       std::is_same_v<T, NurbsG5Op> ||
                       std::is_same_v<T, NurbsG6Op>) {
-          require_finite(value.pos);
+          require_finite_or_unknown(value.pos);
         }
         if constexpr (std::is_same_v<T, ArcOp>) {
-          require_finite(value.arcData.centerFirst);
-          require_finite(value.arcData.centerSecond);
-          require_finite(value.arcData.axisEndPoint);
+          require_known(value.arcData.centerFirst);
+          require_known(value.arcData.centerSecond);
+          require_known(value.arcData.axisEndPoint);
         } else if constexpr (std::is_same_v<T, RigidTapOp>) {
-          require_finite(value.pos.x);
-          require_finite(value.pos.y);
-          require_finite(value.pos.z);
+          require_finite_or_unknown(value.pos.x);
+          require_finite_or_unknown(value.pos.y);
+          require_finite_or_unknown(value.pos.z);
           require_finite(value.scale);
         } else if constexpr (std::is_same_v<T, DwellOp>) {
           require_finite(value.duration);
         } else if constexpr (std::is_same_v<T, NurbsG5Op>) {
           for (const auto& point : value.nurbsData.controlPoints) {
-            require_finite(point.x);
-            require_finite(point.y);
+            require_known(point.x);
+            require_known(point.y);
             require_finite(point.weight);
           }
         } else if constexpr (std::is_same_v<T, NurbsG6Op>) {
           for (const auto& point : value.nurbsData.controlPoints) {
-            require_finite(point.x);
-            require_finite(point.y);
+            require_known(point.x);
+            require_known(point.y);
             require_finite(point.r);
             require_finite(point.k);
           }
         } else if constexpr (std::is_same_v<T, G5xOffsetOp> ||
                              std::is_same_v<T, G92OffsetOp> ||
                              std::is_same_v<T, ToolOffsetOp>) {
-          require_finite(value.offset);
+          require_finite_or_unknown(value.offset);
         } else if constexpr (std::is_same_v<T, XYRotationOp>) {
           require_finite(value.rotation);
         } else if constexpr (std::is_same_v<T, FeedRateChangeOp>) {
-          require_finite(value.feedRate);
+          // An inverse-time (G93) feed rate depends on the move's length.
+          require_known(value.feedRate);
         }
       },
       operation);
@@ -534,7 +545,7 @@ void ParseContext::flushBatch() {
 }
 
 void ParseContext::updateExtents(const Position& position) {
-  require_finite(position);
+  require_finite_or_unknown(position);
   extents.update(position);
 }
 
@@ -548,6 +559,11 @@ void ParseContext::reportProgress(std::size_t bytes_read) {
       100.0;
   progress.operationCount = operationCount;
   progressCallback(progress);
+}
+
+void beginRecording(const ::linuxcnc::recording::Session& session,
+                    ParseContext& context) {
+  context.currentPosition = preview_position(context, session.position());
 }
 
 void consumeRecordingEvents(::linuxcnc::recording::Session& session,

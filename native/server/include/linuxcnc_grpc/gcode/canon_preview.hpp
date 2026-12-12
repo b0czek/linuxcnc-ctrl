@@ -4,6 +4,7 @@
 #define LINUXCNC_GRPC_GCODE_CANON_PREVIEW_HPP
 
 #include <functional>
+#include <stdexcept>
 #include <stop_token>
 
 #include "linuxcnc_grpc/gcode/operation_types.hpp"
@@ -13,6 +14,16 @@ class Session;
 }
 
 namespace linuxcnc::server::gcode {
+
+// Thrown when a value other than a position derives from the unknown start
+// position: an arc centre or helix end point, a NURBS control point, or an
+// inverse-time (G93) feed rate. Only positions may be unknown.
+// The parser then previews the program from a known start instead.
+class UnknownStartError : public std::runtime_error {
+ public:
+  UnknownStartError()
+      : std::runtime_error("G-code preview needs a known start position") {}
+};
 
 /** Context for translating one recording-canon event stream. */
 struct ParseContext {
@@ -49,6 +60,11 @@ struct ParseContext {
   void updateExtents(const Position& pos);
   void reportProgress(size_t bytesRead);
 };
+
+// Starts the translation where the recording canon starts, including the axes
+// whose start position is unknown.
+void beginRecording(const ::linuxcnc::recording::Session& session,
+                    ParseContext& context);
 
 void consumeRecordingEvents(::linuxcnc::recording::Session& session,
                             ParseContext& context);

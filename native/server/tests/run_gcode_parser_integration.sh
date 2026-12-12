@@ -18,6 +18,9 @@ cutter_compensation_program="$fixture_dir/cutter_compensation.ngc"
 python_remap_program="$fixture_dir/python_remap.ngc"
 modal_free_metric_program="$fixture_dir/modal_free_metric.ngc"
 rotary_axis_program="$fixture_dir/rotary_axis.ngc"
+unknown_start_program="$fixture_dir/unknown_start.ngc"
+reads_start_position_program="$fixture_dir/reads_start_position.ngc"
+arc_unknown_start_program="$fixture_dir/arc_unknown_start.ngc"
 parameter_file="$fixture_dir/sim_mm.var"
 tool_table="$fixture_dir/sim_mm.tbl"
 workdir=$(mktemp -d "${TMPDIR:-/tmp}/linuxcnc-gcode-parser.XXXXXX")
@@ -45,4 +48,5 @@ EMC2_HOME="${EMC2_HOME:-}" "$binary" "$workdir/machine.ini" "$program" \
     "$operations_program" "$cutter_compensation_program" \
     "$python_remap_program" "$modal_free_metric_program" \
     "$workdir/missing-linear-units.ini" "$workdir/xyzau.ini" \
-    "$rotary_axis_program"
+    "$rotary_axis_program" "$unknown_start_program" \
+    "$reads_start_position_program" "$arc_unknown_start_program"

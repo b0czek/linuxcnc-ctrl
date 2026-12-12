@@ -20,6 +20,13 @@ struct SessionConfig {
   std::size_t max_events = 100000;
   std::size_t max_bytes = std::size_t{8} * 1024U * 1024U;
   std::size_t max_control_points = 10000;
+  // A preview does not know where the machine will be when the program
+  // starts. Unless known_start is set, every configured X, Y and Z axis starts
+  // unknown (NaN), and the interpreter carries that through everything it
+  // derives from the start, until a motion gives the axis a position. Other
+  // axes start at 0: the preview path does not use them, and LinuxCNC refuses
+  // G76 when they are not numbers. With known_start every axis starts at 0.
+  bool known_start = false;
 };
 
 struct StraightTraverse {
@@ -142,6 +149,11 @@ class Session {
 
   std::vector<Event> take_events();
   bool limit_exceeded() const;
+  // The current position in active program units. NaN marks an axis whose
+  // position is unknown.
+  const EmcPose& position() const;
+  // Whether every configured X, Y and Z axis has a known position.
+  bool position_known() const;
 
  private:
   std::unique_ptr<Impl> impl;
