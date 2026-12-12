@@ -1,7 +1,6 @@
 #include "linuxcnc_grpc/hal/postgui_loader.hpp"
 
 #include <signal.h>
-#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -17,9 +16,8 @@
 #include <utility>
 
 #include "config.h"
+#include "hal/tool_process.hpp"
 #include "linuxcnc_grpc/hal/adapter.hpp"
-
-extern char** environ;
 
 namespace linuxcnc::server {
 namespace {
@@ -28,7 +26,6 @@ constexpr auto kPollInterval = std::chrono::milliseconds(100);
 constexpr auto kChildPollInterval = std::chrono::milliseconds(20);
 // How long a child may take to exit after SIGTERM before it is killed.
 constexpr auto kChildTerminateGrace = std::chrono::seconds(2);
-constexpr const char* kHalcmd = EMC2_BIN_DIR "/halcmd";
 constexpr const char* kHaltcl = EMC2_BIN_DIR "/haltcl";
 
 void log(const std::string& message) {
@@ -191,13 +188,14 @@ bool PostGuiLoader::load(std::string* error) {
     const bool tcl = extension == ".tcl";
     const std::vector<std::string> arguments =
         tcl ? std::vector<std::string>{kHaltcl, "-i", ini, file.string()}
-            : std::vector<std::string>{kHalcmd, "-i", ini, "-f", file.string()};
+            : std::vector<std::string>{kHalcmdPath, "-i", ini, "-f",
+                                       file.string()};
     if (!run_halcmd(arguments, error)) return false;
   }
   for (const auto& command : plan_.hal_commands) {
     log("running " + command);
     // As LinuxCNC's displays run them: halcmd accepts -i only with -f.
-    std::vector<std::string> arguments{kHalcmd};
+    std::vector<std::string> arguments{kHalcmdPath};
     std::istringstream words(command);
     for (std::string word; words >> word;) arguments.push_back(word);
     if (!run_halcmd(arguments, error)) return false;
@@ -207,41 +205,10 @@ bool PostGuiLoader::load(std::string* error) {
 
 bool PostGuiLoader::run_halcmd(const std::vector<std::string>& arguments,
                                std::string* error) {
-  std::vector<char*> argv;
-  argv.reserve(arguments.size() + 1);
-  for (const auto& argument : arguments)
-    argv.push_back(const_cast<char*>(argument.c_str()));
-  argv.push_back(nullptr);
-
-  // The daemon blocks its shutdown signals in every thread; the child must
-  // start with LinuxCNC's ordinary signal handling. Its own process group
-  // keeps a terminal's interrupt, meant for the daemon, from failing the
-  // load; the loader terminates the group when it stops.
-  posix_spawnattr_t attributes;
-  posix_spawnattr_init(&attributes);
-  sigset_t empty;
-  sigset_t defaults;
-  sigemptyset(&empty);
-  sigemptyset(&defaults);
-  sigaddset(&defaults, SIGINT);
-  sigaddset(&defaults, SIGTERM);
-  sigaddset(&defaults, SIGPIPE);
-  posix_spawnattr_setsigmask(&attributes, &empty);
-  posix_spawnattr_setsigdefault(&attributes, &defaults);
-  posix_spawnattr_setpgroup(&attributes, 0);
-  posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK |
-                                            POSIX_SPAWN_SETSIGDEF |
-                                            POSIX_SPAWN_SETPGROUP);
-  // Listener and session sockets must not outlive the daemon in a child, or
-  // in a program a post-GUI file starts with loadusr.
-  posix_spawn_file_actions_t files;
-  posix_spawn_file_actions_init(&files);
-  posix_spawn_file_actions_addclosefrom_np(&files, STDERR_FILENO + 1);
+  // Its own process group keeps a terminal's interrupt, meant for the daemon,
+  // from failing the load; the loader terminates the group when it stops.
   pid_t child = -1;
-  const int spawned =
-      posix_spawn(&child, argv[0], &files, &attributes, argv.data(), environ);
-  posix_spawn_file_actions_destroy(&files);
-  posix_spawnattr_destroy(&attributes);
+  const int spawned = spawn_hal_tool(arguments, &child);
   const std::string command = join(arguments);
   if (spawned != 0) {
     *error = "cannot start " + command + ": " +

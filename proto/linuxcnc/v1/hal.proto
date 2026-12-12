@@ -235,6 +235,36 @@ message HalComponentServerMessage {
   }
 }
 
+// halcmd lines to run in the running HAL, in order. Only net, linkpp, linkps,
+// linksp, unlinkp, newsig, delsig, setp, sets, loadrt, unloadrt, addf and
+// delf are accepted. Each line is one halcmd command; halcmd's quoting,
+// comments and $ENV / [SECTION]KEY substitution from the active INI apply to
+// its arguments. Changes last until HAL is next started.
+message HalCommandRequest { repeated string lines = 1; }
+
+enum HalCommandOutcome {
+  HAL_COMMAND_OUTCOME_UNSPECIFIED = 0;
+  // halcmd ran the line and reported success.
+  HAL_COMMAND_OUTCOME_SUCCEEDED = 1;
+  // halcmd ran the line and reported failure; `output` holds its message.
+  HAL_COMMAND_OUTCOME_FAILED = 2;
+  // The line is not an accepted command; `output` says why. When any line is
+  // rejected, no line runs.
+  HAL_COMMAND_OUTCOME_REJECTED = 3;
+  // The line did not run because an earlier line failed or was rejected.
+  HAL_COMMAND_OUTCOME_NOT_RUN = 4;
+}
+
+message HalCommandResult {
+  string line = 1;
+  HalCommandOutcome outcome = 2;
+  // halcmd's standard output and error for the line, or the rejection reason.
+  string output = 3;
+}
+
+// One result per request line, in request order.
+message HalCommandResponse { repeated HalCommandResult results = 1; }
+
 service HalService {
   rpc GetTopology(GetHalTopologyRequest) returns (GetHalTopologyResponse);
   rpc WatchTopology(WatchHalTopologyRequest) returns (stream WatchHalTopologyEvent);
@@ -247,6 +277,8 @@ service HalService {
   rpc SetMessageLevel(SetHalMessageLevelRequest) returns (google.protobuf.Empty);
   rpc GetWriterMetadata(GetHalWriterMetadataRequest) returns (GetHalWriterMetadataResponse);
   rpc SetWriterReady(SetHalWriterReadyRequest) returns (google.protobuf.Empty);
+  // Runs halcmd lines one at a time and stops at the first that fails.
+  rpc RunCommands(HalCommandRequest) returns (HalCommandResponse);
   rpc RunComponent(stream HalComponentClientMessage)
       returns (stream HalComponentServerMessage);
 }

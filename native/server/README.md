@@ -54,6 +54,35 @@ through `RunComponent`, it runs them itself:
   display whose post-GUI HAL fails ends its LinuxCNC session. `halcmd` output
   goes to the daemon's standard error.
 
+## Live HAL commands
+
+`HalService.RunCommands` changes HAL in the running LinuxCNC session with
+halcmd, as typing the same lines into `halcmd` would. The changes last until
+HAL is next started; the daemon writes no configuration file.
+
+- Only `net`, `linkpp`, `linkps`, `linksp`, `unlinkp`, `newsig`, `delsig`,
+  `setp`, `sets`, `loadrt`, `unloadrt`, `addf` and `delf` are accepted. The
+  command must be a plain word, and `loadrt` and `unloadrt` take a plain
+  module name, never a path. Programs (`loadusr`), files (`source`, `save`)
+  and every other command are refused. Each line is one command, with no line
+  continuation.
+- If any line is refused, no line runs. Otherwise each line runs in its own
+  `halcmd -i INI -f` process reading the line from standard input, so
+  halcmd's quoting, comments and `$ENV` and `[SECTION]KEY` substitution from
+  the active INI apply to the arguments. The batch stops at the first line
+  that fails; each line's result carries halcmd's output and error text.
+  Under uspace, `loadrt` asks the running `rtapi_app` to load the module, and
+  `rtapi_app` writes the reason a load fails, such as `and2: already exists`,
+  to its own output, the LinuxCNC log; halcmd reports only that the load
+  failed.
+- A line that takes longer than 30 seconds is terminated and fails. Batches
+  run one at a time on their own thread, so a slow `loadrt` does not delay
+  other HAL calls.
+- The daemon logs every line it runs, with the client's address and the
+  result, and every refused line, to standard error.
+- The machine's state is not checked: commands run even while a program does.
+  Changing the wiring of a moving machine is the client's responsibility.
+
 ## Tool table mutation support
 
 `setTool` and `deleteTool` use LinuxCNC-owned transactional NML commands. They

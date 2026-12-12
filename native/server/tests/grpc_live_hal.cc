@@ -15,6 +15,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -193,6 +194,102 @@ void verify_narrow_write_paths(linuxcnc::v1::HalService::Stub* hal) {
   recreated.destroy();
 }
 
+linuxcnc::v1::HalCommandResponse run_hal_commands(
+    linuxcnc::v1::HalService::Stub* hal,
+    const std::vector<std::string>& lines) {
+  linuxcnc::v1::HalCommandRequest request;
+  for (const auto& line : lines) request.add_lines(line);
+  linuxcnc::v1::HalCommandResponse response;
+  grpc::ClientContext context;
+  context.set_deadline(std::chrono::system_clock::now() +
+                       std::chrono::seconds(30));
+  const auto status = hal->RunCommands(&context, request, &response);
+  if (!status.ok())
+    std::cerr << "RunCommands failed: " << status.error_message() << "\n";
+  live_require(status.ok(), "HAL commands are answered");
+  live_require(response.results_size() == request.lines_size(),
+               "every HAL command line has a result");
+  return response;
+}
+
+std::optional<bool> read_bit_pin(linuxcnc::v1::HalService::Stub* hal,
+                                 const std::string& name) {
+  linuxcnc::v1::HalReadRequest request;
+  auto* item = request.add_items();
+  item->set_kind(linuxcnc::v1::HAL_ITEM_KIND_PIN);
+  item->set_name(name);
+  linuxcnc::v1::HalReadResponse response;
+  grpc::ClientContext context;
+  if (!hal->Read(&context, request, &response).ok() ||
+      response.values_size() != 1)
+    return std::nullopt;
+  return response.values(0).value().bit();
+}
+
+// Wiring made through halcmd lines is live in the running HAL; a halcmd
+// failure stops the batch with halcmd's own message; a line that is not an
+// accepted command stops the whole batch before anything runs.
+void verify_hal_commands(linuxcnc::v1::HalService::Stub* hal) {
+  using linuxcnc::v1::HAL_COMMAND_OUTCOME_FAILED;
+  using linuxcnc::v1::HAL_COMMAND_OUTCOME_NOT_RUN;
+  using linuxcnc::v1::HAL_COMMAND_OUTCOME_REJECTED;
+  using linuxcnc::v1::HAL_COMMAND_OUTCOME_SUCCEEDED;
+
+  const auto wired = run_hal_commands(
+      hal, {"loadrt and2 names=grpc-live-command-and",
+            "addf grpc-live-command-and servo-thread",
+            "net grpc-live-command-a => grpc-live-command-and.in0",
+            "setp grpc-live-command-and.in1 1", "sets grpc-live-command-a 1"});
+  for (const auto& result : wired.results()) {
+    if (result.outcome() != HAL_COMMAND_OUTCOME_SUCCEEDED)
+      std::cerr << result.line() << ": " << result.output() << "\n";
+    live_require(result.outcome() == HAL_COMMAND_OUTCOME_SUCCEEDED,
+                 "HAL command line succeeds");
+  }
+  bool high = false;
+  for (int attempt = 0; attempt < 100 && !high; ++attempt) {
+    high = read_bit_pin(hal, "grpc-live-command-and.out") == true;
+    if (!high) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  live_require(high, "a loaded, added and wired component runs");
+
+  const auto duplicate =
+      run_hal_commands(hal, {"loadrt and2 names=grpc-live-command-and",
+                             "setp grpc-live-command-and.in1 0"});
+  live_require(duplicate.results(0).outcome() == HAL_COMMAND_OUTCOME_FAILED,
+               "loading a loaded module fails");
+  live_require(!duplicate.results(0).output().empty(),
+               "a failed line carries halcmd's message");
+  live_require(duplicate.results(1).outcome() == HAL_COMMAND_OUTCOME_NOT_RUN,
+               "a batch stops at its first failure");
+  live_require(read_bit_pin(hal, "grpc-live-command-and.out") == true,
+               "a line after a failure does not run");
+
+  const auto refused = run_hal_commands(
+      hal,
+      {"setp grpc-live-command-and.in1 0", "loadusr -W hal_manualtoolchange"});
+  live_require(refused.results(0).outcome() == HAL_COMMAND_OUTCOME_NOT_RUN,
+               "a batch with a refused line does not run");
+  live_require(refused.results(1).outcome() == HAL_COMMAND_OUTCOME_REJECTED,
+               "loadusr is refused");
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  live_require(read_bit_pin(hal, "grpc-live-command-and.out") == true,
+               "no line of a refused batch runs");
+
+  const auto removed =
+      run_hal_commands(hal, {"delf grpc-live-command-and servo-thread",
+                             "unlinkp grpc-live-command-and.in0",
+                             "delsig grpc-live-command-a", "unloadrt and2"});
+  for (const auto& result : removed.results()) {
+    if (result.outcome() != HAL_COMMAND_OUTCOME_SUCCEEDED)
+      std::cerr << result.line() << ": " << result.output() << "\n";
+    live_require(result.outcome() == HAL_COMMAND_OUTCOME_SUCCEEDED,
+                 "HAL command line removing wiring succeeds");
+  }
+  live_require(!read_bit_pin(hal, "grpc-live-command-and.out"),
+               "an unloaded component is gone");
+}
+
 }  // namespace
 
 bool verify_hal_and_scope(const std::shared_ptr<grpc::Channel>& channel,
@@ -214,6 +311,7 @@ bool verify_hal_and_scope(const std::shared_ptr<grpc::Channel>& channel,
 
   verify_hal_value_subscription_lifecycle(hal.get(), telemetry_endpoint,
                                           topology.topology().pins(0).name());
+  verify_hal_commands(hal.get());
 
   grpc::ClientContext future_topology_context;
   future_topology_context.set_deadline(std::chrono::system_clock::now() +
