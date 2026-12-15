@@ -139,8 +139,10 @@ trap cleanup EXIT
 generated=()
 for index in "${!commits[@]}"; do
   filename="${commit_files[index]}"
+  # A fixed hash length keeps the index lines of an unchanged patch the same
+  # whatever the size of the checkout's object store.
   git -C "${LINUXCNC_DIR}" format-patch --zero-commit --no-signature \
-    --stdout -1 "${commits[index]}" >"${OUTPUT_DIR}/${filename}"
+    --abbrev=7 --stdout -1 "${commits[index]}" >"${OUTPUT_DIR}/${filename}"
   generated+=("${OUTPUT_DIR}/${filename}")
 done
 

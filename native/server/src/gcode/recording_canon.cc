@@ -41,6 +41,7 @@ struct Session::Impl {
   double traverse_rate = 0.0;
   double spindle_speed[EMCMOT_MAX_SPINDLES]{};
   CANON_DIRECTION spindle_direction[EMCMOT_MAX_SPINDLES]{};
+  bool random_toolchanger = false;
   // The last T word, which M6 loads.
   int selected_tool = 0;
   // The prepared tool as task reports it: the T word until M6 loads it, -1
@@ -198,6 +199,10 @@ Session::Session(const SessionConfig& config) : impl(std::make_unique<Impl>()) {
   // so a non-random changer's spindle entry, a copy, gives way to the tool's.
   for (const auto& tool : config.tools)
     if (tool.toolno != -1) impl->tools[tool.toolno] = tool;
+  impl->random_toolchanger = config.random_toolchanger;
+  impl->tool_in_spindle = config.tool_in_spindle;
+  impl->prepared_tool = config.prepared_tool;
+  impl->selected_tool = std::max(0, config.prepared_tool);
   impl->max_events = config.max_events;
   impl->max_bytes = config.max_bytes;
   impl->max_control_points = config.max_control_points;
@@ -438,21 +443,34 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {
   recording::record(recording::ToolOffset{offset});
 }
 
+// As task's tool table takes G10 L1/L10/L11: only for a tool in the table,
+// never for tool 0 on a non-random changer, and a NaN value (orientation:
+// negative) leaves its field as it was.
 void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
                           double frontangle, double backangle,
                           int orientation) {
-  auto& tools = recording::active().tools;
-  auto found = tools.find(toolno);
-  if (found == tools.end()) {
-    CANON_TOOL_TABLE tool = CANON_TOOL_TABLE_INIT;
-    tool.toolno = toolno;
-    found = tools.emplace(toolno, tool).first;
-  }
-  found->second.offset = offset;
-  found->second.diameter = diameter;
-  found->second.frontangle = frontangle;
-  found->second.backangle = backangle;
-  found->second.orientation = orientation;
+  auto& state = recording::active();
+  if (!state.random_toolchanger && toolno == 0) return;
+  const auto found = state.tools.find(toolno);
+  if (found == state.tools.end()) return;
+  auto& tool = found->second;
+  const std::pair<double*, double> values[] = {
+      {&tool.offset.tran.x, offset.tran.x},
+      {&tool.offset.tran.y, offset.tran.y},
+      {&tool.offset.tran.z, offset.tran.z},
+      {&tool.offset.a, offset.a},
+      {&tool.offset.b, offset.b},
+      {&tool.offset.c, offset.c},
+      {&tool.offset.u, offset.u},
+      {&tool.offset.v, offset.v},
+      {&tool.offset.w, offset.w},
+      {&tool.diameter, diameter},
+      {&tool.frontangle, frontangle},
+      {&tool.backangle, backangle},
+  };
+  for (const auto& [field, value] : values)
+    if (!std::isnan(value)) *field = value;
+  if (orientation >= 0) tool.orientation = orientation;
 }
 
 void SELECT_TOOL(int tool) {

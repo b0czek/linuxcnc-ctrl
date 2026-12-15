@@ -325,10 +325,14 @@ message MotionStat {
 }
 
 message ToolIoStat {
-  // Pocket number of the prepared tool, -1 when none is prepared.
+  // Pocket number of the prepared tool, -1 when none is prepared. It is 0 for
+  // T0 on a non-random changer and for a random changer's tool in the spindle.
+  // On a non-random changer pockets are labels; tool_prepped names the tool.
   int32 pocket_prepped = 1;
   int32 tool_in_spindle = 2;
   int32 tool_from_pocket = 3;
+  // Number of the prepared tool, -1 when none is prepared.
+  int32 tool_prepped = 4;
 }
 
 message CoolantIoStat {

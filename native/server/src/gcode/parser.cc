@@ -296,6 +296,14 @@ ParseResult SerializedRs274Parser::parse_file(const std::string& filepath,
     const int count =
         tooldata_get_all(session_config.tools.data(), CANON_POCKETS_MAX);
     session_config.tools.resize(static_cast<std::size_t>(std::max(count, 0)));
+    // The spindle's entry, index 0, names the loaded tool. The prepared tool
+    // is not in the tool mmap, so the preview starts with none prepared.
+    session_config.random_toolchanger = tool_mmap_is_random_toolchanger();
+    if (!session_config.tools.empty())
+      session_config.tool_in_spindle = session_config.tools.front().toolno;
+    if (!session_config.random_toolchanger &&
+        session_config.tool_in_spindle < 0)
+      session_config.tool_in_spindle = 0;
   }
 
   if (!interpreter_) interpreter_.reset(makeInterp());

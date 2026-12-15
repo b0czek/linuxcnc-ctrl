@@ -235,6 +235,7 @@ struct NmlIoStatus {
   std::int32_t pocket_prepped = 0;
   std::int32_t tool_in_spindle = 0;
   std::int32_t tool_from_pocket = 0;
+  std::int32_t tool_prepped = 0;
   bool mist = false;
   bool flood = false;
   bool estop = false;

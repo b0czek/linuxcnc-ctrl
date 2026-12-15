@@ -466,6 +466,7 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   motion.analog_output.assign(std::begin(status->motion.analog_output),
                               std::end(status->motion.analog_output));
   snapshot->io_stat.pocket_prepped = status->io.tool.pocketPrepped;
+  snapshot->io_stat.tool_prepped = status->io.tool.toolPrepped;
   snapshot->io_stat.tool_in_spindle = status->io.tool.toolInSpindle;
   snapshot->io_stat.tool_from_pocket = status->io.tool.toolFromPocket;
   snapshot->io_stat.mist = status->io.coolant.mist;
