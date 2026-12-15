@@ -51,7 +51,9 @@ existing_patches=("${series_files[@]}")
 declare -A file_by_subject=()
 highest_number=0
 for filename in "${existing_patches[@]}"; do
-  subject="$(git mailinfo /dev/null /dev/null <"${PATCH_DIR}/${filename}" | \
+  # -b strips only "[PATCH]", so a subject that starts with its own brackets
+  # matches the commit's subject.
+  subject="$(git mailinfo -b /dev/null /dev/null <"${PATCH_DIR}/${filename}" | \
     sed -n 's/^Subject: //p')"
   [[ -n "${subject}" ]] || fail "Patch ${filename} has no subject"
   [[ -z "${file_by_subject[${subject}]:-}" ]] || \
@@ -59,6 +61,14 @@ for filename in "${existing_patches[@]}"; do
   file_by_subject[${subject}]="${filename}"
   number=$((10#${filename:0:4}))
   ((number <= highest_number)) || highest_number=${number}
+done
+
+declare -A commit_by_subject=()
+for commit in "${commits[@]}"; do
+  subject="$(git -C "${LINUXCNC_DIR}" show -s --format=%s "${commit}")"
+  [[ -z "${commit_by_subject[${subject}]:-}" ]] || \
+    fail "Commits ${commit_by_subject[${subject}]} and ${commit} share the subject '${subject}'; give each patch its own subject"
+  commit_by_subject[${subject}]="${commit}"
 done
 
 declare -A used_files=()
@@ -82,6 +92,14 @@ done
 if [[ ${#unmatched_files[@]} -gt 0 ]]; then
   [[ ${#unmatched_files[@]} -eq 1 && ${#unmatched_commits[@]} -eq 1 ]] || \
     fail "No commit has the subject of: ${unmatched_files[*]}; change one subject per refresh"
+  # Only a reworded patch keeps its file: the diff must be unchanged, so a
+  # patch dropped while another is added never hands over its number.
+  file_id="$(git patch-id --stable <"${PATCH_DIR}/${unmatched_files[0]}" | \
+    cut -d' ' -f1)"
+  commit_id="$(git -C "${LINUXCNC_DIR}" show "${commits[unmatched_commits[0]]}" | \
+    git patch-id --stable | cut -d' ' -f1)"
+  [[ -n "${file_id}" && "${file_id}" == "${commit_id}" ]] || \
+    fail "No commit has the subject of ${unmatched_files[0]}, and the one new commit changes different code; reword a subject and change a diff in separate refreshes, and delete a dropped patch and its series entry explicitly"
   commit_files[unmatched_commits[0]]="${unmatched_files[0]}"
   unmatched_commits=()
 fi
@@ -123,7 +141,7 @@ worktree_added=true
 for patch in "${generated[@]}"; do
   GIT_COMMITTER_NAME="${COMMITTER_NAME}" \
     GIT_COMMITTER_EMAIL="${COMMITTER_EMAIL}" \
-    git -C "${VERIFY_WORKTREE}" am --committer-date-is-author-date --keep-cr \
+    git -C "${VERIFY_WORKTREE}" am --committer-date-is-author-date --keep-cr --keep-non-patch \
       "${patch}" >/dev/null || fail "Generated patch failed replay: $(basename -- "${patch}")"
 done
 

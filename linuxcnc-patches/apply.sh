@@ -118,7 +118,7 @@ for patch in "${patches[@]}"; do
   echo "Materializing $(basename -- "${patch}")"
   GIT_COMMITTER_NAME="${COMMITTER_NAME}" \
     GIT_COMMITTER_EMAIL="${COMMITTER_EMAIL}" \
-    git -C "${STACK_WORKTREE}" am --committer-date-is-author-date --keep-cr \
+    git -C "${STACK_WORKTREE}" am --committer-date-is-author-date --keep-cr --keep-non-patch \
       "${patch}" || fail "Patch does not apply cleanly: $(basename -- "${patch}")"
 done
 

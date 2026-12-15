@@ -223,6 +223,38 @@ git -C "${GAP}" commit --quiet --amend -m "fixture: appended patch, reworded"
 [[ "$(find "${GAP_STACK}" -maxdepth 1 -name '*.patch' | wc -l)" == 4 ]] || \
   fail "a reworded patch produced unexpected patch files"
 
+git -C "${GAP}" commit --quiet --amend -m "[fixture] appended patch"
+"${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null
+printf 'later\n' >"${GAP}/later.txt"
+git -C "${GAP}" add later.txt
+git -C "${GAP}" commit --quiet -m "fixture: later patch"
+"${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null || \
+  fail "a subject starting with brackets did not match its patch file"
+[[ "$(tail -n 2 "${GAP_STACK}/series")" == $'0005-fixture-appended-patch.patch\n0007-fixture-later-patch.patch' ]] || \
+  fail "a subject starting with brackets lost its filename"
+
+cp -R "${GAP_STACK}" "${TEMP_DIR}/gap-stack-before"
+gap_tip="$(git -C "${GAP}" rev-parse HEAD)"
+printf 'again\n' >"${GAP}/again.txt"
+git -C "${GAP}" add again.txt
+git -C "${GAP}" commit --quiet -m "fixture: later patch"
+if "${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null 2>&1; then
+  fail "refresh accepted two commits with the same subject"
+fi
+diff -r "${TEMP_DIR}/gap-stack-before" "${GAP_STACK}" >/dev/null || \
+  fail "a refused refresh changed patch files"
+
+git -C "${GAP}" reset --quiet --hard "${gap_tip}~1"
+printf 'replacement\n' >"${GAP}/replacement.txt"
+git -C "${GAP}" add replacement.txt
+git -C "${GAP}" commit --quiet -m "fixture: replacement patch"
+if "${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null 2>&1; then
+  fail "a dropped patch handed its file to a different new patch"
+fi
+diff -r "${TEMP_DIR}/gap-stack-before" "${GAP_STACK}" >/dev/null || \
+  fail "a refused refresh changed patch files"
+git -C "${GAP}" reset --quiet --hard "${gap_tip}"
+
 readonly UNLISTED="${TEMP_DIR}/unlisted"
 cp "${GAP_STACK}/0001-first.patch" "${GAP_STACK}/0007-unlisted.patch"
 git clone --quiet "${UPSTREAM}" "${UNLISTED}"
