@@ -225,6 +225,12 @@ void test_create_read_write() {
   ToolDatabaseWrite unknown_loaded;
   unknown_loaded.loaded_tool = 8;
   CHECK(!db.write(unknown_loaded, error));
+  // The comment limit is in bytes: 20 two-byte characters are 40 bytes.
+  std::string multibyte;
+  for (int i = 0; i < 20; i++) {
+    multibyte += "\xc5\xbc";
+  }
+  CHECK(!put(db, tool(2, 4, 21, multibyte.c_str())));
   contents = read_all(db);
   CHECK(contents.tools.size() == 2 && !find(contents, 7));
   CHECK(contents.loaded_tool == 5);

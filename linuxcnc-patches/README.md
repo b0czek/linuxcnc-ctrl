@@ -74,6 +74,9 @@ and refuses dirty, partial, stale or divergent checkouts. Options:
 The series needs `native/tool-database/` from this repository: after the
 patches, `apply.sh` adds the files listed in [`sources`](./sources) to the
 tree in one more commit, so a change to them also needs `--rebuild`.
+`apply.sh` reads those files at their paths relative to the parent of the
+patches directory, so a copy of `linuxcnc-patches/` alone must bring them
+along at the same relative paths.
 
 ## Developing the series
 

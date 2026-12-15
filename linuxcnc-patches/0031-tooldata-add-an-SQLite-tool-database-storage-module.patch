@@ -45,7 +45,7 @@ index 3e21a48..ecc6d34 100644
  LIBTIRPC_LIBS=@LIBTIRPC_LIBS@
  PYTHON_CPPFLAGS=@PYTHON_CPPFLAGS@
 diff --git a/src/configure.ac b/src/configure.ac
-index c7039b9..2277494 100644
+index 93a8a32..628bb9e 100644
 --- a/src/configure.ac
 +++ b/src/configure.ac
 @@ -82,6 +82,21 @@ if test -z "$PKG_CONFIG"; then
@@ -71,10 +71,10 @@ index c7039b9..2277494 100644
  # check for rpc/rpc.h
  #
 diff --git a/src/emc/tooldata/Submakefile b/src/emc/tooldata/Submakefile
-index fd10f8b..89bbea5 100644
+index 506de2a..dc99cae 100644
 --- a/src/emc/tooldata/Submakefile
 +++ b/src/emc/tooldata/Submakefile
-@@ -39,3 +39,16 @@ endif
+@@ -42,3 +42,16 @@ endif
  TOOL_WATCH_SRCS = emc/tooldata/tool_watch.cc
  ../bin/tool_watch: $(TOOL_WATCH_SRCS) ../lib/liblinuxcnc.a ../lib/libnml.so.0
  	@$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS) ../lib/liblinuxcnc.a ../lib/libnml.so.0

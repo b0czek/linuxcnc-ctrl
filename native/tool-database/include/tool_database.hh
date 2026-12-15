@@ -73,7 +73,7 @@ struct ToolDatabaseTool {
   double front_angle = 0;
   double back_angle = 0;
   int orientation = 0;
-  std::string comment;
+  std::string comment;  // under 40 bytes
 };
 
 struct ToolDatabaseContents {

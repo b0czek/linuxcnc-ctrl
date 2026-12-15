@@ -54,7 +54,7 @@ CREATE TABLE tools (
     front_angle REAL NOT NULL DEFAULT 0,
     back_angle REAL NOT NULL DEFAULT 0,
     orientation INTEGER NOT NULL DEFAULT 0 CHECK (orientation BETWEEN 0 AND 9),
-    comment TEXT NOT NULL DEFAULT '' CHECK (length(comment) < 40)
+    comment TEXT NOT NULL DEFAULT '' CHECK (length(CAST(comment AS BLOB)) < 40)
 );
 CREATE TABLE spindle (
     id INTEGER PRIMARY KEY CHECK (id = 1),
