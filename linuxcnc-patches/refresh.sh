@@ -38,10 +38,79 @@ mapfile -t commits < <(git -C "${LINUXCNC_DIR}" rev-list --reverse \
   "${BASE_REVISION}..HEAD")
 [[ ${#commits[@]} -gt 0 ]] || fail "No patch commits found after the pinned base"
 
-shopt -s nullglob
-existing_patches=("${PATCH_DIR}"/*.patch)
+source "${PATCH_DIR}/series.sh"
+read_series "${PATCH_DIR}"
+existing_patches=("${series_files[@]}")
 [[ ${#commits[@]} -ge ${#existing_patches[@]} ]] || \
-  fail "Refusing to remove patches implicitly; delete obsolete patch files explicitly first"
+  fail "Refusing to remove patches implicitly; delete obsolete patch files and their series entries explicitly first"
+
+# Map commits to existing patches by subject, so an inserted, moved or
+# appended commit never takes another patch's filename. A patch whose subject
+# changed is paired with the one unmatched commit, if there is exactly one of
+# each.
+declare -A file_by_subject=()
+highest_number=0
+for filename in "${existing_patches[@]}"; do
+  # -b strips only "[PATCH]", so a subject that starts with its own brackets
+  # matches the commit's subject.
+  subject="$(git mailinfo -b /dev/null /dev/null <"${PATCH_DIR}/${filename}" | \
+    sed -n 's/^Subject: //p')"
+  [[ -n "${subject}" ]] || fail "Patch ${filename} has no subject"
+  [[ -z "${file_by_subject[${subject}]:-}" ]] || \
+    fail "Patches ${file_by_subject[${subject}]} and ${filename} share a subject"
+  file_by_subject[${subject}]="${filename}"
+  number=$((10#${filename:0:4}))
+  ((number <= highest_number)) || highest_number=${number}
+done
+
+declare -A commit_by_subject=()
+for commit in "${commits[@]}"; do
+  subject="$(git -C "${LINUXCNC_DIR}" show -s --format=%s "${commit}")"
+  [[ -z "${commit_by_subject[${subject}]:-}" ]] || \
+    fail "Commits ${commit_by_subject[${subject}]} and ${commit} share the subject '${subject}'; give each patch its own subject"
+  commit_by_subject[${subject}]="${commit}"
+done
+
+declare -A used_files=()
+commit_files=()
+unmatched_commits=()
+for index in "${!commits[@]}"; do
+  subject="$(git -C "${LINUXCNC_DIR}" show -s --format=%s "${commits[index]}")"
+  filename="${file_by_subject[${subject}]:-}"
+  if [[ -n "${filename}" && -z "${used_files[${filename}]:-}" ]]; then
+    used_files[${filename}]=1
+    commit_files[index]="${filename}"
+  else
+    unmatched_commits+=("${index}")
+  fi
+done
+
+unmatched_files=()
+for filename in "${existing_patches[@]}"; do
+  [[ -n "${used_files[${filename}]:-}" ]] || unmatched_files+=("${filename}")
+done
+if [[ ${#unmatched_files[@]} -gt 0 ]]; then
+  [[ ${#unmatched_files[@]} -eq 1 && ${#unmatched_commits[@]} -eq 1 ]] || \
+    fail "No commit has the subject of: ${unmatched_files[*]}; change one subject per refresh"
+  # Only a reworded patch keeps its file: the diff must be unchanged, so a
+  # patch dropped while another is added never hands over its number.
+  file_id="$(git patch-id --stable <"${PATCH_DIR}/${unmatched_files[0]}" | \
+    cut -d' ' -f1)"
+  commit_id="$(git -C "${LINUXCNC_DIR}" show "${commits[unmatched_commits[0]]}" | \
+    git patch-id --stable | cut -d' ' -f1)"
+  [[ -n "${file_id}" && "${file_id}" == "${commit_id}" ]] || \
+    fail "No commit has the subject of ${unmatched_files[0]}, and the one new commit changes different code; reword a subject and change a diff in separate refreshes, and delete a dropped patch and its series entry explicitly"
+  commit_files[unmatched_commits[0]]="${unmatched_files[0]}"
+  unmatched_commits=()
+fi
+
+next_number=$((highest_number + 1))
+for index in "${unmatched_commits[@]}"; do
+  ((next_number <= 9999)) || fail "No four-digit patch number is left"
+  slug="$(git -C "${LINUXCNC_DIR}" show -s --format=%f "${commits[index]}")"
+  commit_files[index]="$(printf '%04d' "${next_number}")-${slug}.patch"
+  next_number=$((next_number + 1))
+done
 
 readonly TEMP_DIR="$(mktemp -d)"
 readonly OUTPUT_DIR="${TEMP_DIR}/patches"
@@ -59,22 +128,8 @@ cleanup() {
 trap cleanup EXIT
 
 generated=()
-next_number=1
 for index in "${!commits[@]}"; do
-  if [[ ${index} -lt ${#existing_patches[@]} ]]; then
-    filename="$(basename -- "${existing_patches[index]}")"
-    [[ "${filename}" =~ ^([0-9]{4})-.+\.patch$ ]] || \
-      fail "Patch filename ${filename} does not start with a four-digit sequence number"
-    number=$((10#${BASH_REMATCH[1]}))
-    ((number >= next_number)) || \
-      fail "Patch filename ${filename} does not continue the ascending sequence"
-  else
-    number=${next_number}
-    slug="$(git -C "${LINUXCNC_DIR}" show -s --format=%f "${commits[index]}")"
-    filename="$(printf '%04d' "${number}")-${slug}.patch"
-  fi
-  next_number=$((number + 1))
-
+  filename="${commit_files[index]}"
   git -C "${LINUXCNC_DIR}" format-patch --zero-commit --no-signature \
     --stdout -1 "${commits[index]}" >"${OUTPUT_DIR}/${filename}"
   generated+=("${OUTPUT_DIR}/${filename}")
@@ -86,7 +141,7 @@ worktree_added=true
 for patch in "${generated[@]}"; do
   GIT_COMMITTER_NAME="${COMMITTER_NAME}" \
     GIT_COMMITTER_EMAIL="${COMMITTER_EMAIL}" \
-    git -C "${VERIFY_WORKTREE}" am --committer-date-is-author-date --keep-cr \
+    git -C "${VERIFY_WORKTREE}" am --committer-date-is-author-date --keep-cr --keep-non-patch \
       "${patch}" >/dev/null || fail "Generated patch failed replay: $(basename -- "${patch}")"
 done
 
@@ -105,7 +160,11 @@ if [[ "${source_tip}" != "${verified_tip}" ]]; then
 fi
 
 for patch in "${generated[@]}"; do
+  basename -- "${patch}"
+done >"${OUTPUT_DIR}/series"
+for patch in "${generated[@]}"; do
   mv -- "${patch}" "${PATCH_DIR}/$(basename -- "${patch}")"
 done
+mv -- "${OUTPUT_DIR}/series" "${PATCH_DIR}/series"
 
 echo "Refreshed ${#generated[@]} patch files and normalized ${current_branch}"

@@ -14,9 +14,10 @@ details and edge cases.
   `v2.10.0-pre2`
 
 `base-revision` is the single source of truth for the stack tooling and CI.
-The patch files are applied to LinuxCNC as a linear history with one commit
-per patch. Changing the baseline means rebasing and validating the whole
-series.
+[`series`](./series) lists the patch files in the order they apply, one per
+line; every patch file must be listed. The patches are applied to LinuxCNC as a
+linear history with one commit per patch. Changing the baseline means rebasing
+and validating the whole series.
 
 ## Continuous integration
 
@@ -73,22 +74,28 @@ each patch as one commit on the managed branch and export with:
 ./linuxcnc-patches/refresh.sh /path/to/linuxcnc
 ```
 
-`refresh.sh` needs a linear history rooted at `base-revision`. It keeps
-existing filenames by position, names appended patches from their subjects,
-replays the generated series before replacing any file, and refuses to remove
-patches implicitly.
+`refresh.sh` needs a linear history rooted at `base-revision`. It matches
+commits to existing patch files by subject, so a patch keeps its filename when
+it is edited, moved or has patches inserted before it; a patch whose subject
+changed keeps its file when it is the only unmatched one. It names new patches
+from their subjects, writes `series` in commit order, replays the generated
+series before replacing any file, and refuses to remove patches implicitly.
 
-Patch numbers are permanent:
+Patch numbers are permanent identifiers, not positions:
 
 - A patch keeps its number for its whole life; the series is never renumbered.
-- Removing a patch leaves a gap. Delete the file and keep its inventory entry
-  with the heading struck through and a line saying when and why it was
-  removed.
+  Its place in the series is set by `series` alone, so a patch can be inserted
+  anywhere.
+- Removing a patch leaves a gap. Delete the file and its `series` line, and
+  keep its inventory entry with the heading struck through and a line saying
+  when and why it was removed.
 - A number is never reused. A new patch takes the number after the highest
   ever used, including removed patches. `refresh.sh` numbers after the highest
   existing file, so check the inventory when the last patch was removed.
 
 ## Patch inventory
+
+In series order.
 
 ### 0001 — Export spindle speed feedback through spindle status
 

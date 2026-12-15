@@ -89,18 +89,12 @@ git -C "${LINUXCNC_DIR}" cat-file -e "${BASE_REVISION}^{commit}" 2>/dev/null || 
 git check-ref-format --branch "${branch_name}" >/dev/null 2>&1 || \
   fail "Invalid branch name: ${branch_name}"
 
-shopt -s nullglob
-patches=("${PATCH_DIR}"/*.patch)
-[[ ${#patches[@]} -gt 0 ]] || fail "No LinuxCNC patches found in ${PATCH_DIR}"
-previous_number=0
-for patch in "${patches[@]}"; do
-  filename="$(basename -- "${patch}")"
-  [[ "${filename}" =~ ^([0-9]{4})-.+\.patch$ ]] || \
-    fail "Patch filename ${filename} does not start with a four-digit sequence number"
-  number=$((10#${BASH_REMATCH[1]}))
-  ((number > previous_number)) || \
-    fail "Patch filename ${filename} does not continue the ascending sequence"
-  previous_number=${number}
+source "${PATCH_DIR}/series.sh"
+read_series "${PATCH_DIR}"
+[[ ${#series_files[@]} -gt 0 ]] || fail "No LinuxCNC patches listed in ${PATCH_DIR}/series"
+patches=()
+for filename in "${series_files[@]}"; do
+  patches+=("${PATCH_DIR}/${filename}")
 done
 
 readonly TEMP_DIR="$(mktemp -d)"
@@ -124,7 +118,7 @@ for patch in "${patches[@]}"; do
   echo "Materializing $(basename -- "${patch}")"
   GIT_COMMITTER_NAME="${COMMITTER_NAME}" \
     GIT_COMMITTER_EMAIL="${COMMITTER_EMAIL}" \
-    git -C "${STACK_WORKTREE}" am --committer-date-is-author-date --keep-cr \
+    git -C "${STACK_WORKTREE}" am --committer-date-is-author-date --keep-cr --keep-non-patch \
       "${patch}" || fail "Patch does not apply cleanly: $(basename -- "${patch}")"
 done
 
