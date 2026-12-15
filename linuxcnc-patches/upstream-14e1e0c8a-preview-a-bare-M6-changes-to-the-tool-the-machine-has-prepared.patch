@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luca Toniolo <10792599+grandixximo@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 16:01:04 +1100
+Subject: [PATCH] preview: a bare M6 changes to the tool the machine has
+ prepared
+
+gcodemodule's CHANGE_TOOL() changes to parse_state.selected_tool, which only SELECT_TOOL set: with T2 prepared on the machine, a preview's bare M6 changed to T0 (or to the tool the previous parse selected), where the run loads T2. It now starts from the slot the interpreter read through GET_EXTERNAL_SELECTED_TOOL_SLOT(); on a non-random changer index 0 there is T0.
+
+The pocket-numbers test previews a bare M6 next to each #<_selected_pocket> preview.
+
+(cherry picked from commit 14e1e0c8ae510467399c939d1760c03370f8c2c1)
+---
+ src/emc/rs274ngc/gcodemodule.cc               | 10 +++++++
+ tests/tool-info/pocket-numbers/.gitignore     |  1 +
+ .../pocket-numbers/nonrandom-builtin/expected |  3 ++
+ .../pocket-numbers/nonrandom-remap/expected   |  3 ++
+ .../pocket-numbers/random-builtin/expected    |  2 ++
+ .../pocket-numbers/random-remap/expected      |  2 ++
+ .../pocket-numbers/shared/test-ui.py          | 29 ++++++++++++-------
+ 7 files changed, 40 insertions(+), 10 deletions(-)
+
+diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
+index 10036ed..3dda135 100644
+--- a/src/emc/rs274ngc/gcodemodule.cc
++++ b/src/emc/rs274ngc/gcodemodule.cc
+@@ -1014,6 +1014,16 @@ static py::object parse_file(const char *f, py::handle canon,
+     parse_state.pinterp->init();
+     parse_state.pinterp->open(f);
+ 
++    // A bare M6 changes to the tool the machine has prepared, as in a run,
++    // not to the one the last parse selected. On a non-random changer the
++    // spindle's index 0 prepared is T0.
++    parse_state.selected_tool = 0;
++    if(Interp *in = dynamic_cast<Interp*>(parse_state.pinterp)) {
++        int slot = in->_setup.selected_pocket;
++        if(slot > 0 || (slot == 0 && in->_setup.random_toolchanger))
++            parse_state.selected_tool = GET_EXTERNAL_TOOL_TABLE(slot).toolno;
++    }
++
+     maybe_new_line();
+ 
+     if(initcodes) {
+diff --git a/tests/tool-info/pocket-numbers/.gitignore b/tests/tool-info/pocket-numbers/.gitignore
+index 891ef6a..1fdef61 100644
+--- a/tests/tool-info/pocket-numbers/.gitignore
++++ b/tests/tool-info/pocket-numbers/.gitignore
+@@ -3,3 +3,4 @@
+ !/shared/pockets.tbl
+ /*/sim.var*
+ /*/preview.var*
++/*/preview-m6.ngc
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-builtin/expected b/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
+index aeef840..630230c 100644
+--- a/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
++++ b/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
+@@ -3,10 +3,12 @@
+     py: current_pocket=-1 selected_pocket=-1
+     tool_in_spindle=0 tool-prep-pocket=0
+     preview: selected_pocket=-1
++    preview M6: ERROR: Need tool prepared -Txx- for toolchange
+ T1
+     py: current_pocket=-1 selected_pocket=5
+     tool_in_spindle=0 tool-prep-pocket=5
+     preview: selected_pocket=5
++    preview M6: T1
+ M6
+     py: current_pocket=5 selected_pocket=-1
+     tool_in_spindle=1 tool-prep-pocket=0
+@@ -66,6 +68,7 @@ T0
+     py: current_pocket=5 selected_pocket=0
+     tool_in_spindle=1 tool-prep-pocket=0
+     preview: selected_pocket=0
++    preview M6: T0
+ M6
+     py: current_pocket=-1 selected_pocket=-1
+     tool_in_spindle=0 tool-prep-pocket=0
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-remap/expected b/tests/tool-info/pocket-numbers/nonrandom-remap/expected
+index 4efaa9c..b49a7b7 100644
+--- a/tests/tool-info/pocket-numbers/nonrandom-remap/expected
++++ b/tests/tool-info/pocket-numbers/nonrandom-remap/expected
+@@ -3,11 +3,13 @@
+     py: current_pocket=-1 selected_pocket=-1
+     tool_in_spindle=0 tool-prep-pocket=0
+     preview: selected_pocket=-1
++    preview M6: ERROR: M6: no tool prepared
+ T1
+      prepare: tool=1.000000 pocket=5.000000
+     py: current_pocket=-1 selected_pocket=5
+     tool_in_spindle=0 tool-prep-pocket=5
+     preview: selected_pocket=5
++    preview M6: T1
+ M6
+      change: current_pocket=-1.000000 selected_pocket=5.000000
+     py: current_pocket=5 selected_pocket=-1
+@@ -78,6 +80,7 @@ T0
+     py: current_pocket=5 selected_pocket=0
+     tool_in_spindle=1 tool-prep-pocket=0
+     preview: selected_pocket=0
++    preview M6: T0
+ M6
+      change: current_pocket=5.000000 selected_pocket=0.000000
+     py: current_pocket=-1 selected_pocket=-1
+diff --git a/tests/tool-info/pocket-numbers/random-builtin/expected b/tests/tool-info/pocket-numbers/random-builtin/expected
+index 1fd311a..3b870cd 100644
+--- a/tests/tool-info/pocket-numbers/random-builtin/expected
++++ b/tests/tool-info/pocket-numbers/random-builtin/expected
+@@ -3,10 +3,12 @@
+     py: current_pocket=-1 selected_pocket=-1
+     tool_in_spindle=-1 tool-prep-pocket=0
+     preview: selected_pocket=-1
++    preview M6: ERROR: Need tool prepared -Txx- for toolchange
+ T1
+     py: current_pocket=-1 selected_pocket=5
+     tool_in_spindle=-1 tool-prep-pocket=5
+     preview: selected_pocket=5
++    preview M6: T1
+ M6
+     py: current_pocket=0 selected_pocket=-1
+     tool_in_spindle=1 tool-prep-pocket=0
+diff --git a/tests/tool-info/pocket-numbers/random-remap/expected b/tests/tool-info/pocket-numbers/random-remap/expected
+index 35572db..3448bd1 100644
+--- a/tests/tool-info/pocket-numbers/random-remap/expected
++++ b/tests/tool-info/pocket-numbers/random-remap/expected
+@@ -3,11 +3,13 @@
+     py: current_pocket=-1 selected_pocket=-1
+     tool_in_spindle=-1 tool-prep-pocket=0
+     preview: selected_pocket=-1
++    preview M6: ERROR: M6: no tool prepared
+ T1
+      prepare: tool=1.000000 pocket=5.000000
+     py: current_pocket=-1 selected_pocket=5
+     tool_in_spindle=-1 tool-prep-pocket=5
+     preview: selected_pocket=5
++    preview M6: T1
+ M6
+      change: current_pocket=-1.000000 selected_pocket=5.000000
+     py: current_pocket=0 selected_pocket=-1
+diff --git a/tests/tool-info/pocket-numbers/shared/test-ui.py b/tests/tool-info/pocket-numbers/shared/test-ui.py
+index f70ab51..988392e 100755
+--- a/tests/tool-info/pocket-numbers/shared/test-ui.py
++++ b/tests/tool-info/pocket-numbers/shared/test-ui.py
+@@ -82,20 +82,29 @@ class PreviewCanon(StatMixin):
+     def user_defined_function(self, m, p, q):
+         self.number = p
+ 
++    def change_tool(self, tool):
++        self.tool = tool
++
+ 
+ def preview():
+-    """What a preview started now reads as #<_selected_pocket>: it has to be
+-    what the machine has prepared, as the step before reported it."""
++    """What a preview started now reads as #<_selected_pocket>, and which
++    tool its bare M6 changes to: it has to be what the machine has prepared,
++    as the step before reported it."""
+     s.poll()
+-    canon = PreviewCanon(s, inifile.find("EMCIO", "RANDOM_TOOLCHANGER") == "1")
+     open("preview.var", "a").close()    # the interpreter wants one to back up
+-    canon.parameter_file = "preview.var"
+-    canon.number = None
+-    result, seq = gcode.parse("", canon, "M199 P[#<_selected_pocket>]", "M2")
+-    if result > gcode.MIN_ERROR:
+-        print("    preview: ERROR: %s" % gcode.strerror(result))
+-    else:
+-        print("    preview: selected_pocket=%d" % canon.number)
++    with open("preview-m6.ngc", "w") as f:  # a remapped M6 needs a file
++        f.write("M6\nM2\n")
++    for code, program in (("M199 P[#<_selected_pocket>]", ""), ("M6", "preview-m6.ngc")):
++        canon = PreviewCanon(s, inifile.find("EMCIO", "RANDOM_TOOLCHANGER") == "1")
++        canon.parameter_file = "preview.var"
++        canon.number = canon.tool = None
++        result, seq = gcode.parse(program, canon, code if not program else "", "M2" if not program else "")
++        if result > gcode.MIN_ERROR:
++            print("    preview %s: ERROR: %s" % (code.split()[0], gcode.strerror(result)))
++        elif canon.number is not None:
++            print("    preview: selected_pocket=%d" % canon.number)
++        else:
++            print("    preview M6: T%d" % canon.tool)
+     sys.stdout.flush()
+ 
+ 

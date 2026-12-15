@@ -36,7 +36,7 @@ instead of continuing the unwound call.
  14 files changed, 588 insertions(+), 21 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
-index 02a1277..10ee6ad 100644
+index 11ed5fe..e48520d 100644
 --- a/docs/src/config/python-interface.adoc
 +++ b/docs/src/config/python-interface.adoc
 @@ -221,7 +221,8 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
@@ -50,10 +50,10 @@ index 02a1277..10ee6ad 100644
  *interpreter_errcode*:: '(returns integer)' -
    current RS274NGC interpreter return code. One of
 diff --git a/docs/src/remap/remap.adoc b/docs/src/remap/remap.adoc
-index 75e2a09..642e4c7 100644
+index 1910ad8..eb77e4a 100644
 --- a/docs/src/remap/remap.adoc
 +++ b/docs/src/remap/remap.adoc
-@@ -1576,6 +1576,136 @@ For a slightly more advanced example, see `tests/remap/predefined-named-params`.
+@@ -1577,6 +1577,136 @@ For a slightly more advanced example, see `tests/remap/predefined-named-params`.
  Since many remapping tasks are very similar, I've started collecting working prolog and epilog routines in a single Python module.
  These can currently be found in 'ncfiles/remap_lib/python-stdglue/stdglue.py' and provide the following routines:
  
@@ -191,7 +191,7 @@ index 75e2a09..642e4c7 100644
  
  These wrap a NGC procedure for T__x__ Tool Prepare.
 diff --git a/nc_files/remap_lib/python-stdglue/stdglue.py b/nc_files/remap_lib/python-stdglue/stdglue.py
-index 8457e40..0991d4f 100644
+index b2342ba..a10ecca 100644
 --- a/nc_files/remap_lib/python-stdglue/stdglue.py
 +++ b/nc_files/remap_lib/python-stdglue/stdglue.py
 @@ -16,6 +16,9 @@
@@ -486,17 +486,17 @@ index 8457e40..0991d4f 100644
  # REMAP=S   prolog=setspeed_prolog  ngc=setspeed epilog=setspeed_epilog
  # exposed parameter: #<speed>
  
-@@ -655,5 +933,3 @@ def tool_probe_m6(self, **words):
+@@ -661,5 +939,3 @@ def tool_probe_m6(self, **words):
          self.set_errormsg("tool_probe_m6 remap error." )
          yield INTERP_ERROR
  
 -
 -
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index 27caf00..a19f213 100644
+index 94b98b0..9f52219 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -246,7 +246,8 @@ enum class EMC_TASK_HOLD_WAIT {
+@@ -243,7 +243,8 @@ enum class EMC_TASK_HOLD_WAIT {
      NONE = 0,
      HOMING = 1,		// a queued G28.2 homing cycle
      IO = 2,		// a tool change or other I/O controller command
@@ -507,7 +507,7 @@ index 27caf00..a19f213 100644
  
  // types for motion control
 diff --git a/src/emc/rs274ngc/interp_internal.hh b/src/emc/rs274ngc/interp_internal.hh
-index 210b4db..692b6e9 100644
+index baf0ad9..e6b9ffa 100644
 --- a/src/emc/rs274ngc/interp_internal.hh
 +++ b/src/emc/rs274ngc/interp_internal.hh
 @@ -620,6 +620,9 @@ struct pycontext {
@@ -520,10 +520,10 @@ index 210b4db..692b6e9 100644
      pycontext_impl *impl;
  };
  
-@@ -797,6 +800,10 @@ struct setup
-   bool kins_by_g43_4;         // G43.4 selected the kinematics, for G49 to undo
+@@ -798,6 +801,10 @@ struct setup
    bool toolchange_flag;       // flag indicating we just had a tool change
    bool home_flag;             // flag indicating a G28.2 homing cycle just ran
+   std::map<int, CANON_TOOL_TABLE> tool_edits; // G10 L1/L10/L11 entries the canon may not have stored yet
 +  // An executor remap (stdglue) polls a request it has started; task keeps
 +  // running the remap while a Stop or Pause holds. Task clears it before
 +  // each read, and the remap sets it again for as long as it polls.
@@ -671,7 +671,7 @@ index 3fcf26b..baedeab 100644
      boost::python::object generator_next; 
  };
 diff --git a/src/emc/rs274ngc/interp_setup.cc b/src/emc/rs274ngc/interp_setup.cc
-index 7ac607b..061952a 100644
+index 0315b2b..d6e3c54 100644
 --- a/src/emc/rs274ngc/interp_setup.cc
 +++ b/src/emc/rs274ngc/interp_setup.cc
 @@ -121,6 +121,7 @@ setup::setup() :
@@ -683,10 +683,10 @@ index 7ac607b..061952a 100644
      input_digital(0),
      cutter_comp_firstmove(0),
 diff --git a/src/emc/rs274ngc/interpmodule.cc b/src/emc/rs274ngc/interpmodule.cc
-index 1597ec1..5fe4623 100644
+index d3a3604..e244135 100644
 --- a/src/emc/rs274ngc/interpmodule.cc
 +++ b/src/emc/rs274ngc/interpmodule.cc
-@@ -316,6 +316,12 @@ static inline bool get_speed_override (Interp &interp, int spindle)  {
+@@ -306,6 +306,12 @@ static inline bool get_speed_override (Interp &interp, int spindle)  {
  static inline void set_speed_override(Interp &interp, int spindle, bool value)  {
      interp._setup.speed_override[spindle] = value;
  }
@@ -699,7 +699,7 @@ index 1597ec1..5fe4623 100644
  static inline bool get_toolchange_flag (Interp &interp)  {
      return interp._setup.toolchange_flag;
  }
-@@ -941,6 +947,7 @@ BOOST_PYTHON_MODULE(interpreter) {
+@@ -930,6 +936,7 @@ BOOST_PYTHON_MODULE(interpreter) {
  	.add_property("probe_flag", &get_probe_flag, &set_probe_flag)
  	.add_property("speed_override", &get_speed_override, &set_speed_override)
  	.add_property("toolchange_flag", &get_toolchange_flag, &set_toolchange_flag)
@@ -708,10 +708,10 @@ index 1597ec1..5fe4623 100644
  	.add_property("AA_axis_offset", &get_AA_axis_offset, &set_AA_axis_offset)
  	.add_property("AA_current", &get_AA_current, &set_AA_current)
 diff --git a/src/emc/rs274ngc/rs274ngc_pre.cc b/src/emc/rs274ngc/rs274ngc_pre.cc
-index 2ea3ba1..85dd055 100644
+index f9ebcf4..2716305 100644
 --- a/src/emc/rs274ngc/rs274ngc_pre.cc
 +++ b/src/emc/rs274ngc/rs274ngc_pre.cc
-@@ -1246,7 +1246,12 @@ int Interp::init()
+@@ -1247,7 +1247,12 @@ int Interp::init()
  //_setup.feed_hold set in Interp::synch
  
    // initialization stuff for subroutines and control structures
@@ -724,7 +724,7 @@ index 2ea3ba1..85dd055 100644
    _setup.call_stack_id = 0;
    _setup.defining_sub = 0;
    _setup.skipping_o = NULL;
-@@ -1757,9 +1762,13 @@ int Interp::unwind_call(int status, const char *file, int line, const char *func
+@@ -1749,9 +1754,13 @@ int Interp::unwind_call(int status, const char *file, int line, const char *func
      logDebug("unwind_call: call_level=%d status=%s from %s %s:%d",
  	     _setup.call_level, interp_status(status), function, file, line);
  
@@ -739,10 +739,10 @@ index 2ea3ba1..85dd055 100644
  	if(sub->subName) {
  	    logDebug("unwind_call leaving sub '%s'", sub->subName);
 diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
-index 90cc136..d2634e9 100644
+index 33f3b9a..d52e9ff 100644
 --- a/src/emc/task/emctask.cc
 +++ b/src/emc/task/emctask.cc
-@@ -514,6 +514,18 @@ int emcTaskPlanIsWait()
+@@ -510,6 +510,18 @@ int emcTaskPlanIsWait()
      return waitFlag;
  }
  
@@ -762,7 +762,7 @@ index 90cc136..d2634e9 100644
  {
      waitFlag = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index c5a76f5..7efedbc 100644
+index 9755085..63efdc5 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -580,7 +580,11 @@ extern int emcTaskMopup();
@@ -790,10 +790,10 @@ index c5a76f5..7efedbc 100644
  			readRetval = emcTaskPlanRead();
  			/*! \todo MGS FIXME
  			   This if() actually evaluates to if (readRetval != INTERP_OK)...
-@@ -636,8 +645,18 @@ interpret_again:
- 				// the discarded commands may include a tool
- 				// offset canon already took on
- 				CANON_RESYNC_TOOL_OFFSET();
+@@ -633,8 +642,18 @@ interpret_again:
+ 				emcStatus->task.interpState =
+ 				    EMC_TASK_INTERP::WAITING;
+ 				interp_list.clear();
 -				emcAbortCleanup(EMC_ABORT::INTERPRETER_ERROR,
 -						"interpreter error");
 +				if (held) {
@@ -811,7 +811,7 @@ index c5a76f5..7efedbc 100644
  			    } else if (execRetval == -1
  				    || execRetval == INTERP_EXIT ) {
  				emcStatus->task.interpState =
-@@ -769,11 +788,14 @@ static void mdi_execute_hook(void)
+@@ -766,11 +785,14 @@ static void mdi_execute_hook(void)
  	return;
      }
  
@@ -827,7 +827,7 @@ index c5a76f5..7efedbc 100644
  	emcStatus->motion.traj.queue == 0 &&
  	emcStatus->io.status == RCS_STATUS::DONE &&
  	!mdi_execute_wait &&
-@@ -850,15 +872,17 @@ static bool allow_while_idle_type() {
+@@ -847,15 +869,17 @@ static bool allow_while_idle_type() {
   * the hold lets it finish. Until motion has come to rest, commands that only
   * add to the coordinated motion queue may still be issued: the planner holds
   * whatever it does not let finish, and a synchronized run or a latched G76
@@ -850,7 +850,7 @@ index c5a76f5..7efedbc 100644
  }
  
  static bool emcTaskHoldAllowsIssue(const NMLmsg *cmd)
-@@ -885,6 +909,12 @@ static bool emcTaskHoldAllowsIssue(const NMLmsg *cmd)
+@@ -882,6 +906,12 @@ static bool emcTaskHoldAllowsIssue(const NMLmsg *cmd)
      case EMC_MOTION_SET_AOUT_TYPE:
          return moving &&
              !reinterpret_cast<const EMC_MOTION_SET_AOUT *>(cmd)->now;
@@ -863,7 +863,7 @@ index c5a76f5..7efedbc 100644
      default:
          return false;
      }
-@@ -1107,6 +1137,9 @@ static void emcTaskStopResume()
+@@ -1104,6 +1134,9 @@ static void emcTaskStopResume()
   */
  static EMC_TASK_HOLD_WAIT emcTaskHoldWait()
  {
@@ -873,7 +873,7 @@ index c5a76f5..7efedbc 100644
      if (emcStatus->task.execState == EMC_TASK_EXEC::WAITING_FOR_HOMING) {
          return EMC_TASK_HOLD_WAIT::HOMING;
      }
-@@ -1832,6 +1865,9 @@ static int emcTaskPlan(void)
+@@ -1794,6 +1827,9 @@ static int emcTaskPlan(void)
  
  		}		// switch (type) in ON, AUTO, PAUSED
  
@@ -883,7 +883,7 @@ index c5a76f5..7efedbc 100644
  		break;		// EMC_TASK_INTERP::PAUSED
  
  	    case EMC_TASK_INTERP::WAITING:
-@@ -2994,8 +3030,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2912,8 +2948,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
              retval = -1;
              break;
          }
@@ -897,7 +897,7 @@ index c5a76f5..7efedbc 100644
  
  	if (execute_msg->command[0] != 0) {
  	    char * command = execute_msg->command;
-@@ -3696,9 +3735,11 @@ static int emcTaskExecute(void)
+@@ -3602,9 +3641,11 @@ static int emcTaskExecute(void)
      case EMC_TASK_EXEC::WAITING_FOR_DELAY:
  	STEPPING_CHECK();
  	// A dwell is frozen while the program is held, by Pause or Stop, and
@@ -928,10 +928,10 @@ index 79dbeb6..ea3bdc8 100644
  int emcTaskPlanSynch();
  int emcTaskPlanSetOptionalStop(bool state);
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-index 6a0b6d7..74edfa0 100644
+index 94ecf07..0d98f00 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
 +++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-@@ -3425,6 +3425,7 @@ PyMODINIT_FUNC PyInit_linuxcnc(void)
+@@ -3424,6 +3424,7 @@ PyMODINIT_FUNC PyInit_linuxcnc(void)
      PyModule_AddIntConstant(m, "HOLD_WAIT_HOMING", (int)EMC_TASK_HOLD_WAIT::HOMING);
      PyModule_AddIntConstant(m, "HOLD_WAIT_IO", (int)EMC_TASK_HOLD_WAIT::IO);
      PyModule_AddIntConstant(m, "HOLD_WAIT_SYSTEM_COMMAND", (int)EMC_TASK_HOLD_WAIT::SYSTEM_COMMAND);

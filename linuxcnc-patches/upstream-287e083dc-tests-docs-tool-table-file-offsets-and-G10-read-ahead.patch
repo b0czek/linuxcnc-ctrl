@@ -1,0 +1,386 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Tue, 17 Nov 2026 14:40:51 +0100
+Subject: [PATCH] tests, docs: tool table file, offsets and G10 read ahead
+
+New tests/tool-info/pocket-numbers/nonrandom-table: the order of the
+tool table file is kept, a duplicate tool is reported to the operator,
+tool_offset() keeps the offsets it does not set, and a G43 read right
+after a G10 L1 gets the new offset.
+
+tests/interp/preview-tools gets a non-random case that starts with a
+tool loaded.
+
+The updating notes list the changes to what is read from a tool table
+file, M6 with a prepared tool that is gone, and the offsets
+EMC_TOOL_SET_OFFSET keeps.
+
+(cherry picked from commit 287e083dc5049414468839bf2bc8db573e997af7)
+---
+ .../getting-started/updating-linuxcnc.adoc    | 28 +++++--
+ .../preview-tools/nonrandom-loaded/expected   | 16 ++++
+ .../preview-tools/nonrandom-loaded/test.ini   |  2 +
+ .../preview-tools/nonrandom-loaded/test.sh    |  2 +
+ tests/interp/preview-tools/preview.py         |  9 +-
+ tests/tool-info/pocket-numbers/.gitignore     |  3 +
+ .../pocket-numbers/nonrandom-table/expected   | 21 +++++
+ .../pocket-numbers/nonrandom-table/test.ini   | 70 ++++++++++++++++
+ .../pocket-numbers/nonrandom-table/test.sh    |  7 ++
+ .../pocket-numbers/shared/table-ui.py         | 82 +++++++++++++++++++
+ .../tool-info/pocket-numbers/shared/table.tbl |  5 ++
+ 11 files changed, 237 insertions(+), 8 deletions(-)
+ create mode 100644 tests/interp/preview-tools/nonrandom-loaded/expected
+ create mode 100644 tests/interp/preview-tools/nonrandom-loaded/test.ini
+ create mode 100644 tests/interp/preview-tools/nonrandom-loaded/test.sh
+ create mode 100644 tests/tool-info/pocket-numbers/nonrandom-table/expected
+ create mode 100644 tests/tool-info/pocket-numbers/nonrandom-table/test.ini
+ create mode 100755 tests/tool-info/pocket-numbers/nonrandom-table/test.sh
+ create mode 100755 tests/tool-info/pocket-numbers/shared/table-ui.py
+ create mode 100644 tests/tool-info/pocket-numbers/shared/table.tbl
+
+diff --git a/docs/src/getting-started/updating-linuxcnc.adoc b/docs/src/getting-started/updating-linuxcnc.adoc
+index 330c755..63bcfaf 100644
+--- a/docs/src/getting-started/updating-linuxcnc.adoc
++++ b/docs/src/getting-started/updating-linuxcnc.adoc
+@@ -277,9 +277,11 @@ call no longer take a tool table position: the tool number names the
+ entry to set. Programs that sent EMC_TOOL_SET_OFFSET with only a tool
+ number (*linuxcnc.command.tool_offset()*, halui, linuxcncrsh) used to
+ overwrite the spindle's entry whatever tool they named; they now set
+-that tool. The message carries a whole entry, so the offsets a sender
+-does not set (*tool_offset()* sets only Z and X) are stored as 0. Tool 0
+-on a nonrandom toolchanger is no tool, and setting it is an error.
++that tool, and the change is saved to the tool table file. The values
++a sender does not set (*tool_offset()* sets no Y, A, B, C, U, V or W
++offset, linuxcncrsh only the length and the diameter) keep what the tool
++table has. Tool 0 on a nonrandom toolchanger is no tool, and setting it
++is an error.
+ 
+ The interpreter no longer keeps a copy of the tool table. It asks for a
+ tool by its number when it needs one, so a change to the tool table is
+@@ -289,8 +291,8 @@ seen right away. This changes some interfaces:
+   Look a tool up with *emccanon.GET_EXTERNAL_TOOL(*__toolno__*)*, which
+   returns its entry (tool number -1 if it is not in the tool table); the
+   loaded tool is *self.current_tool*.
+-* G10 L1/L10/L11 now waits for the change to be stored before the
+-  program goes on, and fails while cutter radius compensation is on.
++* G10 L1/L10/L11 fails while cutter radius compensation is on, as its
++  documentation says.
+ * *linuxcnc.stat.tool_table* entries have a new *pocketno* field.
+ * A Python canon given to *gcode.parse()* (a preview) is asked for tools
+   by number: *get_tool(*__toolno__*)* returns a 15-tuple, the tool number
+@@ -306,6 +308,22 @@ seen right away. This changes some interfaces:
+   *GET_EXTERNAL_TOOL_IN_SPINDLE()* and *GET_EXTERNAL_SELECTED_TOOL()*,
+   which use tool numbers.
+ 
++Task now reads and writes the tool table file itself, and is stricter
++about what is in it:
++
++* A tool number is in the table once. Of several lines with the same
++  tool number the first is used, as before; the others are now reported
++  to the operator when the table is loaded, and are gone from the file
++  the next time LinuxCNC writes it.
++* A line without a tool number is skipped, with the same report.
++* A line without a *P* word is a tool in pocket 0. On a nonrandom
++  toolchanger it used to be read into the spindle.
++* A comment line may be indented. A line with only blanks before the *;*
++  used to be read as a tool without a number in pocket 0.
++
++*M6* is an error if the tool that was prepared is no longer in the tool
++table, for example after the table was reloaded; it used to do nothing.
++
+ 
+ == Preview renderer now requires OpenGL 3.3 core
+ 
+diff --git a/tests/interp/preview-tools/nonrandom-loaded/expected b/tests/interp/preview-tools/nonrandom-loaded/expected
+new file mode 100644
+index 0000000..9b2b039
+--- /dev/null
++++ b/tests/interp/preview-tools/nonrandom-loaded/expected
+@@ -0,0 +1,16 @@
++start: tool=1.000000 pocket=5.000000 z=1.000000
++T2: selected_pocket=10.000000
++  change_tool(2)
++  offset z=0.0787
++M6: tool=2.000000 pocket=10.000000 z=2.000000
++  offset z=0.3937
++G43 H10
++  offset z=7.0000
++G10 L1 P2 Z7: z=177.800000
++  change_tool(10)
++  offset z=0.3937
++T10 M6: tool=10.000000 pocket=3.000000 z=10.000000
++T2: selected_pocket=10.000000
++  offset z=0.0394
++M61 Q1: tool=1.000000 pocket=5.000000 z=1.000000 d=0.500000
++T10 after M61: selected_pocket=3.000000
+diff --git a/tests/interp/preview-tools/nonrandom-loaded/test.ini b/tests/interp/preview-tools/nonrandom-loaded/test.ini
+new file mode 100644
+index 0000000..334d83f
+--- /dev/null
++++ b/tests/interp/preview-tools/nonrandom-loaded/test.ini
+@@ -0,0 +1,2 @@
++[EMCIO]
++RANDOM_TOOLCHANGER = 0
+diff --git a/tests/interp/preview-tools/nonrandom-loaded/test.sh b/tests/interp/preview-tools/nonrandom-loaded/test.sh
+new file mode 100644
+index 0000000..030fcb7
+--- /dev/null
++++ b/tests/interp/preview-tools/nonrandom-loaded/test.sh
+@@ -0,0 +1,2 @@
++#!/bin/sh
++INI_FILE_NAME=test.ini exec python3 ../preview.py nonrandom-loaded ../test.ngc
+diff --git a/tests/interp/preview-tools/preview.py b/tests/interp/preview-tools/preview.py
+index 32da2f3..74166f3 100644
+--- a/tests/interp/preview-tools/preview.py
++++ b/tests/interp/preview-tools/preview.py
+@@ -2,7 +2,7 @@
+ # The preview interpreter asks its canon for tools by number. StatMixin
+ # answers from a copy of linuxcnc.stat's tool table, follows the program's
+ # tool changes and takes its G10 L1 edits.
+-#   preview.py random|nonrandom test.ngc
++#   preview.py random|nonrandom|nonrandom-loaded test.ngc
+ import collections
+ import gcode
+ import sys
+@@ -28,10 +28,13 @@ class Stat:
+         tool_table[3] = tool(10, 3, 10.0)
+         tool_table[10] = tool(2, 10, 2.0)
+     else:
+-        # in file order; entry 0 is the (empty) spindle
+-        tool_in_spindle = 0
++        # in file order; entry 0 is the spindle, empty or a copy of the
++        # loaded tool's entry
++        tool_in_spindle = 1 if sys.argv[1] == "nonrandom-loaded" else 0
+         tool_table = [tool(0, 0, 0.0), tool(1, 5, 1.0, 0.5),
+                       tool(2, 10, 2.0), tool(10, 3, 10.0)]
++        if tool_in_spindle:
++            tool_table[0] = tool_table[1]
+     angular_units = linear_units = 1.0
+     axis_mask = 7
+     block_delete = False
+diff --git a/tests/tool-info/pocket-numbers/.gitignore b/tests/tool-info/pocket-numbers/.gitignore
+index 1fdef61..459c810 100644
+--- a/tests/tool-info/pocket-numbers/.gitignore
++++ b/tests/tool-info/pocket-numbers/.gitignore
+@@ -4,3 +4,6 @@
+ /*/sim.var*
+ /*/preview.var*
+ /*/preview-m6.ngc
++/*/table.tbl
++!/shared/table.tbl
++/*/table.ngc
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-table/expected b/tests/tool-info/pocket-numbers/nonrandom-table/expected
+new file mode 100644
+index 0000000..36936d4
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-table/expected
+@@ -0,0 +1,21 @@
++=== begin
++    ERROR: table.tbl: tool 1 is in the tool table more than once, the first entry is used. Skipped:
++    T1 P6 Z+9.000000 ;
++    tools: [-1, 10, 1, 2]
++    file: ; not in the order of the tool numbers, and tool 1 twice
++    file: T10 P3 Z+3.000000 ;
++    file: T1 P5 Y+0.500000 Z+1.000000 ;
++    file: T1 P6 Z+9.000000 ;
++    file: T2 P10 Z+2.000000 ;
++tool_offset(1, z=7, x=0.25)
++    tools: [-1, 10, 1, 2]
++    file: T10  P3   Z+3.000000
++    file: T1   P5   X+0.250000 Y+0.500000 Z+7.000000
++    file: T2   P10  Z+2.000000
++G10 L1 P1 Z5, G43 H1
++    tool_offset.z=5.0000
++    tools: [-1, 10, 1, 2]
++    file: T10  P3   Z+3.000000
++    file: T1   P5   X+0.250000 Y+0.500000 Z+5.000000
++    file: T2   P10  Z+2.000000
++=== end
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-table/test.ini b/tests/tool-info/pocket-numbers/nonrandom-table/test.ini
+new file mode 100644
+index 0000000..0a898eb
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-table/test.ini
+@@ -0,0 +1,70 @@
++[EMC]
++VERSION = 1.1
++DEBUG = 0
++[DISPLAY]
++DISPLAY = ../shared/table-ui.py
++[RS274NGC]
++PARAMETER_FILE = sim.var
++SUBROUTINE_PATH = ../shared/subs
++
++[PYTHON]
++PATH_APPEND = ../shared/python
++PATH_APPEND = ../../../../nc_files/remap_lib/python-stdglue
++TOPLEVEL = ../shared/python/toplevel.py
++[EMCMOT]
++EMCMOT = motmod
++COMM_TIMEOUT = 4.0
++SERVO_PERIOD = 1000000
++[TASK]
++TASK = milltask
++CYCLE_TIME = 0.001
++[HAL]
++HALFILE = ../shared/pocket.hal
++[TRAJ]
++NO_FORCE_HOMING = 1
++COORDINATES = XYZ
++LINEAR_UNITS = inch
++ANGULAR_UNITS = degree
++MAX_LINEAR_VELOCITY = 4
++[EMCIO]
++TOOL_TABLE = table.tbl
++RANDOM_TOOLCHANGER = 0
++[KINS]
++KINEMATICS = trivkins coordinates=XYZ
++JOINTS = 3
++[AXIS_X]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_0]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Y]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_1]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Z]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_2]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-table/test.sh b/tests/tool-info/pocket-numbers/nonrandom-table/test.sh
+new file mode 100755
+index 0000000..9886922
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-table/test.sh
+@@ -0,0 +1,7 @@
++#!/bin/bash
++# What task makes of the tool table file, and of changes to a tool's entry;
++# see ../shared/table-ui.py.
++set -o pipefail
++rm -f sim.var* table.tbl table.ngc
++cp ../shared/table.tbl .
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p' | grep -v '^task: '
+diff --git a/tests/tool-info/pocket-numbers/shared/table-ui.py b/tests/tool-info/pocket-numbers/shared/table-ui.py
+new file mode 100755
+index 0000000..c6e3422
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/table-ui.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python3
++# Task keeps the tools in the order the tool table file has them, and tells
++# the operator about a line it skips. tool_offset() keeps the offsets it
++# does not set. A G43 read right after a G10 L1 gets the new offset, though
++# task has not stored it yet.
++
++import sys
++import time
++
++import linuxcnc
++
++c = linuxcnc.command()
++s = linuxcnc.stat()
++e = linuxcnc.error_channel()
++
++
++def wait_for(condition, what, timeout=10.0):
++    deadline = time.time() + timeout
++    while time.time() < deadline:
++        s.poll()
++        if condition():
++            return
++        time.sleep(0.01)
++    raise RuntimeError("timed out waiting for " + what)
++
++
++def drain():
++    while True:
++        msg = e.poll()
++        if not msg:
++            return
++        kind, text = msg
++        if kind in (linuxcnc.NML_ERROR, linuxcnc.OPERATOR_ERROR):
++            print("    ERROR: %s" % text)
++        else:
++            print("    %s" % text)
++    sys.stdout.flush()
++
++
++def table():
++    s.poll()
++    print("    tools: %s" % [t.id for t in s.tool_table])
++    with open("table.tbl") as f:
++        for line in f:
++            print("    file: %s" % line.rstrip())
++    sys.stdout.flush()
++
++
++wait_for(lambda: s.task_state == linuxcnc.STATE_ESTOP and s.cycle_time > 0
++         and s.interp_state == linuxcnc.INTERP_IDLE, "startup")
++print("=== begin")
++drain()
++table()
++c.state(linuxcnc.STATE_ESTOP_RESET)
++c.state(linuxcnc.STATE_ON)
++c.home(-1)
++c.wait_complete()
++
++print("tool_offset(1, z=7, x=0.25)")
++c.tool_offset(1, 7.0, 0.25, 0.0, 0.0, 0.0, 0)
++c.wait_complete()
++drain()
++table()
++
++# The machine dwells while the interpreter reads the G10 and the G43.
++with open("table.ngc", "w") as f:
++    f.write("G4 P1\nG10 L1 P1 Z5\nG43 H1\nM2\n")
++c.mode(linuxcnc.MODE_AUTO)
++c.wait_complete()
++c.program_open("table.ngc")
++c.wait_complete()
++print("G10 L1 P1 Z5, G43 H1")
++c.auto(linuxcnc.AUTO_RUN, 0)
++wait_for(lambda: s.interp_state != linuxcnc.INTERP_IDLE, "the program to start")
++wait_for(lambda: s.interp_state == linuxcnc.INTERP_IDLE, "the program to end")
++drain()
++s.poll()
++print("    tool_offset.z=%.4f" % s.tool_offset[2])
++table()
++
++print("=== end")
++sys.exit(0)
+diff --git a/tests/tool-info/pocket-numbers/shared/table.tbl b/tests/tool-info/pocket-numbers/shared/table.tbl
+new file mode 100644
+index 0000000..5cef4e6
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/table.tbl
+@@ -0,0 +1,5 @@
++; not in the order of the tool numbers, and tool 1 twice
++T10 P3 Z+3.000000 ;
++T1 P5 Y+0.500000 Z+1.000000 ;
++T1 P6 Z+9.000000 ;
++T2 P10 Z+2.000000 ;

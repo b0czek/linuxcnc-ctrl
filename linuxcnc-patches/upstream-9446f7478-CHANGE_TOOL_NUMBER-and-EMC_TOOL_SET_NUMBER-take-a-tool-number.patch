@@ -1,0 +1,573 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Sun, 8 Nov 2026 22:43:44 +0100
+Subject: [PATCH] CHANGE_TOOL_NUMBER and EMC_TOOL_SET_NUMBER take a tool number
+
+M61 sent task the tooldata index of the tool, and task loaded that
+index (the TODO in Task::emcToolSetNumber). Send the tool number, as in
+M61 Q, and let task look up the index. Task now reports a tool that is
+not in the table instead of loading whatever is at that index.
+
+Python remaps called emccanon.CHANGE_TOOL_NUMBER() with a pocket number
+from find_tool_pocket(), which only worked where a tool's pocket matched
+its position in the table. With a tool number there is nothing to look
+up, so the find_tool_index() Python wrapper added for that goes again,
+and stdglue's M61 remaps pass the tool number.
+
+The pocket-numbers test gains an M61 of a tool whose number and index
+differ, and ignores task's latency warnings.
+
+(cherry picked from commit 9446f747861ab0b7504906e3f4105f6800f8651b)
+---
+ configs/sim/gmoccapy/python/stdglue.py          | 11 ++---------
+ configs/sim/woodpecker/python/stdglue.py        | 14 +++-----------
+ docs/src/code/code-notes.adoc                   |  2 +-
+ docs/src/getting-started/updating-linuxcnc.adoc | 17 ++++++++++-------
+ docs/src/remap/remap.adoc                       |  1 -
+ nc_files/remap_lib/python-stdglue/stdglue.py    | 14 +++-----------
+ src/emc/nml_intf/canon.hh                       |  5 +++--
+ src/emc/nml_intf/emc.hh                         |  2 +-
+ src/emc/nml_intf/emc_nml.hh                     |  2 +-
+ src/emc/rs274ngc/gcodemodule.cc                 |  2 +-
+ src/emc/rs274ngc/interp_convert.cc              |  2 +-
+ src/emc/rs274ngc/interpmodule.cc                | 11 -----------
+ src/emc/sai/saicanon.cc                         |  6 +++---
+ src/emc/task/emccanon.cc                        |  6 +++---
+ src/emc/task/taskclass.cc                       | 14 +++++++-------
+ src/emc/task/taskclass.hh                       |  2 +-
+ .../usr_intf/pncconf/gmoccapy/python/stdglue.py | 11 ++---------
+ .../pocket-numbers/nonrandom-builtin/expected   |  7 +++++++
+ .../pocket-numbers/nonrandom-builtin/test.sh    |  2 +-
+ .../pocket-numbers/nonrandom-remap/expected     | 10 +++++++++-
+ .../pocket-numbers/nonrandom-remap/test.sh      |  2 +-
+ .../pocket-numbers/random-builtin/expected      |  7 +++++++
+ .../pocket-numbers/random-builtin/test.sh       |  2 +-
+ .../pocket-numbers/random-remap/expected        |  8 ++++++++
+ .../pocket-numbers/random-remap/test.sh         |  2 +-
+ .../tool-info/pocket-numbers/shared/test-ui.py  |  3 +++
+ 26 files changed, 80 insertions(+), 85 deletions(-)
+
+diff --git a/configs/sim/gmoccapy/python/stdglue.py b/configs/sim/gmoccapy/python/stdglue.py
+index e1e4d07..e36d193 100644
+--- a/configs/sim/gmoccapy/python/stdglue.py
++++ b/configs/sim/gmoccapy/python/stdglue.py
+@@ -2,8 +2,6 @@
+ #     *selected_pocket* and *current_pocket* are the pocket numbers the tool
+ #     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
+ #     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
+-#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
+-#     self.find_tool_index(toolno) returns.
+ 
+ #   This is a component of LinuxCNC
+ #   Copyright 2014 Norbert Schechner <nieson@web.de>
+@@ -87,14 +85,9 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                tool = int(self.params["tool"])
+-                (status, index) = self.find_tool_index(tool)
+-                if status != INTERP_OK:
+-                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
+-                    return status
+-                self.current_tool = tool
++                self.current_tool = int(self.params["tool"])
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(index)
++                emccanon.CHANGE_TOOL_NUMBER(self.current_tool)
+                 # cause a sync()
+                 self.toolchange_flag = True
+                 self.set_tool_parameters()
+diff --git a/configs/sim/woodpecker/python/stdglue.py b/configs/sim/woodpecker/python/stdglue.py
+index 7c886ab..6415ea0 100644
+--- a/configs/sim/woodpecker/python/stdglue.py
++++ b/configs/sim/woodpecker/python/stdglue.py
+@@ -2,8 +2,6 @@
+ #     *selected_pocket* and *current_pocket* are the pocket numbers the tool
+ #     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
+ #     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
+-#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
+-#     self.find_tool_index(toolno) returns.
+ 
+ # stdglue - canned prolog and epilog functions for the remappable builtin codes (T,M6,M61,S,F)
+ #
+@@ -254,14 +252,9 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                tool = int(self.params["tool"])
+-                (status, index) = self.find_tool_index(tool)
+-                if status != INTERP_OK:
+-                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
+-                    return status
+-                self.current_tool = tool
++                self.current_tool = int(self.params["tool"])
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(index)
++                emccanon.CHANGE_TOOL_NUMBER(self.current_tool)
+                 # cause a sync()
+                 self.toolchange_flag = True
+                 self.set_tool_parameters()
+@@ -290,10 +283,9 @@ def set_tool_number(self, **words):
+             self.set_errormsg("M61 failed: requested tool %d not in table" % (toolno))
+             return status
+         if words['q'] > -TOLERANCE_EQUAL: # 'greater equal 0 within interp's precision'
+-            (status, index) = self.find_tool_index(toolno)
+             self.current_tool = toolno
+             self.current_pocket = pocket
+-            emccanon.CHANGE_TOOL_NUMBER(index)
++            emccanon.CHANGE_TOOL_NUMBER(toolno)
+             # cause a sync()
+             self.toolchange_flag = True
+             self.set_tool_parameters()
+diff --git a/docs/src/code/code-notes.adoc b/docs/src/code/code-notes.adoc
+index 56a3181..43c5d94 100644
+--- a/docs/src/code/code-notes.adoc
++++ b/docs/src/code/code-notes.adoc
+@@ -1235,7 +1235,7 @@ Set current tool number.  This switches LinuxCNC's internal representation of wh
+ 
+ Handled by +Interp::convert_tool_change()+.
+ 
+-Canon: +CHANGE_TOOL_NUMBER()+
++Canon: +CHANGE_TOOL_NUMBER()+, with the tool number from the Q-word. Task looks up the tool's tooldata index and loads it.
+ 
+ settings->current_pocket is assigned the tooldata index currently holding the tool specified by the Q-word argument.
+ 
+diff --git a/docs/src/getting-started/updating-linuxcnc.adoc b/docs/src/getting-started/updating-linuxcnc.adoc
+index e74fb6c..9e834a0 100644
+--- a/docs/src/getting-started/updating-linuxcnc.adoc
++++ b/docs/src/getting-started/updating-linuxcnc.adoc
+@@ -236,13 +236,16 @@ Python remaps: on a nonrandom toolchanger, *self.current_pocket* and
+ *self.selected_pocket* used to give a tool's position in the tool
+ table. They now give its pocket number (the P word of the tool table),
+ the same as *#<_current_pocket>* and *#<_selected_pocket>*, and assigning
+-them takes a pocket number. Random toolchangers are unaffected. A remap
+-that passed one of them to *emccanon.CHANGE_TOOL_NUMBER()* must pass the
+-index from *self.find_tool_index(toolno)* instead, as the stdglue M61
+-remap now does. Copies of stdglue.py in a configuration should be
+-updated from *nc_files/remap_lib/python-stdglue/stdglue.py*; the old
+-M61 remap loaded the wrong tool when a tool's pocket differed from its
+-position in the tool table.
++them takes a pocket number. Random toolchangers are unaffected.
++
++*emccanon.CHANGE_TOOL_NUMBER()* (what M61 does) now takes the tool
++number, as in M61 Q__n__, instead of a tooldata index. A remap that
++passed it *self.current_pocket* must pass *self.current_tool* (or the
++M61 Q number) instead, as the stdglue M61 remap now does. Copies of
++stdglue.py in a configuration should be updated from
++*nc_files/remap_lib/python-stdglue/stdglue.py*; the old M61 remap
++loaded the wrong tool when a tool's pocket differed from its position
++in the tool table.
+ 
+ The *iocontrol.0.tool-prep-index* pin has been removed. It carried the
+ position of the prepared tool in LinuxCNC's internal copy of the tool
+diff --git a/docs/src/remap/remap.adoc b/docs/src/remap/remap.adoc
+index a411474..132ca35 100644
+--- a/docs/src/remap/remap.adoc
++++ b/docs/src/remap/remap.adoc
+@@ -703,7 +703,6 @@ Those are: `tool_in_spindle`, `selected_tool` (tool numbers) and their respectiv
+ the same values as `#<_selected_pocket>` and `#<_current_pocket>`.
+ Assigning one takes a pocket number too; the interpreter finds the tool in that pocket, preferring the selected tool and then the tool in the spindle where several tools share a pocket.
+ A pocket of -1 means no tool is selected, or none is loaded from a pocket. On a nonrandom toolchanger, a selected pocket of 0 is `T0`.
+-The Canon command `CHANGE_TOOL_NUMBER()` takes a tooldata index instead, which `self.find_tool_index(toolno)` returns as `(status, index)`.
+ 
+ [source,python]
+ ----
+diff --git a/nc_files/remap_lib/python-stdglue/stdglue.py b/nc_files/remap_lib/python-stdglue/stdglue.py
+index 7b5b81c..24daf15 100644
+--- a/nc_files/remap_lib/python-stdglue/stdglue.py
++++ b/nc_files/remap_lib/python-stdglue/stdglue.py
+@@ -2,8 +2,6 @@
+ #     *selected_pocket* and *current_pocket* are the pocket numbers the tool
+ #     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
+ #     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
+-#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
+-#     self.find_tool_index(toolno) returns.
+ 
+ # stdglue - canned prolog and epilog functions for the remappable builtin codes (T,M6,M61,S,F)
+ #
+@@ -254,14 +252,9 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                tool = int(self.params["tool"])
+-                (status, index) = self.find_tool_index(tool)
+-                if status != INTERP_OK:
+-                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
+-                    return status
+-                self.current_tool = tool
++                self.current_tool = int(self.params["tool"])
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(index)
++                emccanon.CHANGE_TOOL_NUMBER(self.current_tool)
+                 # cause a sync()
+                 self.toolchange_flag = True
+                 self.set_tool_parameters()
+@@ -290,10 +283,9 @@ def set_tool_number(self, **words):
+             self.set_errormsg("M61 failed: requested tool %d not in table" % (toolno))
+             return status
+         if words['q'] > -TOLERANCE_EQUAL: # 'greater equal 0 within interp's precision'
+-            (status, index) = self.find_tool_index(toolno)
+             self.current_tool = toolno
+             self.current_pocket = pocket
+-            emccanon.CHANGE_TOOL_NUMBER(index)
++            emccanon.CHANGE_TOOL_NUMBER(toolno)
+             # cause a sync()
+             self.toolchange_flag = True
+             self.set_tool_parameters()
+diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
+index 96e558d..d6b07b7 100644
+--- a/src/emc/nml_intf/canon.hh
++++ b/src/emc/nml_intf/canon.hh
+@@ -702,7 +702,7 @@ number of the selected tool. */
+ 
+ extern void SELECT_TOOL(int tool);
+ 
+-extern void CHANGE_TOOL_NUMBER(int number);
++extern void CHANGE_TOOL_NUMBER(int toolno);
+ extern void RELOAD_TOOLDATA(void);
+ 
+ /* In extension to the comment above - for CHANGE_TOOL, sometimes on 
+@@ -710,7 +710,8 @@ startup one would want to tell emc2 what tool it has loaded. As the last
+ toolnumber before shutdown isn't currently written, there is no provision
+ to allow emc2 to safely restart knowing what tool is in the spindle.
+ Using CHANGE_TOOL_NUMBER one can tell emc2 (without any physical action)
+-to set the mapping of the currently loaded tool to a certain number */
++which tool is loaded. toolno is a tool number, as in M61 Qtoolno; 0 is no
++tool on a non-random changer. */
+ 
+ /* Miscellaneous Functions */
+ 
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index c2f4d1b..1991927 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -422,7 +422,7 @@ extern int emcToolUnload();
+ extern int emcToolLoadToolTable(const char *file);
+ extern int emcToolSetOffset(int pocket, int toolno, const EmcPose& offset, double diameter,
+                             double frontangle, double backangle, int orientation);
+-extern int emcToolSetNumber(int number);
++extern int emcToolSetNumber(int toolno);
+ 
+ // implementation functions for EMC_AUX types
+ 
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index d783e33..d7e1c7d 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -1685,7 +1685,7 @@ class EMC_TOOL_SET_NUMBER:public EMC_TOOL_CMD_MSG {
+     // cppcheck-suppress duplInheritedMember
+     void update(CMS * cms);
+ 
+-    int tool; //number to use for currently loaded tool
++    int tool; // tool number of the tool now in the spindle (M61 Q)
+ };
+ 
+ // EMC_TOOL status base class
+diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
+index 8398dad..b697a3d 100644
+--- a/src/emc/rs274ngc/gcodemodule.cc
++++ b/src/emc/rs274ngc/gcodemodule.cc
+@@ -564,7 +564,7 @@ void CHANGE_TOOL() {
+     parse_state.canon->change_tool(parse_state.selected_tool);
+ }
+ 
+-void CHANGE_TOOL_NUMBER(int /*pocket*/) {
++void CHANGE_TOOL_NUMBER(int /*toolno*/) {
+     maybe_new_line();
+     if(parse_state.interp_error) return;
+ }
+diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
+index 35e9d50..2e705fc 100644
+--- a/src/emc/rs274ngc/interp_convert.cc
++++ b/src/emc/rs274ngc/interp_convert.cc
+@@ -4167,7 +4167,7 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+ 	      CHP((find_tool_index(settings, toolno, &idx)));
+ 	      settings->current_pocket = idx;
+ 	      settings->toolchange_flag = true;
+-	      CHANGE_TOOL_NUMBER(settings->current_pocket);
++	      CHANGE_TOOL_NUMBER(toolno);
+ 	      set_tool_parameters();
+ 	  }
+ 	  break;
+diff --git a/src/emc/rs274ngc/interpmodule.cc b/src/emc/rs274ngc/interpmodule.cc
+index 4a6eb69..d2b2d5a 100644
+--- a/src/emc/rs274ngc/interpmodule.cc
++++ b/src/emc/rs274ngc/interpmodule.cc
+@@ -126,16 +126,6 @@ static bp::object wrap_find_tool_pocket(Interp &interp, int toolno)
+     return bp::make_tuple(status, pocket);
+ }
+ 
+-// The tooldata index, which is what emccanon.CHANGE_TOOL_NUMBER() takes.
+-static bp::object wrap_find_tool_index(Interp &interp, int toolno)
+-{
+-    int status, index;
+-    setup *settings  =  &interp._setup;
+-
+-    status = interp.find_tool_index(settings, toolno, &index);
+-    return bp::make_tuple(status, index);
+-}
+-
+ 
+ // FIXME not sure if this is really needed
+ static  ParamClass param_wrapper ( Interp & inst) {
+@@ -921,7 +911,6 @@ BOOST_PYTHON_MODULE(interpreter) {
+     bp::class_< Interp, boost::noncopyable >("Interp",bp::no_init)
+ 
+ 	.def("find_tool_pocket", &wrap_find_tool_pocket)
+-	.def("find_tool_index", &wrap_find_tool_index)
+ 	.def("load_tool_table", &Interp::load_tool_table)
+ 	.def("set_tool_parameters", &Interp::set_tool_parameters)
+ 
+diff --git a/src/emc/sai/saicanon.cc b/src/emc/sai/saicanon.cc
+index d60d661..9dc4a71 100644
+--- a/src/emc/sai/saicanon.cc
++++ b/src/emc/sai/saicanon.cc
+@@ -576,10 +576,10 @@ void SELECT_TOOL(int tool)//TODO: fix slot number
+   _sai._selected_tool = tool;
+ }
+ 
+-void CHANGE_TOOL_NUMBER(int tool)
++void CHANGE_TOOL_NUMBER(int toolno)
+ {
+-  PRINT("CHANGE_TOOL_NUMBER(%d)\n", tool);
+-  _sai._active_slot = tool;
++  PRINT("CHANGE_TOOL_NUMBER(%d)\n", toolno);
++  _sai._active_slot = tooldata_find_index_for_tool(toolno);
+ }
+ 
+ void RELOAD_TOOLDATA(void)
+diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
+index 706a6e4..90668ac 100644
+--- a/src/emc/task/emccanon.cc
++++ b/src/emc/task/emccanon.cc
+@@ -3057,11 +3057,11 @@ void SELECT_TOOL(int tool)
+ }
+ 
+ /* CHANGE_TOOL_NUMBER results from M61 */
+-void CHANGE_TOOL_NUMBER(int pocket_number)
++void CHANGE_TOOL_NUMBER(int toolno)
+ {
+     auto emc_tool_set_number_msg = std::make_unique<EMC_TOOL_SET_NUMBER>();
+-    
+-    emc_tool_set_number_msg->tool = pocket_number;
++
++    emc_tool_set_number_msg->tool = toolno;
+ 
+     interp_list.append(std::move(emc_tool_set_number_msg));
+ }
+diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
+index 607e6b7..51c1953 100644
+--- a/src/emc/task/taskclass.cc
++++ b/src/emc/task/taskclass.cc
+@@ -18,6 +18,7 @@
+ #include <string.h>		// memcpy() strncpy()
+ #include <stdlib.h>		// malloc()
+ #include <sys/wait.h>
++#include <libintl.h>		// gettext()
+ 
+ #include "libnml/rcs/rcs.hh"		// RCS_CMD_CHANNEL, etc.
+ #include "libnml/rcs/rcs_print.hh"
+@@ -116,7 +117,7 @@ int emcToolSetOffset(int pocket, int toolno, const EmcPose& offset, double diame
+                      double frontangle, double backangle, int orientation) {
+     return task_methods->emcToolSetOffset( pocket,  toolno,  offset,  diameter,
+ 					   frontangle,  backangle,  orientation); }
+-int emcToolSetNumber(int number) { return task_methods->emcToolSetNumber(number); }
++int emcToolSetNumber(int toolno) { return task_methods->emcToolSetNumber(toolno); }
+ 
+ int emcTaskOnce(const char * /*filename*/, EMC_IO_STAT &emcioStatus)
+ {
+@@ -612,14 +613,13 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset, double di
+     return 0;
+ }
+ 
+-int Task::emcToolSetNumber(int number)//EMC_TOOL_SET_NUMBER
++int Task::emcToolSetNumber(int toolno)//EMC_TOOL_SET_NUMBER
+ {
+-    int idx;
+-
+-    idx = number;//TODO: should be toolno
++    int idx = tooldata_find_index_for_tool(toolno);
+     CANON_TOOL_TABLE tdata;
+-    if (tooldata_get(&tdata,idx) != IDX_OK) {
+-        UNEXPECTED_MSG;
++    if (idx < 0 || tooldata_get(&tdata,idx) != IDX_OK) {
++        emcOperatorError(gettext("M61: tool %d not in the tool table"), toolno);
++        return -1;
+     }
+     load_tool(idx);
+ 
+diff --git a/src/emc/task/taskclass.hh b/src/emc/task/taskclass.hh
+index 272ac23..e2c607b 100644
+--- a/src/emc/task/taskclass.hh
++++ b/src/emc/task/taskclass.hh
+@@ -72,7 +72,7 @@ public:
+     virtual int emcToolLoad();
+     virtual int emcToolLoadToolTable(const char *file);
+     virtual int emcToolUnload();
+-    virtual int emcToolSetNumber(int number);
++    virtual int emcToolSetNumber(int toolno);
+ 
+     int iocontrol_hal_init(void);
+     void reload_tool_number(int toolno);
+diff --git a/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py b/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py
+index 42fd17d..1646886 100644
+--- a/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py
++++ b/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py
+@@ -2,8 +2,6 @@
+ #     *selected_pocket* and *current_pocket* are the pocket numbers the tool
+ #     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
+ #     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
+-#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
+-#     self.find_tool_index(toolno) returns.
+ 
+ #   This is a component of LinuxCNC
+ #   Copyright 2014 Norbert Schechner <nieson@web.de>
+@@ -87,14 +85,9 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                tool = int(self.params["tool"])
+-                (status, index) = self.find_tool_index(tool)
+-                if status != INTERP_OK:
+-                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
+-                    return status
+-                self.current_tool = tool
++                self.current_tool = int(self.params["tool"])
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(index)
++                emccanon.CHANGE_TOOL_NUMBER(self.current_tool)
+                 # cause a sync()
+                 self.toolchange_flag = True
+                 self.set_tool_parameters()
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-builtin/expected b/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
+index 4775b4c..869d76f 100644
+--- a/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
++++ b/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
+@@ -36,6 +36,13 @@ G43
+     py: current_pocket=10 selected_pocket=-1
+     tool_in_spindle=2 tool-prep-pocket=0
+     tool_offset.z=2.0000
++M61 Q10
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
+ T99999 M6
+     py: current_pocket=50 selected_pocket=-1
+     tool_in_spindle=99999 tool-prep-pocket=0
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh b/tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh
+index addc98f..61277c2 100755
+--- a/tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh
++++ b/tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh
+@@ -5,4 +5,4 @@
+ set -o pipefail
+ rm -f sim.var* pockets.tbl
+ cp ../shared/pockets.tbl .
+-linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p' | grep -v '^task: '
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-remap/expected b/tests/tool-info/pocket-numbers/nonrandom-remap/expected
+index d5cb60e..96be60a 100644
+--- a/tests/tool-info/pocket-numbers/nonrandom-remap/expected
++++ b/tests/tool-info/pocket-numbers/nonrandom-remap/expected
+@@ -41,9 +41,17 @@ G43
+     py: current_pocket=10 selected_pocket=-1
+     tool_in_spindle=2 tool-prep-pocket=0
+     tool_offset.z=2.0000
++M61 Q10
++     settool: tool=10.000000 pocket=3.000000
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
+ T99999 M6
+      prepare: tool=99999.000000 pocket=50.000000
+-     change: current_pocket=10.000000 selected_pocket=50.000000
++     change: current_pocket=3.000000 selected_pocket=50.000000
+     py: current_pocket=50 selected_pocket=-1
+     tool_in_spindle=99999 tool-prep-pocket=0
+ G43
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-remap/test.sh b/tests/tool-info/pocket-numbers/nonrandom-remap/test.sh
+index addc98f..61277c2 100755
+--- a/tests/tool-info/pocket-numbers/nonrandom-remap/test.sh
++++ b/tests/tool-info/pocket-numbers/nonrandom-remap/test.sh
+@@ -5,4 +5,4 @@
+ set -o pipefail
+ rm -f sim.var* pockets.tbl
+ cp ../shared/pockets.tbl .
+-linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p' | grep -v '^task: '
+diff --git a/tests/tool-info/pocket-numbers/random-builtin/expected b/tests/tool-info/pocket-numbers/random-builtin/expected
+index 223a647..55272bd 100644
+--- a/tests/tool-info/pocket-numbers/random-builtin/expected
++++ b/tests/tool-info/pocket-numbers/random-builtin/expected
+@@ -36,6 +36,13 @@ G43
+     py: current_pocket=0 selected_pocket=-1
+     tool_in_spindle=2 tool-prep-pocket=0
+     tool_offset.z=2.0000
++M61 Q10
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
+ T99999 M6
+     py: current_pocket=0 selected_pocket=-1
+     tool_in_spindle=99999 tool-prep-pocket=0
+diff --git a/tests/tool-info/pocket-numbers/random-builtin/test.sh b/tests/tool-info/pocket-numbers/random-builtin/test.sh
+index addc98f..61277c2 100755
+--- a/tests/tool-info/pocket-numbers/random-builtin/test.sh
++++ b/tests/tool-info/pocket-numbers/random-builtin/test.sh
+@@ -5,4 +5,4 @@
+ set -o pipefail
+ rm -f sim.var* pockets.tbl
+ cp ../shared/pockets.tbl .
+-linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p' | grep -v '^task: '
+diff --git a/tests/tool-info/pocket-numbers/random-remap/expected b/tests/tool-info/pocket-numbers/random-remap/expected
+index a0f3b12..455f53c 100644
+--- a/tests/tool-info/pocket-numbers/random-remap/expected
++++ b/tests/tool-info/pocket-numbers/random-remap/expected
+@@ -41,6 +41,14 @@ G43
+     py: current_pocket=0 selected_pocket=-1
+     tool_in_spindle=2 tool-prep-pocket=0
+     tool_offset.z=2.0000
++M61 Q10
++     settool: tool=10.000000 pocket=10.000000
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
+ T99999 M6
+      prepare: tool=99999.000000 pocket=50.000000
+      change: current_pocket=0.000000 selected_pocket=50.000000
+diff --git a/tests/tool-info/pocket-numbers/random-remap/test.sh b/tests/tool-info/pocket-numbers/random-remap/test.sh
+index addc98f..61277c2 100755
+--- a/tests/tool-info/pocket-numbers/random-remap/test.sh
++++ b/tests/tool-info/pocket-numbers/random-remap/test.sh
+@@ -5,4 +5,4 @@
+ set -o pipefail
+ rm -f sim.var* pockets.tbl
+ cp ../shared/pockets.tbl .
+-linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p' | grep -v '^task: '
+diff --git a/tests/tool-info/pocket-numbers/shared/test-ui.py b/tests/tool-info/pocket-numbers/shared/test-ui.py
+index f79e7df..46a9c6d 100755
+--- a/tests/tool-info/pocket-numbers/shared/test-ui.py
++++ b/tests/tool-info/pocket-numbers/shared/test-ui.py
+@@ -91,6 +91,9 @@ step("G10 L1 P10 Z7")
+ step("G43", show_offset=True)
+ step("M61 Q2")
+ step("G43", show_offset=True)
++# T10 is the third tool in the table, so a tool number and an index differ.
++step("M61 Q10")
++step("G43", show_offset=True)
+ step("T99999 M6")
+ step("G43", show_offset=True)
+ 

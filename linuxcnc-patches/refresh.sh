@@ -59,6 +59,7 @@ for filename in "${existing_patches[@]}"; do
   [[ -z "${file_by_subject[${subject}]:-}" ]] || \
     fail "Patches ${file_by_subject[${subject}]} and ${filename} share a subject"
   file_by_subject[${subject}]="${filename}"
+  [[ "${filename}" =~ ^[0-9]{4}- ]] || continue
   number=$((10#${filename:0:4}))
   ((number <= highest_number)) || highest_number=${number}
 done
@@ -108,6 +109,14 @@ next_number=$((highest_number + 1))
 for index in "${unmatched_commits[@]}"; do
   ((next_number <= 9999)) || fail "No four-digit patch number is left"
   slug="$(git -C "${LINUXCNC_DIR}" show -s --format=%f "${commits[index]}")"
+  # A new commit made by `git cherry-pick -x` is an upstream backport: it is
+  # named after its upstream commit and takes no number.
+  upstream="$(git -C "${LINUXCNC_DIR}" show -s --format=%B "${commits[index]}" | \
+    sed -n 's/^(cherry picked from commit \([0-9a-f]\{40\}\))$/\1/p' | tail -n 1)"
+  if [[ -n "${upstream}" ]]; then
+    commit_files[index]="upstream-${upstream:0:9}-${slug}.patch"
+    continue
+  fi
   commit_files[index]="$(printf '%04d' "${next_number}")-${slug}.patch"
   next_number=$((next_number + 1))
 done

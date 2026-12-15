@@ -34,15 +34,15 @@ off before it ran.
  src/emc/nml_intf/emc_nml.hh |  14 ++-
  src/emc/nml_intf/emcops.cc  |   2 +
  src/emc/task/emctask.cc     |   4 +
- src/emc/task/emctaskmain.cc | 195 +++++++++++++++++++++++++++++++++++-
+ src/emc/task/emctaskmain.cc | 194 +++++++++++++++++++++++++++++++++++-
  src/emc/task/task.hh        |  18 ++++
- 7 files changed, 241 insertions(+), 5 deletions(-)
+ 7 files changed, 240 insertions(+), 5 deletions(-)
 
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 2d2696f..91b6c59 100644
+index 47caeb4..9c0aa05 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
-@@ -1497,6 +1497,8 @@ void EMC_TASK_STAT::update(CMS * cms)
+@@ -1459,6 +1459,8 @@ void EMC_TASK_STAT::update(CMS * cms)
      cms->update((int *) &interpState, 1);
      cms->update((int *) &stopState, 1);
      cms->update((int *) &holdWait, 1);
@@ -51,7 +51,7 @@ index 2d2696f..91b6c59 100644
      cms->update(callLevel);
      // Send only the frames that are in use.  With the program in the main file
      // that is none, instead of EMC_MAX_CALL_STACK empty frames every cycle.
-@@ -1756,6 +1758,7 @@ void EMC_TRAJ_CMD_MSG::update(CMS * /*cms*/)
+@@ -1718,6 +1720,7 @@ void EMC_TRAJ_CMD_MSG::update(CMS * /*cms*/)
  void EMC_OPERATOR_ERROR::update(CMS * cms)
  {
      cms->update(error, LINELEN);
@@ -60,10 +60,10 @@ index 2d2696f..91b6c59 100644
  
  /*
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index 3fa4d41..d5bb990 100644
+index 5d907fb..a17a4e7 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -254,6 +254,16 @@ enum class EMC_TASK_HOLD_WAIT {
+@@ -251,6 +251,16 @@ enum class EMC_TASK_HOLD_WAIT {
      AVAILABILITY = 5	// an M54/M55 or direct availability handshake
  };
  
@@ -81,10 +81,10 @@ index 3fa4d41..d5bb990 100644
  enum class EMC_TRAJ_MODE {
      FREE = 1,	// independent-axis motion,
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index 83f8e24..3b782c3 100644
+index a2e6d80..dd73442 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -41,12 +41,17 @@ class EMC_OPERATOR_ERROR:public RCS_CMD_MSG {
+@@ -43,12 +43,17 @@ class EMC_OPERATOR_ERROR:public RCS_CMD_MSG {
    public:
      EMC_OPERATOR_ERROR()
        : RCS_CMD_MSG(EMC_OPERATOR_ERROR_TYPE, sizeof(EMC_OPERATOR_ERROR)),
@@ -103,7 +103,7 @@ index 83f8e24..3b782c3 100644
  };
  
  /**
-@@ -1576,6 +1581,13 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
+@@ -1578,6 +1583,13 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
      EMC_TASK_STOP_STATE stopState;
      // While STOPPING or paused: the operation the hold waits for.
      EMC_TASK_HOLD_WAIT holdWait;
@@ -118,7 +118,7 @@ index 83f8e24..3b782c3 100644
      // subroutine.  Like motionLine, this lags the interpreter, which reads ahead.
      int callLevel;
 diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
-index 72fd7d4..b109c91 100644
+index eeac64d..86422a2 100644
 --- a/src/emc/nml_intf/emcops.cc
 +++ b/src/emc/nml_intf/emcops.cc
 @@ -143,6 +143,8 @@ EMC_TASK_STAT::EMC_TASK_STAT()
@@ -131,10 +131,10 @@ index 72fd7d4..b109c91 100644
      callStack{},
      motionLine(0),
 diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
-index f889dd3..3ad9855 100644
+index 708c1cd..58b9661 100644
 --- a/src/emc/task/emctask.cc
 +++ b/src/emc/task/emctask.cc
-@@ -861,6 +861,10 @@ int emcTaskUpdate(EMC_TASK_STAT * stat)
+@@ -857,6 +857,10 @@ int emcTaskUpdate(EMC_TASK_STAT * stat)
  
  int emcAbortCleanup(EMC_ABORT reason, const char *message)
  {
@@ -146,7 +146,7 @@ index f889dd3..3ad9855 100644
      if (status > INTERP_MIN_ERROR)
  	print_interp_error(status);
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index e92fd03..c090402 100644
+index 60d73a7..3cddeeb 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -58,6 +58,8 @@
@@ -158,7 +158,7 @@ index e92fd03..c090402 100644
  #include "motion/usrmotintf.h"
  #include <rtapi_string.h>	// rtapi_strlcpy()
  #include "tooldata/tooldata.hh"
-@@ -169,11 +171,80 @@ static int emcTaskIssueCommand(NMLmsg * cmd);
+@@ -169,11 +171,78 @@ static int emcTaskIssueCommand(NMLmsg * cmd);
  // pending command to be sent out by emcTaskExecute()
  std::unique_ptr<NMLmsg> emcTaskCommand;
  
@@ -225,8 +225,6 @@ index e92fd03..c090402 100644
 +    switch (type) {
 +    case EMC_TOOL_LOAD_TOOL_TABLE_TYPE:
 +    case EMC_TOOL_SET_OFFSET_TYPE:
-+    case EMC_TOOL_UPDATE_TYPE:
-+    case EMC_TOOL_DELETE_TYPE:
 +    case EMC_TOOL_SET_NUMBER_TYPE:
 +    case EMC_JOINT_SET_AVAILABILITY_TYPE:
 +    case EMC_SPINDLE_SET_AVAILABILITY_TYPE:
@@ -239,7 +237,7 @@ index e92fd03..c090402 100644
  // Populated only after usrmotWriteEmcmotCommand confirms motion acceptance.
  // The ordinary executor wait and queued PLAN_SYNCH own completion.
  static struct {
-@@ -184,8 +255,48 @@ static struct {
+@@ -184,8 +253,48 @@ static struct {
      bool cancelled = false;
      bool failed = false;
      bool home_issued = false;
@@ -288,7 +286,7 @@ index e92fd03..c090402 100644
  void emcTaskCancelAvailability()
  {
      auto &op = availability_pending;
-@@ -223,8 +334,10 @@ static EMC_TASK_EXEC availability_completion()
+@@ -223,8 +332,10 @@ static EMC_TASK_EXEC availability_completion()
      }
      if (fault || state != (op.available ? EMCMOT_AVAILABILITY_AVAILABLE
                                          : EMCMOT_AVAILABILITY_DISABLED)) {
@@ -299,7 +297,7 @@ index e92fd03..c090402 100644
          return EMC_TASK_EXEC::ERROR;
      }
      return EMC_TASK_EXEC::DONE;
-@@ -321,6 +434,7 @@ int emcOperatorError(const char *fmt, ...)
+@@ -321,6 +432,7 @@ int emcOperatorError(const char *fmt, ...)
  
      // force a NULL at the end for safety
      error_msg.error[LINELEN - 1] = 0;
@@ -307,7 +305,7 @@ index e92fd03..c090402 100644
  
      // write it
      rcs_print("%s\n", error_msg.error);
-@@ -659,6 +773,9 @@ extern int emcTaskMopup();
+@@ -659,6 +771,9 @@ extern int emcTaskMopup();
  
  void readahead_reading(void)
  {
@@ -317,7 +315,7 @@ index e92fd03..c090402 100644
      // While a Stop or Pause holds, only an executor remap polling a request
      // it has started runs, until the request ends; nothing past it is read.
      const bool held =
-@@ -842,6 +959,9 @@ static void mdi_execute_abort(void)
+@@ -839,6 +954,9 @@ static void mdi_execute_abort(void)
  
  static void mdi_execute_hook(void)
  {
@@ -327,7 +325,7 @@ index e92fd03..c090402 100644
      if (mdi_execute_wait && emcTaskPlanIsWait()) {
  	// delay reading of next line until all is done
  	if (interp_list.len() == 0 &&
-@@ -902,6 +1022,9 @@ static void mdi_execute_hook(void)
+@@ -899,6 +1017,9 @@ static void mdi_execute_hook(void)
  
  void readahead_waiting(void)
  {
@@ -337,7 +335,7 @@ index e92fd03..c090402 100644
  	// now handle call logic
  	// check for subsystems done
  	if (interp_list.len() == 0 &&
-@@ -1416,6 +1539,11 @@ static int emcTaskPlan(void)
+@@ -1413,6 +1534,11 @@ static int emcTaskPlan(void)
  	return retval;
      }
  
@@ -349,7 +347,7 @@ index e92fd03..c090402 100644
      if (type == EMC_TASK_PLAN_STOP_TYPE) {
          return emcTaskIssueCommand(emcCommand);
      }
-@@ -2404,6 +2532,10 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
+@@ -2347,6 +2473,10 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
      if (nullptr == cmd) {
  	return 0;
      }
@@ -360,7 +358,7 @@ index e92fd03..c090402 100644
      interp_list.append(std::move(cmd));
  
      return 0;
-@@ -2521,6 +2653,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2458,6 +2588,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    if (retval == 0) {
                  availability_pending = {true, false, message->joint,
                                          !!message->available, false};
@@ -369,7 +367,7 @@ index e92fd03..c090402 100644
              }
  	}
  	break;
-@@ -2913,6 +3047,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2850,6 +2982,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    if (retval == 0) {
                  availability_pending = {true, true, message->spindle,
                                          !!message->available, false};
@@ -378,7 +376,7 @@ index e92fd03..c090402 100644
              }
  	}
  	break;
-@@ -3376,6 +3512,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -3294,6 +3428,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	if (availability_pending.active &&
              availability_completion() != EMC_TASK_EXEC::DONE) return -1;
  	retval = emcTaskPlanSynch();
@@ -391,11 +389,12 @@ index e92fd03..c090402 100644
  	availability_pending.active = false;
  	// An MDI line still waiting for its queue to drain owns the wait.
  	if (emcStatus->task.interpState == EMC_TASK_INTERP::IDLE &&
-@@ -3677,7 +3819,15 @@ static int emcTaskExecute(void)
+@@ -3590,7 +3730,16 @@ static int emcTaskExecute(void)
+ 		// emcTaskCheckPostconditions(), i.e. the only one whose commands
+ 		// can reach a WAITING_FOR_* state. See issuingQueuedCommand.
  		issuingQueuedCommand = true;
- 		// read first: an abort while issuing clears emcTaskCommand
- 		const NMLTYPE issued_type = emcTaskCommand->_type;
 -		const int issue_retval = emcTaskIssueCommand(emcTaskCommand.get());
++		// read first: an abort while issuing clears emcTaskCommand
 +		const int issued_serial =
 +		    static_cast<RCS_CMD_MSG *>(emcTaskCommand.get())->serial_number;
 +		int issue_retval;
@@ -407,8 +406,8 @@ index e92fd03..c090402 100644
 +		}
  		issuingQueuedCommand = false;
  		if (0 != issue_retval) {
- 		    // A refused tool edit changed nothing: it fails its own
-@@ -3693,6 +3843,11 @@ static int emcTaskExecute(void)
+ 		    emcStatus->task.execState = EMC_TASK_EXEC::ERROR;
+@@ -3599,6 +3748,11 @@ static int emcTaskExecute(void)
  		    emcStatus->task.execState = emcTaskCheckPostconditions(emcTaskCommand.get());
  		    emcTaskEager = 1;
  		}
@@ -420,7 +419,7 @@ index e92fd03..c090402 100644
  		emcTaskCommand = NULL;	// reset it
  	    }
  	}
-@@ -3737,6 +3892,8 @@ static int emcTaskExecute(void)
+@@ -3643,6 +3797,8 @@ static int emcTaskExecute(void)
              }
              if (completion == EMC_TASK_EXEC::WAITING_FOR_MOTION) break;
              if (availability_pending.cancelled) {
@@ -429,7 +428,7 @@ index e92fd03..c090402 100644
                  availability_pending.active = false;
                  if (homingRestoreAfterAvailability) {
                      homingRestoreAfterAvailability = false;
-@@ -3993,8 +4150,18 @@ static int emcTaskExecute(void)
+@@ -3899,8 +4055,18 @@ static int emcTaskExecute(void)
  		// homingPriorMode here: an unhomed/partially-homed machine may
  		// not legally re-enter TELEOP/COORD, and FREE is the safe
  		// state to leave it in for an operator to intervene from.
@@ -450,7 +449,7 @@ index e92fd03..c090402 100644
  		emcStatus->task.execState = EMC_TASK_EXEC::ERROR;
  	    }
  	}
-@@ -4587,9 +4754,22 @@ int main(int argc, char *argv[])
+@@ -4492,9 +4658,22 @@ int main(int argc, char *argv[])
  	    taskExecuteError = 0;
  	}
  	// run control cycle
@@ -474,7 +473,7 @@ index e92fd03..c090402 100644
  	if (0 != emcTaskExecute()) {
  	    taskExecuteError = 1;
  	}
-@@ -4743,6 +4923,13 @@ int main(int argc, char *argv[])
+@@ -4647,6 +4826,13 @@ int main(int argc, char *argv[])
  
  	// update task-specific status
  	emcTaskUpdate(&emcStatus->task);

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Steffen Moeller <moeller@debian.org>
+Date: Mon, 26 Oct 2026 19:38:57 +0100
+Subject: [PATCH] tooldata: detect secure HOME lookup APIs
+
+Probe secure_getenv and issetugid with their system headers in C.
+Prefer secure_getenv and use issetugid to guard the HOME lookup when
+available.
+
+(cherry picked from commit 3c0158d99966e0377397bcec2d7d2f11217a7223)
+---
+ src/configure.ac                  | 25 +++++++++++++++++++++++++
+ src/emc/tooldata/tooldata_mmap.cc | 15 +++++++++++++--
+ 2 files changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/src/configure.ac b/src/configure.ac
+index 88d7959..d8db0c8 100644
+--- a/src/configure.ac
++++ b/src/configure.ac
+@@ -1343,6 +1343,31 @@ AH_VERBATIM([_GNU_SOURCE],
+ AC_HEADER_SYS_WAIT
+ AC_CHECK_FUNCS(semtimedop)
+ 
++# Check the declarations and linkage used by the tool-data mmap code.
++LIBS_hold=$LIBS
++LIBS=
++AC_MSG_CHECKING([for usable secure_getenv])
++AC_LINK_IFELSE([AC_LANG_PROGRAM([[
++#ifndef _GNU_SOURCE
++# define _GNU_SOURCE
++#endif
++#include <stdlib.h>
++]], [[
++    return (secure_getenv)("HOME") != NULL;
++]])], [
++    AC_MSG_RESULT([yes])
++    AC_DEFINE([HAVE_SECURE_GETENV], [1], [Define if secure_getenv is available])
++], [AC_MSG_RESULT([no])])
++
++AC_MSG_CHECKING([for usable issetugid])
++AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <unistd.h>]], [[
++    return (issetugid)();
++]])], [
++    AC_MSG_RESULT([yes])
++    AC_DEFINE([HAVE_ISSETUGID], [1], [Define if issetugid is available])
++], [AC_MSG_RESULT([no])])
++LIBS=$LIBS_hold
++
+ AC_MSG_CHECKING([for optreset])
+ AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+ #include <unistd.h>
+diff --git a/src/emc/tooldata/tooldata_mmap.cc b/src/emc/tooldata/tooldata_mmap.cc
+index 9629af1..2c83b6b 100644
+--- a/src/emc/tooldata/tooldata_mmap.cc
++++ b/src/emc/tooldata/tooldata_mmap.cc
+@@ -17,6 +17,7 @@
+ ** Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
+ 
++#include "config.h" // defines _GNU_SOURCE
+ #include <stdio.h>
+ #include <sys/types.h>
+ #include <unistd.h> // write(2),lseek(2)
+@@ -25,7 +26,6 @@
+ #include <sys/stat.h> // fstat(2)
+ #include <string.h>
+ #include <errno.h>
+-#include "config.h"
+ #include <rtapi_mutex.h>
+ #include "tooldata.hh"
+ 
+@@ -90,9 +90,20 @@ void tool_mmap_set_fname(const char* fname) {
+     snprintf(filename,sizeof(filename),"%s",fname);
+ }
+ 
++static char* tooldata_secure_getenv(const char* name) {
++#if defined(HAVE_SECURE_GETENV)
++    return secure_getenv(name);
++#elif defined(HAVE_ISSETUGID)
++    return issetugid() ? nullptr : getenv(name);
++#else
++    (void)name;
++    return nullptr;
++#endif
++}
++
+ static char* tool_mmap_fname(void) {
+     if (*filename) {return filename;}
+-    char* hdir = secure_getenv("HOME");
++    char* hdir = tooldata_secure_getenv("HOME");
+     if (!hdir) { hdir = (char *) EMC2_TMP_DIR; }
+     snprintf(filename,sizeof(filename),"%s/%s",hdir,TOOL_MMAP_FILENAME);
+     return(filename);

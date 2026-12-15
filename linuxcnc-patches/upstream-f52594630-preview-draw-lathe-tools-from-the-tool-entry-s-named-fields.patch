@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Thu, 12 Nov 2026 00:58:43 +0100
+Subject: [PATCH] preview: draw lathe tools from the tool entry's named fields
+
+The lathe tool profile took the diameter, front angle, back angle and
+orientation as the last four items of the tool entry. Since
+fe5b2a4505 the entry has a 15th field, pocketno, after orientation,
+so each value came from its neighbour: the front angle was used as
+the diameter, and the pocket number as the orientation. In the lathe
+sim, tool 1 (diameter 0.1, angles 95/155, orientation 1) was drawn
+with a 95 inch diameter.
+
+Read the four fields by name, as the mill path already reads
+.diameter.
+
+(cherry picked from commit f52594630495d1f5b1e0cc5503950b802d955408)
+---
+ lib/python/rs274/glcanon_scene.py | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/lib/python/rs274/glcanon_scene.py b/lib/python/rs274/glcanon_scene.py
+index 72c5160..fc11a57 100644
+--- a/lib/python/rs274/glcanon_scene.py
++++ b/lib/python/rs274/glcanon_scene.py
+@@ -1894,7 +1894,12 @@ class ToolPart(Part):
+ 
+     def _draw_lathetool_geometry(self, ctx: FrameContext,
+                                  current_tool: Any) -> None:
+-        diameter, frontangle, backangle, orientation = current_tool[-4:]
++        # By name, not position: the entry has grown fields after these
++        # (pocketno), and the mill path reads .diameter the same way.
++        diameter = current_tool.diameter
++        frontangle = current_tool.frontangle
++        backangle = current_tool.backangle
++        orientation = current_tool.orientation
+         w = 3/8.
+         radius = ctx.to_internal_linear_unit(diameter) / 2.
+         mvp = ctx.mv.mvp()

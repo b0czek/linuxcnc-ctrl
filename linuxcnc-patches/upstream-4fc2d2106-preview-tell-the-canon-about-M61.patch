@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Tue, 10 Nov 2026 21:24:10 +0100
+Subject: [PATCH] preview: tell the canon about M61
+
+CHANGE_TOOL_NUMBER did not reach the Python canon, so StatMixin's tool
+table did not follow an M61: on a random changer the pockets of the
+tools it swaps stayed as they were. The canon's optional
+set_tool_number(toolno) is called now, and StatMixin implements it.
+
+(cherry picked from commit 4fc2d2106e420d42497bc2d60bcb03b1578d1ea2)
+---
+ lib/python/rs274/interpret.py                 | 5 +++++
+ src/emc/rs274ngc/gcodemodule.cc               | 7 +++++++
+ tests/interp/preview-tools/nonrandom/expected | 1 +
+ tests/interp/preview-tools/random/expected    | 1 +
+ tests/interp/preview-tools/test.ngc           | 2 ++
+ 5 files changed, 16 insertions(+)
+
+diff --git a/lib/python/rs274/interpret.py b/lib/python/rs274/interpret.py
+index 14dabb9..1a65e0a 100644
+--- a/lib/python/rs274/interpret.py
++++ b/lib/python/rs274/interpret.py
+@@ -164,6 +164,11 @@ class StatMixin:
+         return self.spindle_tool
+ 
+     def change_tool(self, toolno):
++        self.set_tool_number(toolno)
++
++    def set_tool_number(self, toolno):
++        # M6, and M61 (which the interpreter reports here directly): task
++        # treats the table alike for both.
+         # a random changer puts the tool it unloads in the new tool's pocket
+         new = self.tools.get(toolno)
+         if self.random and new is not None and toolno != self.spindle_tool:
+diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
+index c0d776a..f016f57 100644
+--- a/src/emc/rs274ngc/gcodemodule.cc
++++ b/src/emc/rs274ngc/gcodemodule.cc
+@@ -570,6 +570,13 @@ void CHANGE_TOOL_NUMBER(int toolno) {
+     maybe_new_line();
+     if(parse_state.interp_error) return;
+     parse_state.tool_in_spindle = toolno;
++    // M61 changes no tool, so this is not change_tool(); a canon that keeps
++    // its own tool table may want to know which tool is in the spindle now
++    canon_guard([&]{
++        py::handle canon(parse_state.callback);
++        if(!py::hasattr(canon, "set_tool_number")) return;
++        canon.attr("set_tool_number")(toolno);
++    });
+ }
+ 
+ void RELOAD_TOOLDATA(void) {
+diff --git a/tests/interp/preview-tools/nonrandom/expected b/tests/interp/preview-tools/nonrandom/expected
+index 98a03e3..76c3cb0 100644
+--- a/tests/interp/preview-tools/nonrandom/expected
++++ b/tests/interp/preview-tools/nonrandom/expected
+@@ -13,3 +13,4 @@ T10 M6: tool=10.000000 pocket=3.000000 z=10.000000
+ T2: selected_pocket=10.000000
+   offset z=0.0394
+ M61 Q1: tool=1.000000 pocket=5.000000 z=1.000000 d=0.500000
++T10 after M61: selected_pocket=3.000000
+diff --git a/tests/interp/preview-tools/random/expected b/tests/interp/preview-tools/random/expected
+index 7f81fe0..02fb987 100644
+--- a/tests/interp/preview-tools/random/expected
++++ b/tests/interp/preview-tools/random/expected
+@@ -13,3 +13,4 @@ T10 M6: tool=10.000000 pocket=3.000000 z=10.000000
+ T2: selected_pocket=3.000000
+   offset z=0.0394
+ M61 Q1: tool=1.000000 pocket=10.000000 z=1.000000 d=0.500000
++T10 after M61: selected_pocket=10.000000
+diff --git a/tests/interp/preview-tools/test.ngc b/tests/interp/preview-tools/test.ngc
+index c686ef4..92b796c 100644
+--- a/tests/interp/preview-tools/test.ngc
++++ b/tests/interp/preview-tools/test.ngc
+@@ -16,4 +16,6 @@ T2
+ M61 Q1
+ G43
+ (debug,M61 Q1: tool=#<_current_tool> pocket=#<_current_pocket> z=#5403 d=#5410)
++T10
++(debug,T10 after M61: selected_pocket=#<_selected_pocket>)
+ M2

@@ -1,0 +1,505 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Wed, 11 Nov 2026 03:06:47 +0100
+Subject: [PATCH] status: the loaded tool's entry as stat.loaded_tool
+
+The GUIs took the loaded tool's data from stat.tool_table[0], which reads
+the tool mmap and relies on the spindle's entry being first. The status
+message has carried that entry all along, as toolTableCurrent, but nothing
+read it apart from tool_watch.
+
+Expose it as linuxcnc.stat.loaded_tool and use it in AXIS, gmoccapy,
+hal_glib, gremlin and the vismach millturn and 3axis-tutorial models. The
+two vismach models indexed the tool table with the tool number, which
+only gave the loaded tool when its number matched its position.
+
+halui takes the loaded tool's diameter from the status too. It no longer
+attaches the tool mmap or links libtooldata, and a loaded tool that is not
+in the tool table now gives a diameter of 0, where the pin kept its old
+value.
+
+toolTableCurrent was only written when something stored the spindle's
+entry. A reloaded tool table clears that entry without storing it, so
+with the loaded tool gone from the table the status kept the old tool's
+data. Task now copies the entry into the status after a tool change, a
+changed offset and a reload. The field is also part of the NML update, so
+it reaches a remote status reader, and it exists in the TOOL_NML build.
+
+(cherry picked from commit 7412d9db7349156617139395e5b246dcc39ed9b7)
+---
+ .../vismach/3axis-tutorial/3axis-tutorial     |  4 +-
+ .../sim/axis/vismach/millturn/millturngui.py  |  4 +-
+ docs/src/config/python-interface.adoc         | 13 +++--
+ lib/python/common/hal_glib.py                 |  2 +-
+ lib/python/qtvcp/widgets/fake_status.py       |  1 +
+ src/emc/nml_intf/emc.cc                       |  3 +-
+ src/emc/nml_intf/emc_nml.hh                   |  5 +-
+ src/emc/nml_intf/emcops.cc                    |  6 +--
+ src/emc/task/taskclass.cc                     | 17 ++++++-
+ src/emc/task/taskclass.hh                     |  1 +
+ src/emc/usr_intf/Submakefile                  |  2 +-
+ src/emc/usr_intf/axis/extensions/emcmodule.cc | 47 ++++++++++++-------
+ src/emc/usr_intf/axis/scripts/axis.py         |  2 +-
+ src/emc/usr_intf/gmoccapy/gmoccapy.py         |  2 +-
+ src/emc/usr_intf/gremlin/gremlin.py           |  6 +--
+ src/emc/usr_intf/gremlin/qt5_graphics.py      |  6 +--
+ src/emc/usr_intf/halui.cc                     | 32 +++----------
+ src/hal/user_comps/vismach/millturngui.py     |  4 +-
+ 18 files changed, 86 insertions(+), 71 deletions(-)
+
+diff --git a/configs/sim/axis/vismach/3axis-tutorial/3axis-tutorial b/configs/sim/axis/vismach/3axis-tutorial/3axis-tutorial
+index 1e349eb..e98aa82 100755
+--- a/configs/sim/axis/vismach/3axis-tutorial/3axis-tutorial
++++ b/configs/sim/axis/vismach/3axis-tutorial/3axis-tutorial
+@@ -53,13 +53,13 @@ class HalToolCylinder(CylinderZ):
+         # 2.7 does not have direct pin for diameter so this is workaround. commented out code is direct way to do it.
+         # s.poll() # 2.8 don't need this, comment out if using 2.8.
+         # get diameter and divide by 2 to get radius.
+-        # rad = ( s.tool_table[s.tool_in_spindle].diameter ) # 2.7 workaround
++        # rad = ( s.loaded_tool.diameter ) # 2.7 workaround
+         rad = ( self.comp["tooldiameter"] )  # 2.8 only
+         rad = rad / 2 # change to rad
+         # this instantly updates tool model but tooltip doesn't move till -
+         # tooltip, the drawing point will NOT move till g43h(tool number) is called, however.
+         # Tool will "crash" if h and tool length does not match.
+-        leng = s.tool_table[s.tool_in_spindle].zoffset 
++        leng = s.loaded_tool.zoffset
+         # Update tool length when g43h(toolnumber) is called, otherwise stays at 0 or previous size.
+         # commented out as I prefer machine to show actual tool size right away.
+         #leng = self.comp["toollength"]
+diff --git a/configs/sim/axis/vismach/millturn/millturngui.py b/configs/sim/axis/vismach/millturn/millturngui.py
+index bed3bd0..6345b16 100755
+--- a/configs/sim/axis/vismach/millturn/millturngui.py
++++ b/configs/sim/axis/vismach/millturn/millturngui.py
+@@ -57,7 +57,7 @@ class HalToolTriangle(TriangleXZ):
+         self.comp = c
+     def coords(self):
+         #print(self.comp["tooldiameter"])
+-        leng = s.tool_table[s.tool_in_spindle].zoffset
++        leng = s.loaded_tool.zoffset
+         x1 = leng
+         z1 = -self.comp["tool-x-offset"]
+         x2 = 1#self.comp["tool-x-offset"]+10
+@@ -95,7 +95,7 @@ class HalToolCylinder(CylinderZ):
+         # this instantly updates tool model but tooltip doesn't move till -
+         # tooltip, the drawing point will NOT move till g43h(tool number) is called, however.
+         # Tool will "crash" if h and tool length does not match.
+-        leng = s.tool_table[s.tool_in_spindle].zoffset
++        leng = s.loaded_tool.zoffset
+         # Update tool length when g43h(toolnumber) is called, otherwise stays at 0 or previous size.
+         # commented out as I prefer machine to show actual tool size right away.
+         #leng = self.comp["toollength"]
+diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
+index 25d5762..ae38034 100644
+--- a/docs/src/config/python-interface.adoc
++++ b/docs/src/config/python-interface.adoc
+@@ -242,6 +242,10 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+ *linear_units*:: '(returns float)' -
+   machine linear units per mm, reflects [TRAJ]LINEAR_UNITS INI value.
+ 
++*loaded_tool*:: '(returns tool_result)' -
++  the tool table entry of the tool in the spindle, with the same fields as an
++  entry of `tool_table`. The id is 0 or -1 if no tool is loaded.
++
+ *max_acceleration*:: '(returns float)' -
+   maximum  acceleration. Reflects [TRAJ]MAX_ACCELERATION.
+ 
+@@ -365,7 +369,8 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+   list of tool entries. Each entry is a sequence of the following fields:
+   id, xoffset, yoffset, zoffset, aoffset, boffset, coffset, uoffset, voffset,
+   woffset, diameter, frontangle, backangle, orientation. The id and orientation
+-  are integers and the rest are floats.
++  are integers and the rest are floats. For the tool in the spindle use
++  `loaded_tool`.
+ [source,python]
+ ----
+ #!/usr/bin/env python3
+@@ -373,9 +378,9 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+ import linuxcnc
+ s = linuxcnc.stat()
+ s.poll()
+-# to find the loaded tool information it is in tool table index 0
+-if s.tool_table[0].id != 0: # a tool is loaded
+-    print(s.tool_table[0].zoffset)
++# the loaded tool's entry
++if s.loaded_tool.id > 0: # a tool is loaded
++    print(s.loaded_tool.zoffset)
+ else:
+     print("No tool loaded.")
+ ----
+diff --git a/lib/python/common/hal_glib.py b/lib/python/common/hal_glib.py
+index 8e64a64..bb6036c 100644
+--- a/lib/python/common/hal_glib.py
++++ b/lib/python/common/hal_glib.py
+@@ -576,7 +576,7 @@ class _GStat(GObject.GObject):
+             mcodes = mcodes + ("%s "%i)
+             #active_mcodes.append("M%s "%i)
+         self.old['m-code'] = mcodes
+-        self.old['tool-info']  = self.stat.tool_table[0]
++        self.old['tool-info']  = self.stat.loaded_tool
+         settings = self.stat.settings
+         self.old['f-code'] = settings[1]
+         self.old['s-code'] = settings[2]
+diff --git a/lib/python/qtvcp/widgets/fake_status.py b/lib/python/qtvcp/widgets/fake_status.py
+index 648c2c5..8403fe7 100644
+--- a/lib/python/qtvcp/widgets/fake_status.py
++++ b/lib/python/qtvcp/widgets/fake_status.py
+@@ -163,6 +163,7 @@ class fakeStatus():
+ (54, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
+ (55, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0),
+ )
++        self.loaded_tool = self.tool_table[0]
+         self.velocity = 0.0
+ 
+     def poll(self):
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index 3809d6b..1b5d725 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -652,9 +652,8 @@ void EMC_TOOL_STAT::update(CMS * cms)
+ #ifdef TOOL_NML //{
+     for (int i_toolTable = 0; i_toolTable < CANON_POCKETS_MAX; i_toolTable++)
+ 	CANON_TOOL_TABLE_update(cms, &(toolTable[i_toolTable]));
+-#else //}{
+-    // noop
+ #endif //}
++    CANON_TOOL_TABLE_update(cms, &toolTableCurrent);
+ }
+ 
+ /*
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index d31f9a5..d783e33 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -1715,9 +1715,10 @@ class EMC_TOOL_STAT:public EMC_TOOL_STAT_MSG {
+     int toolFromPocket;     // tool was loaded from this pocket
+ #ifdef TOOL_NML //{
+     CANON_TOOL_TABLE toolTable[CANON_POCKETS_MAX];
+-#else //}{
+-    CANON_TOOL_TABLE toolTableCurrent; //current tool data
+ #endif //}
++    // The tool table entry of the spindle (tool table index 0): the loaded
++    // tool's data. Task keeps it current.
++    CANON_TOOL_TABLE toolTableCurrent;
+ 
+ };
+ 
+diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
+index 2be2c1b..6253805 100644
+--- a/src/emc/nml_intf/emcops.cc
++++ b/src/emc/nml_intf/emcops.cc
+@@ -172,10 +172,8 @@ EMC_TOOL_STAT::EMC_TOOL_STAT()
+   : EMC_TOOL_STAT_MSG(EMC_TOOL_STAT_TYPE, sizeof(EMC_TOOL_STAT)),
+     pocketPrepped(0), // idx
+     toolInSpindle(0), // toolno
+-    toolFromPocket(0) // tool_from_pocket
+-#ifndef TOOL_NML // {
+-    , toolTableCurrent CANON_TOOL_TABLE_INIT
+-#endif
++    toolFromPocket(0), // tool_from_pocket
++    toolTableCurrent CANON_TOOL_TABLE_INIT
+ {
+ #ifdef TOOL_NML //{
+     const struct CANON_TOOL_TABLE tdata = CANON_TOOL_TABLE_INIT;
+diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
+index 449ef4b..607e6b7 100644
+--- a/src/emc/task/taskclass.cc
++++ b/src/emc/task/taskclass.cc
+@@ -224,7 +224,8 @@ Task::Task(EMC_IO_STAT & emcioStatus_in) :
+         emcioStatus.tool.toolInSpindle = tdata.toolno;
+     } else {
+         emcioStatus.tool.toolInSpindle = 0;
+-    }    
++    }
++    update_current_tool();
+ };
+ 
+ 
+@@ -355,8 +356,19 @@ void Task::load_tool(int idx) {
+         if (tooldata_get(&temp,0) != IDX_OK) { UNEXPECTED_MSG; }
+         if (tooldata_db_notify(SPINDLE_LOAD,temp.toolno,0,temp)) { UNEXPECTED_MSG; }
+     }
++    update_current_tool();
+ } // load_tool()
+ 
++// Status carries the spindle's tool table entry. Call this after anything
++// that may have changed it: a tool change, a changed offset, and a reloaded
++// tool table, which clears the entry without loading a tool again when the
++// loaded tool is no longer in the table.
++void Task::update_current_tool() {
++    if (tooldata_get(&emcioStatus.tool.toolTableCurrent,0) != IDX_OK) {
++        UNEXPECTED_MSG;
++    }
++}
++
+ void Task::reload_tool_number(int toolno) {
+     CANON_TOOL_TABLE tdata;
+     if(random_toolchanger) return; // doesn't need special handling here
+@@ -377,6 +389,7 @@ int Task::emcIoInit()//EMC_TOOL_INIT
+ {
+     tooldata_load(tooltable_filename);
+     reload_tool_number(emcioStatus.tool.toolInSpindle);
++    update_current_tool();
+ 
+     if (0 != iniTool(emc_inifile)) {
+ 	return -1;
+@@ -548,6 +561,7 @@ int Task::emcToolLoadToolTable(const char *file)//EMC_TOOL_LOAD_TOOL_TABLE_TYPE
+     if(!strlen(file)) file = tooltable_filename;//use filename from ini if none is provided
+     tooldata_load(file);
+     reload_tool_number(emcioStatus.tool.toolInSpindle);
++    update_current_tool();
+     return 0;
+ }
+ 
+@@ -581,6 +595,7 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset, double di
+     if (tooldata_put(tdata,idx) != IDX_OK) {
+         UNEXPECTED_MSG;
+     }
++    update_current_tool();
+     if (0 != tooldata_save(tooltable_filename)) {
+         emcioStatus.status = RCS_STATUS::ERROR;
+     }
+diff --git a/src/emc/task/taskclass.hh b/src/emc/task/taskclass.hh
+index 8f3123c..272ac23 100644
+--- a/src/emc/task/taskclass.hh
++++ b/src/emc/task/taskclass.hh
+@@ -77,6 +77,7 @@ public:
+     int iocontrol_hal_init(void);
+     void reload_tool_number(int toolno);
+     void load_tool(int idx);
++    void update_current_tool();
+     void run();
+     int read_tool_inputs(void);
+     void hal_init_pins(void);
+diff --git a/src/emc/usr_intf/Submakefile b/src/emc/usr_intf/Submakefile
+index cb99070..2c4ffee 100644
+--- a/src/emc/usr_intf/Submakefile
++++ b/src/emc/usr_intf/Submakefile
+@@ -42,7 +42,7 @@ TARGETS += ../bin/schedrmt
+ 	$(Q)$(CXX) -o $@ $(ULFLAGS) $^ -lfmt $(LDFLAGS)
+ TARGETS += ../bin/linuxcnclcd
+ 
+-../bin/halui: $(call TOOBJS, $(HALUISRCS)) ../lib/liblinuxcnc.a ../lib/liblinuxcncini.so.1 ../lib/libnml.so.0 ../lib/liblinuxcnchal.so.0 ../lib/libtooldata.so.0
++../bin/halui: $(call TOOBJS, $(HALUISRCS)) ../lib/liblinuxcnc.a ../lib/liblinuxcncini.so.1 ../lib/libnml.so.0 ../lib/liblinuxcnchal.so.0
+ 	$(ECHO) Linking $(notdir $@)
+ 	$(Q)$(CXX) $(CXXFLAGS) -o $@ $(ULFLAGS) $^ $(LDFLAGS)
+ TARGETS += ../bin/halui
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index 8bdd4d3..9f7ec94 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -1078,7 +1078,7 @@ static PyObject *toolinfo(pyStatChannel * /*s*/, PyObject *o) {
+     **     linuxcnc.stat.tool_table[idx]
+     */
+     if (toolno == 0) {
+-        PyErr_Format(PyExc_ValueError,"toolinfo: for tool in spindle: use linuxnc.stat.tool_table[0]");
++        PyErr_Format(PyExc_ValueError,"toolinfo: for tool in spindle: use linuxcnc.stat.loaded_tool");
+         return NULL;
+     }
+ #endif
+@@ -1481,6 +1481,31 @@ static PyStructSequence_Desc tool_result_desc = {
+ 
+ static PyTypeObject ToolResultType;
+ 
++static PyObject *tool_result(const CANON_TOOL_TABLE &t) {
++    PyObject *tool = PyStructSequence_New(&ToolResultType);
++    PyStructSequence_SET_ITEM(tool,  0, PyLong_FromLong(t.toolno));
++    PyStructSequence_SET_ITEM(tool,  1, PyFloat_FromDouble(t.offset.tran.x));
++    PyStructSequence_SET_ITEM(tool,  2, PyFloat_FromDouble(t.offset.tran.y));
++    PyStructSequence_SET_ITEM(tool,  3, PyFloat_FromDouble(t.offset.tran.z));
++    PyStructSequence_SET_ITEM(tool,  4, PyFloat_FromDouble(t.offset.a));
++    PyStructSequence_SET_ITEM(tool,  5, PyFloat_FromDouble(t.offset.b));
++    PyStructSequence_SET_ITEM(tool,  6, PyFloat_FromDouble(t.offset.c));
++    PyStructSequence_SET_ITEM(tool,  7, PyFloat_FromDouble(t.offset.u));
++    PyStructSequence_SET_ITEM(tool,  8, PyFloat_FromDouble(t.offset.v));
++    PyStructSequence_SET_ITEM(tool,  9, PyFloat_FromDouble(t.offset.w));
++    PyStructSequence_SET_ITEM(tool, 10, PyFloat_FromDouble(t.diameter));
++    PyStructSequence_SET_ITEM(tool, 11, PyFloat_FromDouble(t.frontangle));
++    PyStructSequence_SET_ITEM(tool, 12, PyFloat_FromDouble(t.backangle));
++    PyStructSequence_SET_ITEM(tool, 13, PyLong_FromLong(t.orientation));
++    return tool;
++}
++
++// The spindle's tool table entry, the loaded tool's data. It comes with the
++// status message, unlike tool_table.
++static PyObject *Stat_loaded_tool(pyStatChannel *s, void *) {
++    return tool_result(s->status.io.tool.toolTableCurrent);
++}
++
+ static PyObject *Stat_tool_table(pyStatChannel * /*s*/, void *) {
+     PyObject *res;
+     int j = 0;
+@@ -1498,22 +1523,7 @@ static PyObject *Stat_tool_table(pyStatChannel * /*s*/, void *) {
+         if (tooldata_get(&tdata,idx) != IDX_OK) {
+             fprintf(stderr,"UNEXPECTED idx %s %d\n",__FILE__,__LINE__);
+         }
+-        struct CANON_TOOL_TABLE &t = tdata;
+-        PyObject *tool = PyStructSequence_New(&ToolResultType);
+-        PyStructSequence_SET_ITEM(tool,  0, PyLong_FromLong(t.toolno));
+-        PyStructSequence_SET_ITEM(tool,  1, PyFloat_FromDouble(t.offset.tran.x));
+-        PyStructSequence_SET_ITEM(tool,  2, PyFloat_FromDouble(t.offset.tran.y));
+-        PyStructSequence_SET_ITEM(tool,  3, PyFloat_FromDouble(t.offset.tran.z));
+-        PyStructSequence_SET_ITEM(tool,  4, PyFloat_FromDouble(t.offset.a));
+-        PyStructSequence_SET_ITEM(tool,  5, PyFloat_FromDouble(t.offset.b));
+-        PyStructSequence_SET_ITEM(tool,  6, PyFloat_FromDouble(t.offset.c));
+-        PyStructSequence_SET_ITEM(tool,  7, PyFloat_FromDouble(t.offset.u));
+-        PyStructSequence_SET_ITEM(tool,  8, PyFloat_FromDouble(t.offset.v));
+-        PyStructSequence_SET_ITEM(tool,  9, PyFloat_FromDouble(t.offset.w));
+-        PyStructSequence_SET_ITEM(tool, 10, PyFloat_FromDouble(t.diameter));
+-        PyStructSequence_SET_ITEM(tool, 11, PyFloat_FromDouble(t.frontangle));
+-        PyStructSequence_SET_ITEM(tool, 12, PyFloat_FromDouble(t.backangle));
+-        PyStructSequence_SET_ITEM(tool, 13, PyLong_FromLong(t.orientation));
++        PyObject *tool = tool_result(tdata);
+         PyTuple_SetItem(res, j, tool);
+         j++;
+     }
+@@ -1593,6 +1603,9 @@ static PyGetSetDef Stat_getsetlist[] = {
+         "feed rate, spindle speed, and G64 blend and naive CAM tolerances.", NULL
+     },
+     {(char*)"tool_offset", (getter)Stat_tool_offset, NULL, NULL, NULL},
++    {(char*)"loaded_tool", (getter)Stat_loaded_tool, (setter)NULL,
++        (char*)"The tool table entry of the tool in the spindle, like an entry of tool_table.", NULL
++    },
+     {(char*)"tool_table", (getter)Stat_tool_table, (setter)NULL,
+         (char*)"The tooltable, expressed as a list of tools.  Each tool is a dict with the\n"
+         "tool id (tool number), diameter, offsets, etc.", NULL
+diff --git a/src/emc/usr_intf/axis/scripts/axis.py b/src/emc/usr_intf/axis/scripts/axis.py
+index 9365254..bddd384 100755
+--- a/src/emc/usr_intf/axis/scripts/axis.py
++++ b/src/emc/usr_intf/axis/scripts/axis.py
+@@ -972,7 +972,7 @@ class LivePlotter:
+                 break
+         vupdate(vars.on_any_limit, on_any_limit)
+         global current_tool
+-        current_tool = self.stat.tool_table[0]
++        current_tool = self.stat.loaded_tool
+         if current_tool:
+             tool_data = {'tool': current_tool[0], 'zo': current_tool[3], 'xo': current_tool[1], 'dia': current_tool[10]}
+         if current_tool is None:
+diff --git a/src/emc/usr_intf/gmoccapy/gmoccapy.py b/src/emc/usr_intf/gmoccapy/gmoccapy.py
+index d90d99f..13fbf23 100644
+--- a/src/emc/usr_intf/gmoccapy/gmoccapy.py
++++ b/src/emc/usr_intf/gmoccapy/gmoccapy.py
+@@ -4888,7 +4888,7 @@ class gmoccapy(object):
+                 if not result: # user says no, he want to save
+                     return
+             # check if offset values for current tool have been changed
+-            tt = self.stat.tool_table[0]
++            tt = self.stat.loaded_tool
+             new_offset = (tt.xoffset, tt.yoffset, tt.zoffset,
+                           tt.aoffset, tt.boffset, tt.coffset,
+                           tt.uoffset, tt.voffset, tt.woffset)
+diff --git a/src/emc/usr_intf/gremlin/gremlin.py b/src/emc/usr_intf/gremlin/gremlin.py
+index 15943a6..4b23f24 100755
+--- a/src/emc/usr_intf/gremlin/gremlin.py
++++ b/src/emc/usr_intf/gremlin/gremlin.py
+@@ -504,9 +504,9 @@ class Gremlin(Gtk.GLArea,rs274.glcanon.GlCanonDraw,glnav.GlNavBase):
+     def is_lathe(self): return self.lathe_option
+     def is_foam(self): return self.foam_option
+     def get_current_tool(self):
+-        for i in self.stat.tool_table:
+-            if i[0] == self.stat.tool_in_spindle:
+-                return i
++        tool = self.stat.loaded_tool
++        if tool[0] == self.stat.tool_in_spindle:
++            return tool
+     def get_highlight_line(self): return self.highlight_line
+ 
+     def get_a_axis_wrapped(self): return self.a_axis_wrapped
+diff --git a/src/emc/usr_intf/gremlin/qt5_graphics.py b/src/emc/usr_intf/gremlin/qt5_graphics.py
+index 9ba60b8..e43febc 100644
+--- a/src/emc/usr_intf/gremlin/qt5_graphics.py
++++ b/src/emc/usr_intf/gremlin/qt5_graphics.py
+@@ -685,9 +685,9 @@ class Lcnc_3dGraphics(QOpenGLWidget,  glcanon.GlCanonDraw, glnav.GlNavBase):
+     def is_lathe(self): return self.lathe_option
+     def is_foam(self): return self.foam_option
+     def get_current_tool(self):
+-        for i in self.stat.tool_table:
+-            if i[0] == self.stat.tool_in_spindle:
+-                return i
++        tool = self.stat.loaded_tool
++        if tool[0] == self.stat.tool_in_spindle:
++            return tool
+     def get_highlight_line(self): return self.highlight_line
+     def get_a_axis_wrapped(self): return self.a_axis_wrapped
+     def get_b_axis_wrapped(self): return self.b_axis_wrapped
+diff --git a/src/emc/usr_intf/halui.cc b/src/emc/usr_intf/halui.cc
+index 1d0cb6e..87784de 100644
+--- a/src/emc/usr_intf/halui.cc
++++ b/src/emc/usr_intf/halui.cc
+@@ -37,7 +37,6 @@
+ #include "libnml/nml/nml_oi.hh"
+ #include "libnml/os_intf/timer.hh"
+ #include <rtapi_string.h>
+-#include "tooldata/tooldata.hh"
+ #include "mapini.hh"
+ #include "unitenum.hh"
+ 
+@@ -1991,24 +1990,14 @@ static void modify_hal_pins()
+     hal_set_real(halui_data->tool_length_offset_v, emcStatus->task.toolOffset.v);
+     hal_set_real(halui_data->tool_length_offset_w, emcStatus->task.toolOffset.w);
+ 
+-    if (emcStatus->io.tool.toolInSpindle == 0) {
+-        hal_set_real(halui_data->tool_diameter, 0.0);
++    // the loaded tool's entry comes with the status
++    const CANON_TOOL_TABLE &loaded = emcStatus->io.tool.toolTableCurrent;
++    if (emcStatus->io.tool.toolInSpindle != 0
++        && loaded.toolno == emcStatus->io.tool.toolInSpindle) {
++        hal_set_real(halui_data->tool_diameter, loaded.diameter);
+     } else {
+-        int idx;
+-        for (idx = 0; idx <= tooldata_last_index_get(); idx ++) { // note <=
+-            CANON_TOOL_TABLE tdata;
+-            if (tooldata_get(&tdata,idx) != IDX_OK) {
+-                fprintf(stderr,"UNEXPECTED idx %s %d\n",__FILE__,__LINE__);
+-            }
+-            if (tdata.toolno == emcStatus->io.tool.toolInSpindle) {
+-                hal_set_real(halui_data->tool_diameter, tdata.diameter);
+-                break;
+-            }
+-        }
+-        if (idx == CANON_POCKETS_MAX) {
+-            // didn't find the tool
+-            hal_set_real(halui_data->tool_diameter, 0.0);
+-        }
++        // no tool, or the tool is not in the tool table
++        hal_set_real(halui_data->tool_diameter, 0.0);
+     }
+ 
+     for (spindle = 0; spindle < num_spindles; spindle++){
+@@ -2132,13 +2121,6 @@ int main(int argc, char *argv[])
+ 	exit(1);
+     }
+ 
+-#ifdef TOOL_NML //{
+-    //fprintf(stderr,"%8d HALUI REGISTER %p\n",getpid(),
+-    tool_nml_register((CANON_TOOL_TABLE*)&emcStatus->io.tool.toolTable);
+-#else //}{
+-    tool_mmap_user();
+-#endif //}
+-
+     // get current serial number, and save it for restoring when we quit
+     // so as not to interfere with real operator interface
+     updateStatus();
+diff --git a/src/hal/user_comps/vismach/millturngui.py b/src/hal/user_comps/vismach/millturngui.py
+index a376035..481ca17 100755
+--- a/src/hal/user_comps/vismach/millturngui.py
++++ b/src/hal/user_comps/vismach/millturngui.py
+@@ -90,7 +90,7 @@ class HalToolTriangle(TriangleXZ):
+         self.comp = c
+     def coords(self):
+         #print(self.comp["tooldiameter"])
+-        leng = s.tool_table[s.tool_in_spindle].zoffset
++        leng = s.loaded_tool.zoffset
+         x1 = leng
+         z1 = -self.comp["tool-x-offset"]
+         x2 = 1#self.comp["tool-x-offset"]+10
+@@ -128,7 +128,7 @@ class HalToolCylinder(CylinderZ):
+         # this instantly updates tool model but tooltip doesn't move till -
+         # tooltip, the drawing point will NOT move till g43h(tool number) is called, however.
+         # Tool will "crash" if h and tool length does not match.
+-        leng = s.tool_table[s.tool_in_spindle].zoffset
++        leng = s.loaded_tool.zoffset
+         # Update tool length when g43h(toolnumber) is called, otherwise stays at 0 or previous size.
+         # commented out as I prefer machine to show actual tool size right away.
+         #leng = self.comp["toollength"]

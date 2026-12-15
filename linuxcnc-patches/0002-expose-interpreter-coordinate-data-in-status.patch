@@ -12,10 +12,10 @@ Subject: [PATCH] emc: expose interpreter coordinate data in status
  5 files changed, 88 insertions(+)
 
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 299418c..ec54d4e 100644
+index 10a9058..d966c7e 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
-@@ -1417,8 +1417,14 @@ void EMC_TASK_STAT::update(CMS * cms)
+@@ -1419,8 +1419,14 @@ void EMC_TASK_STAT::update(CMS * cms)
      cms->update(ini_filename, LINELEN);
      EmcPose_update(cms, &g5x_offset);
      cms->update(g5x_index);
@@ -31,10 +31,10 @@ index 299418c..ec54d4e 100644
      cms->update(activeGCodes, ACTIVE_G_CODES);
      cms->update(activeMCodes, ACTIVE_M_CODES);
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index 9e1d4d0..3d8c617 100644
+index beb0653..875452b 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -1538,8 +1538,12 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
+@@ -1540,8 +1540,12 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
      char ini_filename[LINELEN];
      EmcPose g5x_offset;		// in user units, currently active
      int g5x_index;              // index of active g5x system
@@ -48,7 +48,7 @@ index 9e1d4d0..3d8c617 100644
      int activeGCodes[ACTIVE_G_CODES];
      int activeMCodes[ACTIVE_M_CODES];
 diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
-index 4fd5564..ed6a962 100644
+index 1059f3c..5161e0c 100644
 --- a/src/emc/nml_intf/emcops.cc
 +++ b/src/emc/nml_intf/emcops.cc
 @@ -150,8 +150,12 @@ EMC_TASK_STAT::EMC_TASK_STAT()
@@ -116,10 +116,10 @@ index 8ab3f56..7620a30 100644
      stat->taskbeat = task_beat;
  
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-index 1d2ab2f..d242bd5 100644
+index 3e98168..6a67588 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
 +++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-@@ -1267,6 +1267,26 @@ static PyObject *Stat_g5x_offset(pyStatChannel *s, void *) {
+@@ -1281,6 +1281,26 @@ static PyObject *Stat_g5x_offset(pyStatChannel *s, void *) {
      return pose(s->status.task.g5x_offset);
  }
  
@@ -146,7 +146,7 @@ index 1d2ab2f..d242bd5 100644
  static PyObject *Stat_g92_offset(pyStatChannel *s, void *) {
      return pose(s->status.task.g92_offset);
  }
-@@ -1576,8 +1596,22 @@ static PyGetSetDef Stat_getsetlist[] = {
+@@ -1599,8 +1619,22 @@ static PyGetSetDef Stat_getsetlist[] = {
      {(char*)"mcodes", (getter)Stat_activemcodes, NULL, NULL, NULL},
      {(char*)"misc_error", (getter)Stat_misc_error, NULL, NULL, NULL},
      {(char*)"g5x_offset", (getter)Stat_g5x_offset, NULL, NULL, NULL},

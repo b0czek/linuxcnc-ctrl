@@ -19,6 +19,12 @@ line; every patch file must be listed. The patches are applied to LinuxCNC as a
 linear history with one commit per patch. Changing the baseline means rebasing
 and validating the whole series.
 
+Upstream commits the series needs before the baseline reaches them are
+backported as `upstream-<commit>-<subject>.patch`, unchanged apart from
+mechanical conflict resolution, with the upstream author and the
+`(cherry picked from commit ...)` trailer. They come first in `series`, in
+upstream merge order, and are deleted when the baseline includes them.
+
 ## Continuous integration
 
 Changes under `linuxcnc-patches/` or `linuxcnc-tests/` run the
@@ -79,9 +85,11 @@ commits to existing patch files by subject, so a patch keeps its filename when
 it is edited, moved or has patches inserted before it; a patch whose subject
 changed keeps its file when it is the only unmatched one. It names new patches
 from their subjects, writes `series` in commit order, replays the generated
-series before replacing any file, and refuses to remove patches implicitly.
+series before replacing any file, and refuses to remove patches implicitly. A
+new commit made with `git cherry-pick -x` is named as an upstream backport.
 
-Patch numbers are permanent identifiers, not positions:
+Patch numbers are permanent identifiers, not positions. Upstream backports
+take no number:
 
 - A patch keeps its number for its whole life; the series is never renumbered.
   Its place in the series is set by `series` alone, so a patch can be inserted
@@ -96,6 +104,15 @@ Patch numbers are permanent identifiers, not positions:
 ## Patch inventory
 
 In series order.
+
+### Upstream backports
+
+Upstream LinuxCNC's tool table rework for `v2.10.0-pre3`: pull
+requests #4814, #4827, #4826, #4828, #4824 and #4830, with the tool mmap fixes
+of #4658, #4768 and #4976. Task keeps the tool table by tool number in
+`ToolTable` and exports it to the tool mmap whole; the interpreter, canon,
+`iocontrol` and status address tools by number, and pocket fields hold pocket
+numbers. Python status adds `loaded_tool`.
 
 ### 0001 — Export spindle speed feedback through spindle status
 
@@ -184,26 +201,10 @@ as a whole.
 
 Tests: `rtmod-path`.
 
-### 0007 — Native automatic tool wear offsets
+### ~~0007 — Native automatic tool wear offsets~~
 
-Adds a nine-axis `wear_offset` to every tool, stored in the tool table as
-`WX`–`WW`. `G10 L3` edits wear per axis; `G43`, M6 and M61 apply geometry plus
-wear, and the offset changes together with the tool, so an abort never leaves
-one tool's offset with another tool loaded.
-
-Interface:
-
-- Parameters `#5430`–`#5438` (stored wear), `#5401`–`#5409` (stored geometry),
-  `#5081`–`#5089` (applied offset)
-- Python tool status and the interpreter's Python tool object
-- Protobuf `ToolEntry.wearOffset`
-
-Tool-table lines are limited to 510 characters. A longer line is refused
-instead of being cut, and such a table is never saved over. A `G10`, M6 or M61
-whose tool-table save fails is reported and aborts the program.
-
-Tests: `interp/tool-wear`, `interp/tool-line-length`, `tool-wear-abort`,
-`tool-wear-restart`, `tool-wear-task`, `tool-line-length-save`.
+Removed with the backport of upstream's tool table rework, which replaced the
+code it changed. Wear returns on upstream's `ToolTable` with the tool database.
 
 ### 0008 — Tapered G76 drive lines and alternating infeed
 
@@ -243,21 +244,11 @@ the paused flags go true once motion reaches the stop point.
 Tests: `resumable-stop/general`, `resumable-stop/threading`,
 `resumable-stop/g76-step`.
 
-### 0012 — LinuxCNC-owned transactional tool CRUD
+### ~~0012 — LinuxCNC-owned transactional tool CRUD~~
 
-Adds NML commands to update part of a tool and to delete a tool. Task
-validates the request against the changer, saves the table atomically
-(fsync and rename, following symlinks) and only then publishes it. Random
-changers address pockets directly.
-
-- Requires a file-backed `[EMCIO]TOOL_TABLE`; `[EMCIO]DB_PROGRAM` is refused
-  at startup, so upstream's `tests/tooldb` is skipped.
-- A table with an invalid line does not load. Until a table loads, nothing
-  saves over the file. A failed reload keeps the current table.
-- A save is refused if the file changed since it was last loaded or saved.
-- A refused edit or load fails only that command, with a reason.
-
-Tests: `tool-table-load`, `tool-crud-refusal`.
+Removed with the backport of upstream's tool table rework, which replaced the
+code it changed. Tool update and delete return on upstream's `ToolTable` with
+the tool database.
 
 ### 0013 — Composable executor standard glue
 

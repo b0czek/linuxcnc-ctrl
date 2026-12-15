@@ -1,0 +1,1517 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Sun, 8 Nov 2026 22:36:53 +0100
+Subject: [PATCH] interp: current_pocket/selected_pocket report the tool
+ table's pocket
+
+On a non-random tool changer, Python's self.current_pocket and
+self.selected_pocket returned the tool's position in the tool table,
+while #<_current_pocket> and #<_selected_pocket> returned its pocket
+number. Both now come from one helper and give the pocket number; a
+Python assignment takes a pocket number and is resolved back to the
+selected or loaded tool.
+
+The named parameters read tool_table[-1] when nothing was selected.
+
+stdglue mixed the two up: its T remap stored a pocket number where the
+interpreter keeps an index, and its M61 remap passed a pocket number to
+CHANGE_TOOL_NUMBER, which loaded the wrong tool (or none) when a tool's
+pocket differed from its position in the table. It also set
+tool_change_flag instead of toolchange_flag, so G43 after a remapped
+M61 kept the old tool's offset. T0 through the remap now unloads on a
+non-random changer, as the builtin does. Woodpecker's copy called
+CHANGE_TOOL() with an argument it does not take.
+
+tests/tool-info/pocket-numbers drives T, M6, M61, G10 L1 and G43 on
+random and non-random changers, builtin and remapped, and checks that
+Python and the named parameters agree and the right tool is loaded.
+
+Fixes #970
+
+(cherry picked from commit 320a91e5d7aa8fadbd36b2683b837f09a85e14b1)
+---
+ configs/sim/gmoccapy/python/stdglue.py        |  21 ++--
+ configs/sim/woodpecker/python/stdglue.py      |  37 +++---
+ docs/src/code/code-notes.adoc                 |   3 +-
+ docs/src/gcode/overview.adoc                  |   7 +-
+ .../getting-started/updating-linuxcnc.adoc    |  12 ++
+ docs/src/remap/remap.adoc                     |  18 +--
+ nc_files/remap_lib/python-stdglue/stdglue.py  |  31 +++--
+ src/emc/rs274ngc/interp_find.cc               |  71 +++++++++++-
+ src/emc/rs274ngc/interp_namedparams.cc        |  23 +---
+ src/emc/rs274ngc/interpmodule.cc              |  32 ++++--
+ src/emc/rs274ngc/rs274ngc_interp.hh           |   5 +
+ .../pncconf/gmoccapy/python/stdglue.py        |  21 ++--
+ tests/tool-info/pocket-numbers/.gitignore     |   4 +
+ .../pocket-numbers/nonrandom-builtin/expected |  66 +++++++++++
+ .../pocket-numbers/nonrandom-builtin/test.ini |  70 ++++++++++++
+ .../pocket-numbers/nonrandom-builtin/test.sh  |   8 ++
+ .../pocket-numbers/nonrandom-remap/expected   |  78 +++++++++++++
+ .../pocket-numbers/nonrandom-remap/test.ini   |  72 ++++++++++++
+ .../pocket-numbers/nonrandom-remap/test.sh    |   8 ++
+ .../pocket-numbers/random-builtin/expected    |  46 ++++++++
+ .../pocket-numbers/random-builtin/test.ini    |  70 ++++++++++++
+ .../pocket-numbers/random-builtin/test.sh     |   8 ++
+ .../pocket-numbers/random-remap/expected      |  53 +++++++++
+ .../pocket-numbers/random-remap/test.ini      |  72 ++++++++++++
+ .../pocket-numbers/random-remap/test.sh       |   8 ++
+ .../pocket-numbers/shared/pocket.hal          |  11 ++
+ .../pocket-numbers/shared/pockets.tbl         |   4 +
+ .../pocket-numbers/shared/python/oword.py     |  12 ++
+ .../pocket-numbers/shared/python/remap.py     |   1 +
+ .../pocket-numbers/shared/python/toplevel.py  |   2 +
+ .../pocket-numbers/shared/subs/change.ngc     |   4 +
+ .../pocket-numbers/shared/subs/prepare.ngc    |   4 +
+ .../pocket-numbers/shared/subs/settool.ngc    |   4 +
+ .../pocket-numbers/shared/test-ui.py          | 108 ++++++++++++++++++
+ 34 files changed, 910 insertions(+), 84 deletions(-)
+ create mode 100644 tests/tool-info/pocket-numbers/.gitignore
+ create mode 100644 tests/tool-info/pocket-numbers/nonrandom-builtin/expected
+ create mode 100644 tests/tool-info/pocket-numbers/nonrandom-builtin/test.ini
+ create mode 100755 tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh
+ create mode 100644 tests/tool-info/pocket-numbers/nonrandom-remap/expected
+ create mode 100644 tests/tool-info/pocket-numbers/nonrandom-remap/test.ini
+ create mode 100755 tests/tool-info/pocket-numbers/nonrandom-remap/test.sh
+ create mode 100644 tests/tool-info/pocket-numbers/random-builtin/expected
+ create mode 100644 tests/tool-info/pocket-numbers/random-builtin/test.ini
+ create mode 100755 tests/tool-info/pocket-numbers/random-builtin/test.sh
+ create mode 100644 tests/tool-info/pocket-numbers/random-remap/expected
+ create mode 100644 tests/tool-info/pocket-numbers/random-remap/test.ini
+ create mode 100755 tests/tool-info/pocket-numbers/random-remap/test.sh
+ create mode 100644 tests/tool-info/pocket-numbers/shared/pocket.hal
+ create mode 100644 tests/tool-info/pocket-numbers/shared/pockets.tbl
+ create mode 100644 tests/tool-info/pocket-numbers/shared/python/oword.py
+ create mode 100644 tests/tool-info/pocket-numbers/shared/python/remap.py
+ create mode 100644 tests/tool-info/pocket-numbers/shared/python/toplevel.py
+ create mode 100644 tests/tool-info/pocket-numbers/shared/subs/change.ngc
+ create mode 100644 tests/tool-info/pocket-numbers/shared/subs/prepare.ngc
+ create mode 100644 tests/tool-info/pocket-numbers/shared/subs/settool.ngc
+ create mode 100755 tests/tool-info/pocket-numbers/shared/test-ui.py
+
+diff --git a/configs/sim/gmoccapy/python/stdglue.py b/configs/sim/gmoccapy/python/stdglue.py
+index 140fc16..e1e4d07 100644
+--- a/configs/sim/gmoccapy/python/stdglue.py
++++ b/configs/sim/gmoccapy/python/stdglue.py
+@@ -1,7 +1,9 @@
+ #NOTE:
+-#     The legacy names *selected_pocket* and *current_pocket* actually reference
+-#     a sequential tooldata index for tool items loaded from a tool
+-#     table ([EMCIO]TOOL_TABLE) or via a tooldata database ([EMCIO]DB_PROGRAM)
++#     *selected_pocket* and *current_pocket* are the pocket numbers the tool
++#     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
++#     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
++#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
++#     self.find_tool_index(toolno) returns.
+ 
+ #   This is a component of LinuxCNC
+ #   Copyright 2014 Norbert Schechner <nieson@web.de>
+@@ -85,11 +87,16 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                self.current_tool = int(self.params["tool"])
++                tool = int(self.params["tool"])
++                (status, index) = self.find_tool_index(tool)
++                if status != INTERP_OK:
++                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
++                    return status
++                self.current_tool = tool
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(self.current_pocket)
++                emccanon.CHANGE_TOOL_NUMBER(index)
+                 # cause a sync()
+-                self.tool_change_flag = True
++                self.toolchange_flag = True
+                 self.set_tool_parameters()
+             else:
+                 self.set_errormsg("M61 aborted (return code %.1f)" % (self.return_value))
+@@ -117,7 +124,7 @@ def change_prolog(self, **words):
+             return INTERP_ERROR
+         self.params["tool_in_spindle"] = self.current_tool
+         self.params["selected_tool"] = self.selected_tool
+-        self.params["current_pocket"] = self.current_pocket # this is probably nonsense
++        self.params["current_pocket"] = self.current_pocket
+         self.params["selected_pocket"] = self.selected_pocket
+         return INTERP_OK
+ 
+diff --git a/configs/sim/woodpecker/python/stdglue.py b/configs/sim/woodpecker/python/stdglue.py
+index 12cf833..7c886ab 100644
+--- a/configs/sim/woodpecker/python/stdglue.py
++++ b/configs/sim/woodpecker/python/stdglue.py
+@@ -1,7 +1,9 @@
+ #NOTE:
+-#     The legacy names *selected_pocket* and *current_pocket* actually reference
+-#     a sequential tooldata index for tool items loaded from a tool
+-#     table ([EMCIO]TOOL_TABLE) or via a tooldata database ([EMCIO]DB_PROGRAM)
++#     *selected_pocket* and *current_pocket* are the pocket numbers the tool
++#     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
++#     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
++#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
++#     self.find_tool_index(toolno) returns.
+ 
+ # stdglue - canned prolog and epilog functions for the remappable builtin codes (T,M6,M61,S,F)
+ #
+@@ -121,13 +123,14 @@ def prepare_prolog(self,**words):
+             self.set_errormsg("T requires a tool number")
+             return INTERP_ERROR
+         tool  = cblock.t_number
+-        if tool:
++        if tool or not self.random_toolchanger:
++            # a non-random changer's T0 - tool unload - is pocket 0
+             (status, pocket) = self.find_tool_pocket(tool)
+             if status != INTERP_OK:
+                 self.set_errormsg("T%d: pocket not found" % (tool))
+                 return status
+         else:
+-            pocket = -1 # this is a T0 - tool unload
++            pocket = -1 # T0 on a random changer
+         self.params["tool"] = tool
+         self.params["pocket"] = pocket
+         return INTERP_OK
+@@ -197,7 +200,7 @@ def change_epilog(self, **words):
+             if self.return_value > 0.0:
+                 # commit change
+                 self.selected_pocket =  int(self.params["selected_pocket"])
+-                emccanon.CHANGE_TOOL(self.selected_pocket)
++                emccanon.CHANGE_TOOL()
+                 self.current_pocket = self.selected_pocket
+                 self.selected_pocket = -1
+                 self.selected_tool = -1
+@@ -251,11 +254,16 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                self.current_tool = int(self.params["tool"])
++                tool = int(self.params["tool"])
++                (status, index) = self.find_tool_index(tool)
++                if status != INTERP_OK:
++                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
++                    return status
++                self.current_tool = tool
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(self.current_pocket)
++                emccanon.CHANGE_TOOL_NUMBER(index)
+                 # cause a sync()
+-                self.tool_change_flag = True
++                self.toolchange_flag = True
+                 self.set_tool_parameters()
+             else:
+                 self.set_errormsg("M61 aborted (return code %.1f)" % (self.return_value))
+@@ -282,11 +290,12 @@ def set_tool_number(self, **words):
+             self.set_errormsg("M61 failed: requested tool %d not in table" % (toolno))
+             return status
+         if words['q'] > -TOLERANCE_EQUAL: # 'greater equal 0 within interp's precision'
+-            self.current_pocket = pocket
++            (status, index) = self.find_tool_index(toolno)
+             self.current_tool = toolno
+-            emccanon.CHANGE_TOOL_NUMBER(pocket)
++            self.current_pocket = pocket
++            emccanon.CHANGE_TOOL_NUMBER(index)
+             # cause a sync()
+-            self.tool_change_flag = True
++            self.toolchange_flag = True
+             self.set_tool_parameters()
+             return INTERP_OK
+         else:
+@@ -463,7 +472,7 @@ def index_lathe_tool_with_wear(self,**words):
+         # change tool
+         try:
+             self.selected_pocket =  int(self.params["selected_pocket"])
+-            emccanon.CHANGE_TOOL(self.selected_pocket)
++            emccanon.CHANGE_TOOL()
+             self.current_pocket = self.selected_pocket
+             self.selected_pocket = -1
+             self.selected_tool = -1
+@@ -559,7 +568,7 @@ def tool_probe_m6(self, **words):
+ 
+         try:
+             self.selected_pocket =  int(self.params["selected_pocket"])
+-            emccanon.CHANGE_TOOL(self.selected_pocket)
++            emccanon.CHANGE_TOOL()
+             self.current_pocket = self.selected_pocket
+             self.selected_pocket = -1
+             self.selected_tool = -1
+diff --git a/docs/src/code/code-notes.adoc b/docs/src/code/code-notes.adoc
+index 3874fd3..56a3181 100644
+--- a/docs/src/code/code-notes.adoc
++++ b/docs/src/code/code-notes.adoc
+@@ -1161,7 +1161,8 @@ Handled by +Interp::convert_tool_select()+.
+ . Back in interp, +settings->selected_pocket+ is assigned the tooldata index of the requested tool _xxx_.
+ 
+ [NOTE]
+-The legacy names *selected_pocket* and *current_pocket* actually reference a sequential tooldata index for tool items loaded from a tool table ([EMCIO]TOOL_TABLE) or via a tooldata database ([EMCIO]DB_PROGRAM).
++The legacy names +settings->selected_pocket+ and +settings->current_pocket+ actually reference a sequential tooldata index for tool items loaded from a tool table ([EMCIO]TOOL_TABLE) or via a tooldata database ([EMCIO]DB_PROGRAM).
++Python remaps (+self.selected_pocket+, +self.current_pocket+) and the named parameters +#<_selected_pocket>+ and +#<_current_pocket>+ show them as the pocket numbers from the tool table instead; see +Interp::pocket_number()+ and +Interp::pocket_index()+.
+ 
+ ==== M6
+ 
+diff --git a/docs/src/gcode/overview.adoc b/docs/src/gcode/overview.adoc
+index 90f9a06..13ea9c5 100644
+--- a/docs/src/gcode/overview.adoc
++++ b/docs/src/gcode/overview.adoc
+@@ -602,10 +602,11 @@ can be added easily without changes to the source code.
+ * '#<_abs_v>' - Return current absolute V coordinate (G53) including no offsets.
+ * '#<_abs_w>' - Return current absolute W coordinate (G53) including no offsets.
+ * '#<_current_tool>' - Return number of the current tool in spindle. Same as #5400.
+-* '#<_current_pocket>' - Return the tooldata index for the current tool.
++* '#<_current_pocket>' - Return the tool table pocket number of the current tool.
++  -1 if no tool is loaded from a pocket.
+ * '#<_selected_tool>' - Return number of the selected tool post a T code. Default -1.
+-* '#<_selected_pocket>' - Return the tooldata index of the selected pocket post a T code.
+-  Default -1 (no pocket selected).
++* '#<_selected_pocket>' - Return the tool table pocket number of the tool selected by a T code.
++  Default -1 (no pocket selected). On a nonrandom toolchanger, 0 after 'T0'.
+ * '#<_value>' - Return value from the last O-code 'return' or 'endsub'. Default
+   value 0 if no expression after 'return' or 'endsub'. Initialized
+   to 0 on program start.
+diff --git a/docs/src/getting-started/updating-linuxcnc.adoc b/docs/src/getting-started/updating-linuxcnc.adoc
+index 5e55de1..e74fb6c 100644
+--- a/docs/src/getting-started/updating-linuxcnc.adoc
++++ b/docs/src/getting-started/updating-linuxcnc.adoc
+@@ -232,6 +232,18 @@ link:../man/man1/mesambccc.1.html[mesambccc(1)]. The 2.9 release retains
+ the framework, so its documentation remains available in the
+ http://linuxcnc.org/docs/2.9/html/drivers/mesa_modbus.html[2.9 docs].
+ 
++Python remaps: on a nonrandom toolchanger, *self.current_pocket* and
++*self.selected_pocket* used to give a tool's position in the tool
++table. They now give its pocket number (the P word of the tool table),
++the same as *#<_current_pocket>* and *#<_selected_pocket>*, and assigning
++them takes a pocket number. Random toolchangers are unaffected. A remap
++that passed one of them to *emccanon.CHANGE_TOOL_NUMBER()* must pass the
++index from *self.find_tool_index(toolno)* instead, as the stdglue M61
++remap now does. Copies of stdglue.py in a configuration should be
++updated from *nc_files/remap_lib/python-stdglue/stdglue.py*; the old
++M61 remap loaded the wrong tool when a tool's pocket differed from its
++position in the tool table.
++
+ The *iocontrol.0.tool-prep-index* pin has been removed. It carried the
+ position of the prepared tool in LinuxCNC's internal copy of the tool
+ table, which on a non-random toolchanger has no meaning outside
+diff --git a/docs/src/remap/remap.adoc b/docs/src/remap/remap.adoc
+index 75e2a09..a411474 100644
+--- a/docs/src/remap/remap.adoc
++++ b/docs/src/remap/remap.adoc
+@@ -696,11 +696,14 @@ REMAP=M6   modalgroup=6  prolog=change_prolog ngc=change epilog=change_epilog
+ 
+ So the prolog covering steps 1 and 2 would look like so -
+ we decide to pass a few variables to the remap procedure which can be inspected and changed there, or used in a message.
+-Those are: `tool_in_spindle`, `selected_tool` (tool numbers) and their respective tooldata indices `current_pocket` and `selected_pocket`:
++Those are: `tool_in_spindle`, `selected_tool` (tool numbers) and their respective pockets `current_pocket` and `selected_pocket`:
+ 
+ [NOTE]
+-The legacy names *selected_pocket* and *current_pocket* actually reference a sequential tooldata index for tool items loaded from a tool table
+-([EMCIO]TOOL_TABLE) or via a tooldata database ([EMCIO]DB_PROGRAM).
++*selected_pocket* and *current_pocket* are the pocket numbers the tool table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives the tools,
++the same values as `#<_selected_pocket>` and `#<_current_pocket>`.
++Assigning one takes a pocket number too; the interpreter finds the tool in that pocket, preferring the selected tool and then the tool in the spindle where several tools share a pocket.
++A pocket of -1 means no tool is selected, or none is loaded from a pocket. On a nonrandom toolchanger, a selected pocket of 0 is `T0`.
++The Canon command `CHANGE_TOOL_NUMBER()` takes a tooldata index instead, which `self.find_tool_index(toolno)` returns as `(status, index)`.
+ 
+ [source,python]
+ ----
+@@ -752,9 +755,9 @@ def change_epilog(self, **words):
+         if self.return_value > 0.0:
+             # commit change
+             self.selected_pocket =  int(self.params["selected_pocket"])
+-            emccanon.CHANGE_TOOL(self.selected_pocket)
++            emccanon.CHANGE_TOOL()
+             # cause a sync()
+-            self.tool_change_flag = True
++            self.toolchange_flag = True
+             self.set_tool_parameters()
+             return INTERP_OK
+         else:
+@@ -1619,7 +1622,8 @@ Then, the following parameters are exported to the NGC procedure:
+ 
+ - `#<tool_in_spindle>` : the tool number of the currently loaded tool
+ - `#<selected_tool>` : the tool number selected
+-- `#<selected_pocket>` : the selected tool's tooldata index
++- `#<current_pocket>` : the pocket the loaded tool came from
++- `#<selected_pocket>` : the selected tool's pocket
+ 
+ .Actions of +change_epilog
+ 
+@@ -1628,7 +1632,7 @@ Then, the following parameters are exported to the NGC procedure:
+   This can be used for instance to minimally adjust the built in behavior be preceding or following it with some other statements.
+ * Otherwise, the `#<selected_pocket>` parameter is extracted from the subroutine's parameter space, and used to set the interpreter's `current_pocket` variable.
+   Again, the procedure could change this value, and the epilog takes the changed value in account.
+-* Then, the Canon command `CHANGE_TOOL(#<selected_pocket>)` is executed.
++* Then, the Canon command `CHANGE_TOOL()` is executed.
+ * The new tool parameters (offsets, diameter etc) are set.
+ 
+ [[remap:cycle-stdglue]]
+diff --git a/nc_files/remap_lib/python-stdglue/stdglue.py b/nc_files/remap_lib/python-stdglue/stdglue.py
+index 8457e40..7b5b81c 100644
+--- a/nc_files/remap_lib/python-stdglue/stdglue.py
++++ b/nc_files/remap_lib/python-stdglue/stdglue.py
+@@ -1,7 +1,9 @@
+ #NOTE:
+-#     The legacy names *selected_pocket* and *current_pocket* actually reference
+-#     a sequential tooldata index for tool items loaded from a tool
+-#     table ([EMCIO]TOOL_TABLE) or via a tooldata database ([EMCIO]DB_PROGRAM)
++#     *selected_pocket* and *current_pocket* are the pocket numbers the tool
++#     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
++#     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
++#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
++#     self.find_tool_index(toolno) returns.
+ 
+ # stdglue - canned prolog and epilog functions for the remappable builtin codes (T,M6,M61,S,F)
+ #
+@@ -121,13 +123,14 @@ def prepare_prolog(self,**words):
+             self.set_errormsg("T requires a tool number")
+             return INTERP_ERROR
+         tool  = cblock.t_number
+-        if tool:
++        if tool or not self.random_toolchanger:
++            # a non-random changer's T0 - tool unload - is pocket 0
+             (status, pocket) = self.find_tool_pocket(tool)
+             if status != INTERP_OK:
+                 self.set_errormsg("T%d: pocket not found" % (tool))
+                 return status
+         else:
+-            pocket = -1 # this is a T0 - tool unload
++            pocket = -1 # T0 on a random changer
+         self.params["tool"] = tool
+         self.params["pocket"] = pocket
+         return INTERP_OK
+@@ -251,11 +254,16 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                self.current_tool = int(self.params["tool"])
++                tool = int(self.params["tool"])
++                (status, index) = self.find_tool_index(tool)
++                if status != INTERP_OK:
++                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
++                    return status
++                self.current_tool = tool
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(self.current_pocket)
++                emccanon.CHANGE_TOOL_NUMBER(index)
+                 # cause a sync()
+-                self.tool_change_flag = True
++                self.toolchange_flag = True
+                 self.set_tool_parameters()
+             else:
+                 self.set_errormsg("M61 aborted (return code %.1f)" % (self.return_value))
+@@ -282,11 +290,12 @@ def set_tool_number(self, **words):
+             self.set_errormsg("M61 failed: requested tool %d not in table" % (toolno))
+             return status
+         if words['q'] > -TOLERANCE_EQUAL: # 'greater equal 0 within interp's precision'
+-            self.current_pocket = pocket
++            (status, index) = self.find_tool_index(toolno)
+             self.current_tool = toolno
+-            emccanon.CHANGE_TOOL_NUMBER(pocket)
++            self.current_pocket = pocket
++            emccanon.CHANGE_TOOL_NUMBER(index)
+             # cause a sync()
+-            self.tool_change_flag = True
++            self.toolchange_flag = True
+             self.set_tool_parameters()
+             return INTERP_OK
+         else:
+diff --git a/src/emc/rs274ngc/interp_find.cc b/src/emc/rs274ngc/interp_find.cc
+index ed341d4..5ab8f8f 100644
+--- a/src/emc/rs274ngc/interp_find.cc
++++ b/src/emc/rs274ngc/interp_find.cc
+@@ -883,17 +883,78 @@ int Interp::find_tool_index(setup_pointer settings, int toolno, int *index)
+     return INTERP_OK;
+ }
+ 
++/*
++  The pocket number the tool table gives the tool at tooldata index `index`,
++  for #<_current_pocket>, #<_selected_pocket> and Python's current_pocket and
++  selected_pocket.
++
++  A random changer's index is its pocket. A non-random changer's tooldata is
++  sequential, so the pocket comes from the tool's P word. Its index 0 is the
++  spindle: selected, that is T0 (pocket 0, as io.tool-prep-pocket reports
++  it); current, it is no tool from any pocket (-1). A negative index is
++  nothing selected or loaded (-1).
++*/
++int Interp::pocket_number(int index, bool selected) const
++{
++    if (index < 0) return -1;
++    if (_setup.random_toolchanger) return index;
++    if (index == 0) return selected ? 0 : -1;
++    if (index >= CANON_POCKETS_MAX) return -1;
++    return _setup.tool_table[index].pocketno;
++}
++
++/*
++  The reverse of pocket_number(), for Python assigning current_pocket or
++  selected_pocket. A non-random table may put several tools in one pocket,
++  so the tools the change is about are tried first - the selected tool, then
++  the one in the spindle - before the first tool in that pocket. Returns
++  false, leaving *index alone, if no tool is in that pocket.
++*/
++bool Interp::pocket_index(int pocket, bool selected, int *index) const
++{
++    if (_setup.random_toolchanger) {
++        if (pocket < -1 || pocket >= CANON_POCKETS_MAX) return false;
++        *index = pocket;
++        return true;
++    }
++    if (pocket < 0) {
++        *index = selected ? -1 : 0;
++        return true;
++    }
++    const int tools[] = { _setup.selected_tool, _setup.tool_table[0].toolno };
++    for (int toolno : tools) {
++        if (toolno <= 0) continue;
++        for (int i = 1; i < CANON_POCKETS_MAX; i++) {
++            if (_setup.tool_table[i].toolno == toolno
++                && _setup.tool_table[i].pocketno == pocket) {
++                *index = i;
++                return true;
++            }
++        }
++    }
++    if (pocket == 0) {                  // T0, or no tool in the spindle
++        *index = 0;
++        return true;
++    }
++    for (int i = 1; i < CANON_POCKETS_MAX; i++) {
++        if (_setup.tool_table[i].toolno != -1
++            && _setup.tool_table[i].pocketno == pocket) {
++            *index = i;
++            return true;
++        }
++    }
++    return false;
++}
++
+ int Interp::find_tool_pocket(setup_pointer settings, int toolno, int *pocket)
+ {
+-#ifdef TOOL_NML //{
++    // T0 on a non-random changer is no tool, in no pocket. Its index is the
++    // spindle's, whose entry may still carry the pocket of the tool that was
++    // unloaded.
+     if(!settings->random_toolchanger && toolno == 0) {
+         *pocket = 0;
+         return INTERP_OK;
+     }
+-#else //}{
+-    (void)settings;
+-    // special case is included in tooldata_find_index_for_tool()
+-#endif //}
+     int idx = tooldata_find_index_for_tool(toolno);
+     *pocket = 0; //not found
+     CHKS((idx == -1), (_("Requested tool %d not found in the tool table")), toolno);
+diff --git a/src/emc/rs274ngc/interp_namedparams.cc b/src/emc/rs274ngc/interp_namedparams.cc
+index 6287d06..3126986 100644
+--- a/src/emc/rs274ngc/interp_namedparams.cc
++++ b/src/emc/rs274ngc/interp_namedparams.cc
+@@ -689,30 +689,11 @@ int Interp::lookup_named_param(const char *nameBuf,
+ 	break;
+ 
+     case NP_SELECTED_POCKET:
+-    if(_setup.random_toolchanger){//random changers already report the real pocket number
+-        *value = _setup.selected_pocket;
+-    }
+-    else{//non random get it from the tool table
+-        if(_setup.tool_table[_setup.selected_pocket].pocketno == 0){//pocket 0 is special on non-random changers
+-            *value = -1;
+-        }
+-        else{
+-	        *value = _setup.tool_table[_setup.selected_pocket].pocketno;
+-        }
+-    }
++	*value = pocket_number(_setup.selected_pocket, true);
+ 	break;
+ 
+     case NP_CURRENT_POCKET:
+-    if (_setup.current_pocket == -1) {
+-	    *value = -1;
+-	    break;
+-    }
+-    if(_setup.random_toolchanger){//random changers already report the real pocket number
+-	    *value = _setup.current_pocket;
+-    }
+-    else{//non random get it from the tool table
+-        *value = _setup.tool_table[_setup.current_pocket].pocketno;
+-    }
++	*value = pocket_number(_setup.current_pocket, false);
+ 	break;
+ 
+     case NP_SELECTED_TOOL:
+diff --git a/src/emc/rs274ngc/interpmodule.cc b/src/emc/rs274ngc/interpmodule.cc
+index 1597ec1..4a6eb69 100644
+--- a/src/emc/rs274ngc/interpmodule.cc
++++ b/src/emc/rs274ngc/interpmodule.cc
+@@ -1,7 +1,6 @@
+-/* misnomer: _setup.current_pocket,selected_pocket
+-** These variables are actually indexes to sequential tool
+-** data structs (not real pockets).
+-** Future renaming will affect current usage in python remaps.
++/* _setup.current_pocket,selected_pocket are tooldata indices. Python sees
++** them as the pocket numbers the tool table gives, the same as
++** #<_current_pocket> and #<_selected_pocket>; see Interp::pocket_number().
+ */
+ 
+ /*    This is a component of LinuxCNC
+@@ -127,6 +126,16 @@ static bp::object wrap_find_tool_pocket(Interp &interp, int toolno)
+     return bp::make_tuple(status, pocket);
+ }
+ 
++// The tooldata index, which is what emccanon.CHANGE_TOOL_NUMBER() takes.
++static bp::object wrap_find_tool_index(Interp &interp, int toolno)
++{
++    int status, index;
++    setup *settings  =  &interp._setup;
++
++    status = interp.find_tool_index(settings, toolno, &index);
++    return bp::make_tuple(status, index);
++}
++
+ 
+ // FIXME not sure if this is really needed
+ static  ParamClass param_wrapper ( Interp & inst) {
+@@ -634,11 +643,17 @@ static inline void set_call_level(Interp &interp, int value)  {
+ 	throw std::out_of_range("call_level out of range");
+     interp._setup.call_level = value;
+ }
++static int pocket_to_index(Interp &interp, int pocket, bool selected) {
++    int index;
++    if (!interp.pocket_index(pocket, selected, &index))
++	throw std::invalid_argument("no tool in pocket " + std::to_string(pocket));
++    return index;
++}
+ static inline int get_current_pocket (Interp &interp)  {
+-    return interp._setup.current_pocket;
++    return interp.pocket_number(interp._setup.current_pocket, false);
+ }
+ static inline void set_current_pocket(Interp &interp, int value)  {
+-    interp._setup.current_pocket = value;
++    interp._setup.current_pocket = pocket_to_index(interp, value, false);
+ }
+ static inline int get_cutter_comp_orientation (Interp &interp)  {
+     return interp._setup.cutter_comp_orientation;
+@@ -743,10 +758,10 @@ static inline void set_retract_mode(Interp &interp, RETRACT_MODE value)  {
+     interp._setup.retract_mode = value;
+ }
+ static inline int get_selected_pocket (Interp &interp)  {
+-    return interp._setup.selected_pocket;
++    return interp.pocket_number(interp._setup.selected_pocket, true);
+ }
+ static inline void set_selected_pocket(Interp &interp, int value)  {
+-    interp._setup.selected_pocket = value;
++    interp._setup.selected_pocket = pocket_to_index(interp, value, true);
+ }
+ static inline int get_selected_tool (Interp &interp)  {
+     return interp._setup.selected_tool;
+@@ -906,6 +921,7 @@ BOOST_PYTHON_MODULE(interpreter) {
+     bp::class_< Interp, boost::noncopyable >("Interp",bp::no_init)
+ 
+ 	.def("find_tool_pocket", &wrap_find_tool_pocket)
++	.def("find_tool_index", &wrap_find_tool_index)
+ 	.def("load_tool_table", &Interp::load_tool_table)
+ 	.def("set_tool_parameters", &Interp::set_tool_parameters)
+ 
+diff --git a/src/emc/rs274ngc/rs274ngc_interp.hh b/src/emc/rs274ngc/rs274ngc_interp.hh
+index 6054da8..f964764 100644
+--- a/src/emc/rs274ngc/rs274ngc_interp.hh
++++ b/src/emc/rs274ngc/rs274ngc_interp.hh
+@@ -157,6 +157,11 @@ public:
+     remap_pointer remapping(const char letter, int number = -1);
+  int find_tool_pocket(setup_pointer settings, int toolno, int *pocket);
+  int find_tool_index(setup_pointer settings, int toolno, int *index);
++ // Tooldata index <-> the pocket number the tool table gives that tool.
++ // _setup.current_pocket and _setup.selected_pocket hold indices; what
++ // Python and the named parameters show of them is the pocket number.
++ int pocket_number(int index, bool selected) const;
++ bool pocket_index(int pocket, bool selected, int *index) const;
+ 
+ /* Function prototypes for all  functions */
+ 
+diff --git a/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py b/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py
+index 2d5be36..42fd17d 100644
+--- a/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py
++++ b/src/emc/usr_intf/pncconf/gmoccapy/python/stdglue.py
+@@ -1,7 +1,9 @@
+ #NOTE:
+-#     The legacy names *selected_pocket* and *current_pocket* actually reference
+-#     a sequential tooldata index for tool items loaded from a tool
+-#     table ([EMCIO]TOOL_TABLE) or via a tooldata database ([EMCIO]DB_PROGRAM)
++#     *selected_pocket* and *current_pocket* are the pocket numbers the tool
++#     table ([EMCIO]TOOL_TABLE) or tooldata database ([EMCIO]DB_PROGRAM) gives
++#     the tools - the same values as #<_selected_pocket> and #<_current_pocket>.
++#     emccanon.CHANGE_TOOL_NUMBER() takes a tooldata index instead, which
++#     self.find_tool_index(toolno) returns.
+ 
+ #   This is a component of LinuxCNC
+ #   Copyright 2014 Norbert Schechner <nieson@web.de>
+@@ -85,11 +87,16 @@ def settool_epilog(self,**words):
+             return INTERP_OK
+         else:
+             if self.return_value > 0.0:
+-                self.current_tool = int(self.params["tool"])
++                tool = int(self.params["tool"])
++                (status, index) = self.find_tool_index(tool)
++                if status != INTERP_OK:
++                    self.set_errormsg("M61 failed: requested tool %d not in table" % (tool))
++                    return status
++                self.current_tool = tool
+                 self.current_pocket = int(self.params["pocket"])
+-                emccanon.CHANGE_TOOL_NUMBER(self.current_pocket)
++                emccanon.CHANGE_TOOL_NUMBER(index)
+                 # cause a sync()
+-                self.tool_change_flag = True
++                self.toolchange_flag = True
+                 self.set_tool_parameters()
+             else:
+                 self.set_errormsg("M61 aborted (return code %.1f)" % (self.return_value))
+@@ -124,7 +131,7 @@ def change_prolog(self, **words):
+             return INTERP_ERROR
+         self.params["tool_in_spindle"] = self.current_tool
+         self.params["selected_tool"] = self.selected_tool
+-        self.params["current_pocket"] = self.current_pocket # this is probably nonsense
++        self.params["current_pocket"] = self.current_pocket
+         self.params["selected_pocket"] = self.selected_pocket
+         return INTERP_OK
+ 
+diff --git a/tests/tool-info/pocket-numbers/.gitignore b/tests/tool-info/pocket-numbers/.gitignore
+new file mode 100644
+index 0000000..1481b44
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/.gitignore
+@@ -0,0 +1,4 @@
++# copies of ../shared/pockets.tbl, and the parameter file, written by the tests
++/*/pockets.tbl
++!/shared/pockets.tbl
++/*/sim.var*
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-builtin/expected b/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
+new file mode 100644
+index 0000000..4775b4c
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-builtin/expected
+@@ -0,0 +1,66 @@
++=== begin
++
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++T1
++    py: current_pocket=-1 selected_pocket=5
++    tool_in_spindle=0 tool-prep-pocket=5
++M6
++    py: current_pocket=5 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++G43
++    py: current_pocket=5 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++    tool_offset.z=1.0000
++T10
++    py: current_pocket=5 selected_pocket=3
++    tool_in_spindle=1 tool-prep-pocket=3
++M6
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=3.0000
++G10 L1 P10 Z7
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
++M61 Q2
++    py: current_pocket=10 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++G43
++    py: current_pocket=10 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++    tool_offset.z=2.0000
++T99999 M6
++    py: current_pocket=50 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++G43
++    py: current_pocket=50 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++    tool_offset.z=4.0000
++M61 Q0
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++G43
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++    tool_offset.z=0.0000
++T1 M6
++    py: current_pocket=5 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++T0
++    py: current_pocket=5 selected_pocket=0
++    tool_in_spindle=1 tool-prep-pocket=0
++M6
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++G43
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++    tool_offset.z=0.0000
++=== end
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-builtin/test.ini b/tests/tool-info/pocket-numbers/nonrandom-builtin/test.ini
+new file mode 100644
+index 0000000..42399fe
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-builtin/test.ini
+@@ -0,0 +1,70 @@
++[EMC]
++VERSION = 1.1
++DEBUG = 0
++[DISPLAY]
++DISPLAY = ../shared/test-ui.py
++[RS274NGC]
++PARAMETER_FILE = sim.var
++SUBROUTINE_PATH = ../shared/subs
++
++[PYTHON]
++PATH_APPEND = ../shared/python
++PATH_APPEND = ../../../../nc_files/remap_lib/python-stdglue
++TOPLEVEL = ../shared/python/toplevel.py
++[EMCMOT]
++EMCMOT = motmod
++COMM_TIMEOUT = 4.0
++SERVO_PERIOD = 1000000
++[TASK]
++TASK = milltask
++CYCLE_TIME = 0.001
++[HAL]
++HALFILE = ../shared/pocket.hal
++[TRAJ]
++NO_FORCE_HOMING = 1
++COORDINATES = XYZ
++LINEAR_UNITS = inch
++ANGULAR_UNITS = degree
++MAX_LINEAR_VELOCITY = 4
++[EMCIO]
++TOOL_TABLE = pockets.tbl
++RANDOM_TOOLCHANGER = 0
++[KINS]
++KINEMATICS = trivkins coordinates=XYZ
++JOINTS = 3
++[AXIS_X]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_0]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Y]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_1]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Z]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_2]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh b/tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh
+new file mode 100755
+index 0000000..addc98f
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-builtin/test.sh
+@@ -0,0 +1,8 @@
++#!/bin/bash
++# Python's current_pocket/selected_pocket against #<_current_pocket>,
++# #<_selected_pocket> and what the tool changer actually did; see
++# ../shared/test-ui.py.
++set -o pipefail
++rm -f sim.var* pockets.tbl
++cp ../shared/pockets.tbl .
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-remap/expected b/tests/tool-info/pocket-numbers/nonrandom-remap/expected
+new file mode 100644
+index 0000000..d5cb60e
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-remap/expected
+@@ -0,0 +1,78 @@
++=== begin
++
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++T1
++     prepare: tool=1.000000 pocket=5.000000
++    py: current_pocket=-1 selected_pocket=5
++    tool_in_spindle=0 tool-prep-pocket=5
++M6
++     change: current_pocket=-1.000000 selected_pocket=5.000000
++    py: current_pocket=5 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++G43
++    py: current_pocket=5 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++    tool_offset.z=1.0000
++T10
++     prepare: tool=10.000000 pocket=3.000000
++    py: current_pocket=5 selected_pocket=3
++    tool_in_spindle=1 tool-prep-pocket=3
++M6
++     change: current_pocket=5.000000 selected_pocket=3.000000
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=3.0000
++G10 L1 P10 Z7
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=3 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
++M61 Q2
++     settool: tool=2.000000 pocket=10.000000
++    py: current_pocket=10 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++G43
++    py: current_pocket=10 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++    tool_offset.z=2.0000
++T99999 M6
++     prepare: tool=99999.000000 pocket=50.000000
++     change: current_pocket=10.000000 selected_pocket=50.000000
++    py: current_pocket=50 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++G43
++    py: current_pocket=50 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++    tool_offset.z=4.0000
++M61 Q0
++     settool: tool=0.000000 pocket=0.000000
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++G43
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++    tool_offset.z=0.0000
++T1 M6
++     prepare: tool=1.000000 pocket=5.000000
++     change: current_pocket=-1.000000 selected_pocket=5.000000
++    py: current_pocket=5 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++T0
++     prepare: tool=0.000000 pocket=0.000000
++    py: current_pocket=5 selected_pocket=0
++    tool_in_spindle=1 tool-prep-pocket=0
++M6
++     change: current_pocket=5.000000 selected_pocket=0.000000
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++G43
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=0 tool-prep-pocket=0
++    tool_offset.z=0.0000
++=== end
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-remap/test.ini b/tests/tool-info/pocket-numbers/nonrandom-remap/test.ini
+new file mode 100644
+index 0000000..721a245
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-remap/test.ini
+@@ -0,0 +1,72 @@
++[EMC]
++VERSION = 1.1
++DEBUG = 0
++[DISPLAY]
++DISPLAY = ../shared/test-ui.py
++[RS274NGC]
++PARAMETER_FILE = sim.var
++SUBROUTINE_PATH = ../shared/subs
++REMAP=T   prolog=prepare_prolog ngc=prepare epilog=prepare_epilog
++REMAP=M6  modalgroup=6 prolog=change_prolog ngc=change epilog=change_epilog
++REMAP=M61 modalgroup=6 prolog=settool_prolog ngc=settool epilog=settool_epilog
++[PYTHON]
++PATH_APPEND = ../shared/python
++PATH_APPEND = ../../../../nc_files/remap_lib/python-stdglue
++TOPLEVEL = ../shared/python/toplevel.py
++[EMCMOT]
++EMCMOT = motmod
++COMM_TIMEOUT = 4.0
++SERVO_PERIOD = 1000000
++[TASK]
++TASK = milltask
++CYCLE_TIME = 0.001
++[HAL]
++HALFILE = ../shared/pocket.hal
++[TRAJ]
++NO_FORCE_HOMING = 1
++COORDINATES = XYZ
++LINEAR_UNITS = inch
++ANGULAR_UNITS = degree
++MAX_LINEAR_VELOCITY = 4
++[EMCIO]
++TOOL_TABLE = pockets.tbl
++RANDOM_TOOLCHANGER = 0
++[KINS]
++KINEMATICS = trivkins coordinates=XYZ
++JOINTS = 3
++[AXIS_X]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_0]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Y]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_1]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Z]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_2]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-remap/test.sh b/tests/tool-info/pocket-numbers/nonrandom-remap/test.sh
+new file mode 100755
+index 0000000..addc98f
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/nonrandom-remap/test.sh
+@@ -0,0 +1,8 @@
++#!/bin/bash
++# Python's current_pocket/selected_pocket against #<_current_pocket>,
++# #<_selected_pocket> and what the tool changer actually did; see
++# ../shared/test-ui.py.
++set -o pipefail
++rm -f sim.var* pockets.tbl
++cp ../shared/pockets.tbl .
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
+diff --git a/tests/tool-info/pocket-numbers/random-builtin/expected b/tests/tool-info/pocket-numbers/random-builtin/expected
+new file mode 100644
+index 0000000..223a647
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-builtin/expected
+@@ -0,0 +1,46 @@
++=== begin
++
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=-1 tool-prep-pocket=0
++T1
++    py: current_pocket=-1 selected_pocket=5
++    tool_in_spindle=-1 tool-prep-pocket=5
++M6
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++    tool_offset.z=1.0000
++T10
++    py: current_pocket=0 selected_pocket=3
++    tool_in_spindle=1 tool-prep-pocket=3
++M6
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=3.0000
++G10 L1 P10 Z7
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
++M61 Q2
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++    tool_offset.z=2.0000
++T99999 M6
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++    tool_offset.z=4.0000
++=== end
+diff --git a/tests/tool-info/pocket-numbers/random-builtin/test.ini b/tests/tool-info/pocket-numbers/random-builtin/test.ini
+new file mode 100644
+index 0000000..93b8607
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-builtin/test.ini
+@@ -0,0 +1,70 @@
++[EMC]
++VERSION = 1.1
++DEBUG = 0
++[DISPLAY]
++DISPLAY = ../shared/test-ui.py
++[RS274NGC]
++PARAMETER_FILE = sim.var
++SUBROUTINE_PATH = ../shared/subs
++
++[PYTHON]
++PATH_APPEND = ../shared/python
++PATH_APPEND = ../../../../nc_files/remap_lib/python-stdglue
++TOPLEVEL = ../shared/python/toplevel.py
++[EMCMOT]
++EMCMOT = motmod
++COMM_TIMEOUT = 4.0
++SERVO_PERIOD = 1000000
++[TASK]
++TASK = milltask
++CYCLE_TIME = 0.001
++[HAL]
++HALFILE = ../shared/pocket.hal
++[TRAJ]
++NO_FORCE_HOMING = 1
++COORDINATES = XYZ
++LINEAR_UNITS = inch
++ANGULAR_UNITS = degree
++MAX_LINEAR_VELOCITY = 4
++[EMCIO]
++TOOL_TABLE = pockets.tbl
++RANDOM_TOOLCHANGER = 1
++[KINS]
++KINEMATICS = trivkins coordinates=XYZ
++JOINTS = 3
++[AXIS_X]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_0]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Y]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_1]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Z]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_2]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
+diff --git a/tests/tool-info/pocket-numbers/random-builtin/test.sh b/tests/tool-info/pocket-numbers/random-builtin/test.sh
+new file mode 100755
+index 0000000..addc98f
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-builtin/test.sh
+@@ -0,0 +1,8 @@
++#!/bin/bash
++# Python's current_pocket/selected_pocket against #<_current_pocket>,
++# #<_selected_pocket> and what the tool changer actually did; see
++# ../shared/test-ui.py.
++set -o pipefail
++rm -f sim.var* pockets.tbl
++cp ../shared/pockets.tbl .
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
+diff --git a/tests/tool-info/pocket-numbers/random-remap/expected b/tests/tool-info/pocket-numbers/random-remap/expected
+new file mode 100644
+index 0000000..a0f3b12
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-remap/expected
+@@ -0,0 +1,53 @@
++=== begin
++
++    py: current_pocket=-1 selected_pocket=-1
++    tool_in_spindle=-1 tool-prep-pocket=0
++T1
++     prepare: tool=1.000000 pocket=5.000000
++    py: current_pocket=-1 selected_pocket=5
++    tool_in_spindle=-1 tool-prep-pocket=5
++M6
++     change: current_pocket=-1.000000 selected_pocket=5.000000
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=1 tool-prep-pocket=0
++    tool_offset.z=1.0000
++T10
++     prepare: tool=10.000000 pocket=3.000000
++    py: current_pocket=0 selected_pocket=3
++    tool_in_spindle=1 tool-prep-pocket=3
++M6
++     change: current_pocket=0.000000 selected_pocket=3.000000
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=3.0000
++G10 L1 P10 Z7
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=10 tool-prep-pocket=0
++    tool_offset.z=7.0000
++M61 Q2
++     settool: tool=2.000000 pocket=10.000000
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=2 tool-prep-pocket=0
++    tool_offset.z=2.0000
++T99999 M6
++     prepare: tool=99999.000000 pocket=50.000000
++     change: current_pocket=0.000000 selected_pocket=50.000000
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++G43
++    py: current_pocket=0 selected_pocket=-1
++    tool_in_spindle=99999 tool-prep-pocket=0
++    tool_offset.z=4.0000
++=== end
+diff --git a/tests/tool-info/pocket-numbers/random-remap/test.ini b/tests/tool-info/pocket-numbers/random-remap/test.ini
+new file mode 100644
+index 0000000..6ae8fdd
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-remap/test.ini
+@@ -0,0 +1,72 @@
++[EMC]
++VERSION = 1.1
++DEBUG = 0
++[DISPLAY]
++DISPLAY = ../shared/test-ui.py
++[RS274NGC]
++PARAMETER_FILE = sim.var
++SUBROUTINE_PATH = ../shared/subs
++REMAP=T   prolog=prepare_prolog ngc=prepare epilog=prepare_epilog
++REMAP=M6  modalgroup=6 prolog=change_prolog ngc=change epilog=change_epilog
++REMAP=M61 modalgroup=6 prolog=settool_prolog ngc=settool epilog=settool_epilog
++[PYTHON]
++PATH_APPEND = ../shared/python
++PATH_APPEND = ../../../../nc_files/remap_lib/python-stdglue
++TOPLEVEL = ../shared/python/toplevel.py
++[EMCMOT]
++EMCMOT = motmod
++COMM_TIMEOUT = 4.0
++SERVO_PERIOD = 1000000
++[TASK]
++TASK = milltask
++CYCLE_TIME = 0.001
++[HAL]
++HALFILE = ../shared/pocket.hal
++[TRAJ]
++NO_FORCE_HOMING = 1
++COORDINATES = XYZ
++LINEAR_UNITS = inch
++ANGULAR_UNITS = degree
++MAX_LINEAR_VELOCITY = 4
++[EMCIO]
++TOOL_TABLE = pockets.tbl
++RANDOM_TOOLCHANGER = 1
++[KINS]
++KINEMATICS = trivkins coordinates=XYZ
++JOINTS = 3
++[AXIS_X]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_0]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Y]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_1]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
++[AXIS_Z]
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++[JOINT_2]
++TYPE = LINEAR
++MIN_LIMIT = -40.0
++MAX_LIMIT = 40.0
++MAX_VELOCITY = 4
++MAX_ACCELERATION = 100
++HOME_SEQUENCE = 0
+diff --git a/tests/tool-info/pocket-numbers/random-remap/test.sh b/tests/tool-info/pocket-numbers/random-remap/test.sh
+new file mode 100755
+index 0000000..addc98f
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-remap/test.sh
+@@ -0,0 +1,8 @@
++#!/bin/bash
++# Python's current_pocket/selected_pocket against #<_current_pocket>,
++# #<_selected_pocket> and what the tool changer actually did; see
++# ../shared/test-ui.py.
++set -o pipefail
++rm -f sim.var* pockets.tbl
++cp ../shared/pockets.tbl .
++linuxcnc -r test.ini 2>&1 | sed -n '/^=== begin/,/^=== end/p'
+diff --git a/tests/tool-info/pocket-numbers/shared/pocket.hal b/tests/tool-info/pocket-numbers/shared/pocket.hal
+new file mode 100644
+index 0000000..922d84d
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/pocket.hal
+@@ -0,0 +1,11 @@
++loadrt [KINS]KINEMATICS
++loadrt [EMCMOT]EMCMOT servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS
++addf motion-command-handler servo-thread
++addf motion-controller servo-thread
++net Xpos joint.0.motor-pos-cmd => joint.0.motor-pos-fb
++net Ypos joint.1.motor-pos-cmd => joint.1.motor-pos-fb
++net Zpos joint.2.motor-pos-cmd => joint.2.motor-pos-fb
++net estop-loop iocontrol.0.user-enable-out iocontrol.0.emc-enable-in
++# the tool changer answers at once
++net tool-prepare iocontrol.0.tool-prepare => iocontrol.0.tool-prepared
++net tool-change  iocontrol.0.tool-change  => iocontrol.0.tool-changed
+diff --git a/tests/tool-info/pocket-numbers/shared/pockets.tbl b/tests/tool-info/pocket-numbers/shared/pockets.tbl
+new file mode 100644
+index 0000000..7f7e3e5
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/pockets.tbl
+@@ -0,0 +1,4 @@
++T1 P5 Z+1.000000 ;
++T2 P10 Z+2.000000 ;
++T10 P3 Z+3.000000 ;
++T99999 P50 Z+4.000000 ;
+diff --git a/tests/tool-info/pocket-numbers/shared/python/oword.py b/tests/tool-info/pocket-numbers/shared/python/oword.py
+new file mode 100644
+index 0000000..dbde573
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/python/oword.py
+@@ -0,0 +1,12 @@
++import emccanon
++
++
++def report(self, *args):
++    """Report the pockets as Python sees them, and flag any disagreement with
++    the named parameters."""
++    py = (self.current_pocket, self.selected_pocket)
++    np = (int(self.params["_current_pocket"]), int(self.params["_selected_pocket"]))
++    emccanon.MESSAGE("py: current_pocket=%d selected_pocket=%d%s"
++                     % (py + ("" if py == np else
++                              " MISMATCH: #<_current_pocket>=%d #<_selected_pocket>=%d" % np,)))
++    return 0.0
+diff --git a/tests/tool-info/pocket-numbers/shared/python/remap.py b/tests/tool-info/pocket-numbers/shared/python/remap.py
+new file mode 100644
+index 0000000..e1f6685
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/python/remap.py
+@@ -0,0 +1 @@
++from stdglue import *
+diff --git a/tests/tool-info/pocket-numbers/shared/python/toplevel.py b/tests/tool-info/pocket-numbers/shared/python/toplevel.py
+new file mode 100644
+index 0000000..2ea865a
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/python/toplevel.py
+@@ -0,0 +1,2 @@
++import remap
++import oword
+diff --git a/tests/tool-info/pocket-numbers/shared/subs/change.ngc b/tests/tool-info/pocket-numbers/shared/subs/change.ngc
+new file mode 100644
+index 0000000..a0fa616
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/subs/change.ngc
+@@ -0,0 +1,4 @@
++o<change> sub
++(debug, change: current_pocket=#<current_pocket> selected_pocket=#<selected_pocket>)
++o<change> endsub [1]
++m2
+diff --git a/tests/tool-info/pocket-numbers/shared/subs/prepare.ngc b/tests/tool-info/pocket-numbers/shared/subs/prepare.ngc
+new file mode 100644
+index 0000000..c8dcf89
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/subs/prepare.ngc
+@@ -0,0 +1,4 @@
++o<prepare> sub
++(debug, prepare: tool=#<tool> pocket=#<pocket>)
++o<prepare> endsub [1]
++m2
+diff --git a/tests/tool-info/pocket-numbers/shared/subs/settool.ngc b/tests/tool-info/pocket-numbers/shared/subs/settool.ngc
+new file mode 100644
+index 0000000..a856f01
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/subs/settool.ngc
+@@ -0,0 +1,4 @@
++o<settool> sub
++(debug, settool: tool=#<tool> pocket=#<pocket>)
++o<settool> endsub [1]
++m2
+diff --git a/tests/tool-info/pocket-numbers/shared/test-ui.py b/tests/tool-info/pocket-numbers/shared/test-ui.py
+new file mode 100755
+index 0000000..f79e7df
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/shared/test-ui.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++# Drives T, M6, M61, G43 and G10 L1 and reports, after each step, what the
++# interpreter's Python attributes and named parameters say about the
++# current and selected pocket, which tool is in the spindle, and which tool
++# length offset is applied. The tool table puts tools in pockets that differ
++# from their position in the table, so a pocket number and a table index
++# can not be mistaken for each other.
++
++import sys
++import time
++
++import hal
++import linuxcnc
++
++c = linuxcnc.command()
++s = linuxcnc.stat()
++e = linuxcnc.error_channel()
++
++
++def wait_for_startup(timeout=10.0):
++    deadline = time.time() + timeout
++    while time.time() < deadline:
++        s.poll()
++        if s.task_state == linuxcnc.STATE_ESTOP and s.cycle_time > 0 \
++                and s.interp_state == linuxcnc.INTERP_IDLE:
++            return
++        time.sleep(0.1)
++    raise RuntimeError("linuxcnc did not start")
++
++
++def drain(until=None, timeout=5.0):
++    """Print what arrives on the error channel, until a message starting with
++    `until` (or, without one, until the channel is quiet)."""
++    deadline = time.time() + timeout
++    while time.time() < deadline:
++        msg = e.poll()
++        if not msg:
++            if until is None:
++                return
++            time.sleep(0.05)
++            continue
++        kind, text = msg
++        if kind in (linuxcnc.NML_ERROR, linuxcnc.OPERATOR_ERROR):
++            print("    ERROR: %s" % text)
++        else:
++            print("    %s" % text)
++        if until is not None and text.startswith(until):
++            return
++    if until is not None:
++        print("    (timed out waiting for %r)" % until)
++
++
++def mdi(cmd):
++    c.mdi(cmd)
++    c.wait_complete(10)
++
++
++def step(cmd, show_offset=False):
++    print(cmd)
++    if cmd:
++        mdi(cmd)
++    drain()
++    mdi("o<report> call")
++    drain(until="py:")
++    s.poll()
++    print("    tool_in_spindle=%d tool-prep-pocket=%d"
++          % (s.tool_in_spindle, hal.get_value("iocontrol.0.tool-prep-pocket")))
++    if show_offset:
++        print("    tool_offset.z=%.4f" % s.tool_offset[2])
++    sys.stdout.flush()
++
++
++wait_for_startup()
++print("=== begin")
++c.state(linuxcnc.STATE_ESTOP_RESET)
++c.state(linuxcnc.STATE_ON)
++c.home(-1)
++c.wait_complete()
++c.mode(linuxcnc.MODE_MDI)
++c.wait_complete()
++drain()
++
++step("")
++step("T1")
++step("M6")
++step("G43", show_offset=True)
++step("T10")
++step("M6")
++step("G43", show_offset=True)
++step("G10 L1 P10 Z7")
++step("G43", show_offset=True)
++step("M61 Q2")
++step("G43", show_offset=True)
++step("T99999 M6")
++step("G43", show_offset=True)
++
++# Unloading: T0 is no tool on a non-random changer only.
++inifile = linuxcnc.ini(sys.argv[sys.argv.index("-ini") + 1])
++if inifile.find("EMCIO", "RANDOM_TOOLCHANGER") != "1":
++    step("M61 Q0")
++    step("G43", show_offset=True)
++    step("T1 M6")
++    step("T0")
++    step("M6")
++    step("G43", show_offset=True)
++
++print("=== end")
++sys.exit(0)

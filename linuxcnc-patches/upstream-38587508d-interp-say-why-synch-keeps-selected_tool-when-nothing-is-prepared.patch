@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Tue, 24 Nov 2026 02:28:33 +0100
+Subject: [PATCH] interp: say why synch keeps selected_tool when nothing is
+ prepared
+
+selected_pocket is -1 then and selected_tool still the last T word,
+which looks like an oversight. It is not: stdglue's change_epilog takes
+the new current_tool from selected_tool after the M6 in the remap's body
+has run and synched.
+
+(cherry picked from commit 38587508d91bdfd24edb3f1a729e41618ca4e1d4)
+---
+ src/emc/rs274ngc/rs274ngc_pre.cc | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/emc/rs274ngc/rs274ngc_pre.cc b/src/emc/rs274ngc/rs274ngc_pre.cc
+index 998cb91..cce5fa8 100644
+--- a/src/emc/rs274ngc/rs274ngc_pre.cc
++++ b/src/emc/rs274ngc/rs274ngc_pre.cc
+@@ -2112,6 +2112,9 @@ int Interp::synch()
+   // abort that T may never have run, and M6 loads what is prepared.
+   int prepared_tool = GET_EXTERNAL_SELECTED_TOOL();
+   _setup.selected_pocket = tool_pocket(prepared_tool, true);
++  // With nothing prepared selected_pocket says so (-1); selected_tool is
++  // left alone on purpose. A remapped M6 reads it after the M6 in its body
++  // has run and synched here (stdglue's change_epilog).
+   if (prepared_tool >= 0) _setup.selected_tool = prepared_tool;
+   _setup.feed_rate = GET_EXTERNAL_FEED_RATE();
+   _setup.flood = GET_EXTERNAL_FLOOD();

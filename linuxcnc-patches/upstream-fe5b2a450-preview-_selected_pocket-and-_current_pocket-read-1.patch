@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Wed, 11 Nov 2026 02:18:50 +0100
+Subject: [PATCH] preview: #<_selected_pocket> and #<_current_pocket> read -1
+
+On a non-random tool changer the two parameters are the pocket number of
+the tool's tool table entry. The preview fills the interpreter's tool
+table from the canon's get_tool() tuple, which had no pocket number, so
+both read -1 there. A tool change remap that moves to a position worked
+out from the pocket, like configs/sim/axis/remap/rack-toolchange, was
+drawn in the wrong place, and could report a move beyond the machine's
+limits that the run then did not make.
+
+stat.tool_table entries get the pocket number as a 15th field, pocketno,
+and get_tool() may return it as a 15th item. StatMixin hands the entries
+on as they are, so the previews built on it need no change. A canon that
+returns 14 items works as before.
+
+Fixes #4813
+
+(cherry picked from commit fe5b2a4505dbf6f16bb9e969cb66e510eed7c77b)
+---
+ docs/src/config/python-interface.adoc         |  7 ++++---
+ src/emc/rs274ngc/gcodemodule.cc               | 10 ++++++++--
+ src/emc/usr_intf/axis/extensions/emcmodule.cc |  4 +++-
+ 3 files changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
+index ae38034..c2c5205 100644
+--- a/docs/src/config/python-interface.adoc
++++ b/docs/src/config/python-interface.adoc
+@@ -368,9 +368,10 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+ *tool_table*:: '(returns tuple of tool_results)' -
+   list of tool entries. Each entry is a sequence of the following fields:
+   id, xoffset, yoffset, zoffset, aoffset, boffset, coffset, uoffset, voffset,
+-  woffset, diameter, frontangle, backangle, orientation. The id and orientation
+-  are integers and the rest are floats. For the tool in the spindle use
+-  `loaded_tool`.
++  woffset, diameter, frontangle, backangle, orientation, pocketno. The id,
++  orientation and pocketno are integers and the rest are floats. The pocketno
++  is the tool's pocket number from the tool table. For the tool in the spindle
++  use `loaded_tool`.
+ [source,python]
+ ----
+ #!/usr/bin/env python3
+diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
+index cb3d7ab..8398dad 100644
+--- a/src/emc/rs274ngc/gcodemodule.cc
++++ b/src/emc/rs274ngc/gcodemodule.cc
+@@ -761,8 +761,12 @@ CANON_TOOL_TABLE GET_EXTERNAL_TOOL_TABLE(int pocket) {
+     CANON_TOOL_TABLE tdata = {-1,-1,{{0,0,0},0,0,0,0,0,0},0,0,0,0,{}};
+     canon_guard([&]{
+         py::object result = py::handle(parse_state.callback).attr("get_tool")(pocket);
+-        if(!PyTuple_Check(result.ptr()) || PyTuple_GET_SIZE(result.ptr()) != 14)
+-            throw py::type_error("get_tool: expected a tuple of 14 items");
++        // The 15th item is the tool's pocket number. Without it the pocket
++        // stays unknown (-1), and so do #<_current_pocket> and
++        // #<_selected_pocket> on a non-random tool changer.
++        if(!PyTuple_Check(result.ptr())
++           || (PyTuple_GET_SIZE(result.ptr()) != 14 && PyTuple_GET_SIZE(result.ptr()) != 15))
++            throw py::type_error("get_tool: expected a tuple of 14 or 15 items");
+         py::tuple t = py::reinterpret_borrow<py::tuple>(result);
+         // Filled only once every field parsed, so a bad entry leaves the
+         // caller the same all-defaults table PyArg_ParseTuple used to.
+@@ -781,6 +785,8 @@ CANON_TOOL_TABLE GET_EXTERNAL_TOOL_TABLE(int pocket) {
+         got.frontangle     = py::cast<double>(t[11]);
+         got.backangle      = py::cast<double>(t[12]);
+         got.orientation    = py::cast<int>(t[13]);
++        if(py::len(t) > 14)
++            got.pocketno   = py::cast<int>(t[14]);
+         tdata = got;
+     });
+     return tdata;
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index 9f7ec94..12634d9 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -1469,6 +1469,7 @@ static PyStructSequence_Field tool_fields[] = {
+     {(char*)"frontangle", NULL},
+     {(char*)"backangle", NULL},
+     {(char*)"orientation", NULL},
++    {(char*)"pocketno", NULL},
+     {},
+ };
+ 
+@@ -1476,7 +1477,7 @@ static PyStructSequence_Desc tool_result_desc = {
+     (char*)"tool_result", /* name */
+     (char*)"", /* doc */
+     tool_fields,
+-    14
++    15
+ };
+ 
+ static PyTypeObject ToolResultType;
+@@ -1497,6 +1498,7 @@ static PyObject *tool_result(const CANON_TOOL_TABLE &t) {
+     PyStructSequence_SET_ITEM(tool, 11, PyFloat_FromDouble(t.frontangle));
+     PyStructSequence_SET_ITEM(tool, 12, PyFloat_FromDouble(t.backangle));
+     PyStructSequence_SET_ITEM(tool, 13, PyLong_FromLong(t.orientation));
++    PyStructSequence_SET_ITEM(tool, 14, PyLong_FromLong(t.pocketno));
+     return tool;
+ }
+ 

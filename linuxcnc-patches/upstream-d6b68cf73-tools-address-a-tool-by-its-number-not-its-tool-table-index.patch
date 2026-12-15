@@ -1,0 +1,1061 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Mon, 9 Nov 2026 18:53:24 +0100
+Subject: [PATCH] tools: address a tool by its number, not its tool table index
+
+SET_TOOL_TABLE_ENTRY() and EMC_TOOL_SET_OFFSET named the entry to set by
+its position in LinuxCNC's internal copy of the tool table. They now
+take only the tool number, and task finds the entry. On a non-random
+changer task also updates the spindle's copy when the tool is loaded, so
+the interpreter's second SET_TOOL_TABLE_ENTRY(0, ...) for that goes.
+
+EMC_TOOL_SET_OFFSET senders that set only the tool number -
+linuxcnc.command.tool_offset(), halui, linuxcncrsh - left the index at
+0, so they overwrote the spindle's entry whichever tool they named.
+They now set that tool.
+
+EMC_TOOL_STAT.pocketPrepped, and so linuxcnc.stat.pocket_prepped, was
+the prepared tool's index; it is now its pocket number, as
+iocontrol.0.tool-prep-pocket shows it. The new toolPrepped
+(stat.tool_prepped) is its tool number. Task keeps the index to itself,
+and the interpreter looks it up from the tool number. gscreen and
+touchy, which looked the prepared tool up in stat.tool_table by that
+index, use stat.tool_prepped.
+
+sai's CHANGE_TOOL used the selected tool number as its slot; it looks
+the index up too.
+
+The sai output of G10 L1/L10/L11 loses the index and the second call;
+reload-tool/non-random expects pocket numbers in pocket_prepped.
+
+(cherry picked from commit d6b68cf73be49e82f086ba339165c09fcc557f7b)
+---
+ docs/src/code/code-notes.adoc                 |  33 +++---
+ docs/src/config/python-interface.adoc         |   8 +-
+ .../getting-started/updating-linuxcnc.adoc    |  14 +++
+ lib/python/qtvcp/widgets/fake_status.py       |   3 +-
+ src/emc/nml_intf/canon.hh                     |   4 +-
+ src/emc/nml_intf/emc.cc                       |   4 +-
+ src/emc/nml_intf/emc.hh                       |   2 +-
+ src/emc/nml_intf/emc_nml.hh                   |   7 +-
+ src/emc/nml_intf/emcops.cc                    |   3 +-
+ src/emc/rs274ngc/gcodemodule.cc               |   2 +-
+ src/emc/rs274ngc/interp_convert.cc            |  17 +--
+ src/emc/sai/saicanon.cc                       |  34 +++++-
+ src/emc/task/emccanon.cc                      |  14 +--
+ src/emc/task/emctaskmain.cc                   |   3 +-
+ src/emc/task/taskclass.cc                     | 106 ++++++++++++------
+ src/emc/task/taskclass.hh                     |   4 +-
+ src/emc/tooldata/tool_watch.cc                |   2 +-
+ src/emc/usr_intf/axis/extensions/emcmodule.cc |  11 +-
+ src/emc/usr_intf/gscreen/emc_interface.py     |   4 +-
+ src/emc/usr_intf/touchy/emc_interface.py      |   4 +-
+ tests/interp/compile/use-rs274.cc             |   2 +-
+ tests/interp/g10/g10-l1-l10/expected          |  66 ++++-------
+ tests/interp/g10/g10-l11/expected             |  12 +-
+ tests/remap/oword-pycall/expected             |  21 ++--
+ .../reload-tool/non-random/test-ui.py         |  15 ++-
+ 25 files changed, 221 insertions(+), 174 deletions(-)
+
+diff --git a/docs/src/code/code-notes.adoc b/docs/src/code/code-notes.adoc
+index 43c5d94..ea179a6 100644
+--- a/docs/src/code/code-notes.adoc
++++ b/docs/src/code/code-notes.adoc
+@@ -1157,7 +1157,7 @@ Handled by +Interp::convert_tool_select()+.
+ .. (emccanon) Builds an +EMC_TOOL_PREPARE+ message with the requested pocket number and sends it to Task, which sends it on to IO.
+    IO gets the message and asks HAL to prepare the pocket by setting +iocontrol.0.tool-prep-pocket+, +iocontrol.0.tool-prep-number+, and +iocontrol.0.tool-prepare+.
+    IO then repeatedly calls +read_tool_inputs()+ to poll the HAL pin +iocontrol.0.tool-prepared+, which signals from the toolchanger hardware, via HAL, to IO that the requested tool prep is complete.
+-   When that pin goes True, IO sets +emcioStatus.tool.pocketPrepped+ to the requested tool's pocket number.
++   When that pin goes True, IO sets +emcioStatus.tool.pocketPrepped+ and +emcioStatus.tool.toolPrepped+ to the requested tool's pocket and tool number, and keeps the tool's tooldata index to itself.
+ . Back in interp, +settings->selected_pocket+ is assigned the tooldata index of the requested tool _xxx_.
+ 
+ [NOTE]
+@@ -1171,10 +1171,10 @@ Tells the toolchanger to switch to the currently selected tool (selected by the
+ Handled by +Interp::convert_tool_change()+.
+ 
+ . The machine is asked to change to the selected tool by calling the Canon function +CHANGE_TOOL()+ with +settings->selected_pocket+ (a tooldata index).
+-.. (saicanon) Sets sai's +_active_slot+ to the passed-in pocket number.
+-   Tool information is copied from the selected pocket of of the tool table (ie, from sai's +_tools[_active_slot]+) to the spindle (aka sai's +_tools[0]+).
++.. (saicanon) Sets sai's +_active_slot+ to the tooldata index of the tool selected by +SELECT_TOOL()+.
++   Tool information is copied from that entry of the tool table (ie, from sai's +_tools[_active_slot]+) to the spindle (aka sai's +_tools[0]+).
+ .. (emccanon) Sends an +EMC_TOOL_LOAD+ message to Task, which sends it to IO.
+-   IO sets +emcioStatus.tool.toolInSpindle+ to the tool number of the tool in the pocket identified by +emcioStatus.tool.pocketPrepped+ (set by +Txxx+ aka +SELECT_TOOL()+).
++   IO sets +emcioStatus.tool.toolInSpindle+ to the tool number of the tool prepared by +Txxx+ (aka +SELECT_TOOL()+).
+    It then requests that the toolchanger hardware perform a tool change, by setting the HAL pin +iocontrol.0.tool-change+ to True.
+    Later, IO's +read_tool_inputs()+ will sense that the HAL pin +iocontrol.0.tool_changed+ has been set to True, indicating the toolchanger has completed the tool change.
+    When this happens, it calls +load_tool()+ to update the machine state.
+@@ -1213,21 +1213,19 @@ Handled by +Interp::convert_setup_tool()+.
+ .. With a random toolchanger config, if the tool is currently loaded it uses pocket 0 (pocket 0 means "the spindle"), and if the tool is not loaded it uses the pocket number in the tool changer.
+    (This difference is important.)
+ . Figures out what the new offsets should be.
+-. The new tool information (diameter, offsets, angles, and orientation), along with the tool number and pocket number, are passed to the Canon call SET_TOOL_TABLE_ENTRY().
+-.. (saicanon)  Copy the new tool information to the specified pocket (in sai's internal tool table, +_tools+).
+-.. (emccanon)  Build an +EMC_TOOL_SET_OFFSET+ message with the new tool information, and send it to Task, which passes it to IO.
+-   IO updates the specified pocket in its internal copy of the tool table (+emcioStatus.tool.toolTable+),
+-   and if the specified tool is currently loaded (it is compared to +emcioStatus.tool.toolInSpindle+) then the new tool information is copied to pocket 0 (the spindle) as well.
+-   (FIXME: that's a buglet, should only be copied on nonrandom machines.)
+-   Finally IO saves the new tool table.
++. The new tool information (diameter, offsets, angles, and orientation), along with the tool number, are passed to the Canon call SET_TOOL_TABLE_ENTRY().
++.. (saicanon)  Copy the new tool information to the tool's entry in the tool table,
++   and to the spindle's entry (0) as well if the tool is the loaded one.
++.. (emccanon)  Build an +EMC_TOOL_SET_OFFSET+ message with the tool number and the new tool information, and send it to Task.
++   Task finds the tool's entry in the tool table and updates it.
++   On a nonrandom toolchanger, if the tool is currently loaded (it is compared to +emcioStatus.tool.toolInSpindle+), the new tool information is copied to the spindle's entry (0) as well.
++   (On a random toolchanger the loaded tool's only entry is the spindle's.)
++   Finally Task saves the new tool table.
+ . Back in interp, if the modified tool is currently loaded in the spindle, and if the machine is a non-random toolchanger,
+   then the new tool information is copied from the tool's home pocket to pocket 0 (the spindle) in interp's copy of the tool table, +settings->tool_table+.
+   (This copy is not needed on random tool changer machines because there, tools don't have a home pocket and instead we just updated the tool in pocket 0 directly.).
+   The relevant numbered parameters (<<sub:numbered-parameters,#5400-#5413>>) are updated from the tool information in the spindle (by copying the information from interp's +settings->tool_table+ to +settings->parameters+).
+   (FIXME: this is a buglet, the params should only be updated if it was the current tool that was modified).
+-. If the modified tool is currently loaded in the spindle, and if the config is for a nonrandom toolchanger,
+-  then the new tool information is written to the tool table's pocket 0 as well, via a second call to SET_TOOL_TABLE_ENTRY().
+-  (This second tool-table update is not needed on random toolchanger machines because there, tools don't have a home pocket and instead we just updated the tool in pocket 0 directly.)
+ 
+ ==== M61
+ 
+@@ -1264,9 +1262,10 @@ This is not an exhaustive list!  Tool information is spread through out LinuxCNC
+ 
+ +emcioStatus+ is of type +EMC_IO_STAT+
+ 
+-emcioStatus.tool.pocketPrepped::
+-  When IO gets the signal from HAL that the toolchanger prep is complete (after a +Txxx+ command), this variable is set to the pocket of the requested tool.
+-  When IO gets the signal from HAL that the tool change itself is complete (after an +M6+ command), this variable gets reset to -1.
++emcioStatus.tool.pocketPrepped, emcioStatus.tool.toolPrepped::
++  When IO gets the signal from HAL that the toolchanger prep is complete (after a +Txxx+ command), these are set to the pocket and the tool number of the requested tool.
++  When IO gets the signal from HAL that the tool change itself is complete (after an +M6+ command), they get reset to -1.
++  Exported to Python as +linuxcnc.stat.pocket_prepped+ and +linuxcnc.stat.tool_prepped+.
+ 
+ emcioStatus.tool.toolInSpindle::
+   Tool number of the tool currently installed in the spindle.
+diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
+index c2c5205..67eb4b8 100644
+--- a/docs/src/config/python-interface.adoc
++++ b/docs/src/config/python-interface.adoc
+@@ -286,8 +286,8 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+   `motion single_stepping` flag.
+ 
+ *pocket_prepped*:: '(returns integer)' -
+-  A Tx command completed, and this pocket is prepared. -1 if no
+-  prepared pocket.
++  A Tx command completed, and the tool in this pocket is prepared. -1 if no
++  tool is prepared. On a non-random toolchanger, 0 after T0.
+ 
+ *poll()*:: -'(built-in function)'
+   method to update current status attributes.
+@@ -365,6 +365,10 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+ *tool_offset*:: '(returns tuple of floats)' -
+   offset values of the current tool.
+ 
++*tool_prepped*:: '(returns integer)' -
++  A Tx command completed, and this tool is prepared. -1 if no tool is
++  prepared.
++
+ *tool_table*:: '(returns tuple of tool_results)' -
+   list of tool entries. Each entry is a sequence of the following fields:
+   id, xoffset, yoffset, zoffset, aoffset, boffset, coffset, uoffset, voffset,
+diff --git a/docs/src/getting-started/updating-linuxcnc.adoc b/docs/src/getting-started/updating-linuxcnc.adoc
+index 65aad5e..89cfea2 100644
+--- a/docs/src/getting-started/updating-linuxcnc.adoc
++++ b/docs/src/getting-started/updating-linuxcnc.adoc
+@@ -274,6 +274,20 @@ LinuxCNC. Use *iocontrol.0.tool-prep-number* (the tool number) or
+ *iocontrol.0.tool-prep-pocket* (its pocket) instead. A HAL file that
+ still connects the pin fails to load.
+ 
++*linuxcnc.stat.pocket_prepped* is now the pocket number of the prepared
++tool, as *iocontrol.0.tool-prep-pocket* shows it. On a non-random
++toolchanger it used to be the tool's position in LinuxCNC's internal
++copy of the tool table, which some screens used to look the tool up in
++*stat.tool_table*. The new *linuxcnc.stat.tool_prepped* gives the
++prepared tool's number directly (-1 if none).
++
++The *EMC_TOOL_SET_OFFSET* message and the *SET_TOOL_TABLE_ENTRY()* canon
++call no longer take a tool table position: the tool number names the
++entry to set. Programs that sent EMC_TOOL_SET_OFFSET with only a tool
++number (*linuxcnc.command.tool_offset()*, halui, linuxcncrsh) used to
++overwrite the spindle's entry whatever tool they named; they now set
++that tool.
++
+ 
+ == Preview renderer now requires OpenGL 3.3 core
+ 
+diff --git a/lib/python/qtvcp/widgets/fake_status.py b/lib/python/qtvcp/widgets/fake_status.py
+index 8403fe7..e0bd83e 100644
+--- a/lib/python/qtvcp/widgets/fake_status.py
++++ b/lib/python/qtvcp/widgets/fake_status.py
+@@ -83,7 +83,8 @@ class fakeStatus():
+         self.motion_type = 0
+         self.optional_stop = False
+         self.paused = False
+-        self.pocket_prepped = 0
++        self.pocket_prepped = -1
++        self.tool_prepped = -1
+         self.position = (3.85175736e-09, 3.85175747e-09, 2.95467673e-09, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+         self.probe_tripped = False
+         self.probe_val = 0
+diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
+index d6b07b7..3c32447 100644
+--- a/src/emc/nml_intf/canon.hh
++++ b/src/emc/nml_intf/canon.hh
+@@ -663,7 +663,9 @@ extern void USE_SPINDLE_FORCE();
+ extern void USE_NO_SPINDLE_FORCE();
+ 
+ /* Tool Functions */
+-extern void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset, double diameter,
++/* Set the tool table entry of tool toolno. If that tool is the one in the
++   spindle, the spindle's copy is updated too. */
++extern void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+                                  double frontangle, double backangle, int orientation);
+ extern void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset);
+ 
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index caf025e..8396c8e 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -646,7 +646,8 @@ void EMC_TRAJ_CLEAR_PROBE_TRIPPED_FLAG::update(CMS * cms)
+ void EMC_TOOL_STAT::update(CMS * cms)
+ {
+     EMC_TOOL_STAT_MSG::update(cms);
+-    cms->update(pocketPrepped); // idx
++    cms->update(pocketPrepped);
++    cms->update(toolPrepped);
+     cms->update(toolInSpindle);
+     cms->update(toolFromPocket);
+ #ifdef TOOL_NML //{
+@@ -985,7 +986,6 @@ void EMC_TRAJ_ABORT::update(CMS * cms)
+ void EMC_TOOL_SET_OFFSET::update(CMS * cms)
+ {
+     EMC_TOOL_CMD_MSG::update(cms);
+-    cms->update(pocket);
+     cms->update(toolno);
+     EmcPose_update(cms, &offset);
+     cms->update(diameter);
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index 1991927..1687db8 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -420,7 +420,7 @@ extern int emcToolPrepare(int tool);
+ extern int emcToolLoad();
+ extern int emcToolUnload();
+ extern int emcToolLoadToolTable(const char *file);
+-extern int emcToolSetOffset(int pocket, int toolno, const EmcPose& offset, double diameter,
++extern int emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
+                             double frontangle, double backangle, int orientation);
+ extern int emcToolSetNumber(int toolno);
+ 
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index d7e1c7d..8ba372c 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -1650,7 +1650,6 @@ class EMC_TOOL_SET_OFFSET:public EMC_TOOL_CMD_MSG {
+   public:
+     EMC_TOOL_SET_OFFSET()
+       : EMC_TOOL_CMD_MSG(EMC_TOOL_SET_OFFSET_TYPE, sizeof(EMC_TOOL_SET_OFFSET)),
+-        pocket(0),
+         toolno(0),
+         offset{},
+         diameter(0.0),
+@@ -1664,8 +1663,7 @@ class EMC_TOOL_SET_OFFSET:public EMC_TOOL_CMD_MSG {
+     // cppcheck-suppress duplInheritedMember
+     void update(CMS * cms);
+ 
+-    int pocket;
+-    int toolno;
++    int toolno;  // the tool whose entry is set
+     EmcPose offset;
+     double diameter;
+     double frontangle;
+@@ -1710,7 +1708,8 @@ class EMC_TOOL_STAT:public EMC_TOOL_STAT_MSG {
+     void update(CMS * cms);
+     EMC_TOOL_STAT& operator =(const EMC_TOOL_STAT &) = delete; // No copy assignment
+ 
+-    int pocketPrepped;		// idx ready for loading from
++    int pocketPrepped;		// pocket of the prepared tool, -1 if none
++    int toolPrepped;		// tool number of the prepared tool, -1 if none
+     int toolInSpindle;		// tool loaded, 0 is no tool
+     int toolFromPocket;     // tool was loaded from this pocket
+ #ifdef TOOL_NML //{
+diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
+index 6253805..ca854ce 100644
+--- a/src/emc/nml_intf/emcops.cc
++++ b/src/emc/nml_intf/emcops.cc
+@@ -170,7 +170,8 @@ EMC_TASK_STAT::EMC_TASK_STAT()
+ 
+ EMC_TOOL_STAT::EMC_TOOL_STAT()
+   : EMC_TOOL_STAT_MSG(EMC_TOOL_STAT_TYPE, sizeof(EMC_TOOL_STAT)),
+-    pocketPrepped(0), // idx
++    pocketPrepped(-1),
++    toolPrepped(-1),
+     toolInSpindle(0), // toolno
+     toolFromPocket(0), // tool_from_pocket
+     toolTableCurrent CANON_TOOL_TABLE_INIT
+diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
+index 3dda135..b927f1f 100644
+--- a/src/emc/rs274ngc/gcodemodule.cc
++++ b/src/emc/rs274ngc/gcodemodule.cc
+@@ -603,7 +603,7 @@ void COMMENT(const char *comment) {
+     parse_state.canon->comment(comment);
+ }
+ 
+-void SET_TOOL_TABLE_ENTRY(int /*pocket*/, int /*toolno*/, const EmcPose& /*offset*/, double /*diameter*/,
++void SET_TOOL_TABLE_ENTRY(int /*toolno*/, const EmcPose& /*offset*/, double /*diameter*/,
+                           double /*frontangle*/, double /*backangle*/, int /*orientation*/) {
+ }
+ 
+diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
+index 2e705fc..c032154 100644
+--- a/src/emc/rs274ngc/interp_convert.cc
++++ b/src/emc/rs274ngc/interp_convert.cc
+@@ -4853,8 +4853,7 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+         settings->tool_table[idx].orientation = q;
+     }
+ 
+-    SET_TOOL_TABLE_ENTRY(idx,
+-                         settings->tool_table[idx].toolno,
++    SET_TOOL_TABLE_ENTRY(settings->tool_table[idx].toolno,
+                          settings->tool_table[idx].offset,
+                          settings->tool_table[idx].diameter,
+                          settings->tool_table[idx].frontangle,
+@@ -4911,20 +4910,6 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+     settings->parameters[5412] = settings->tool_table[0].backangle;
+     settings->parameters[5413] = settings->tool_table[0].orientation;
+ 
+-    // if the modified tool is currently in the spindle, then copy its
+-    // information to index 0 of the tool table (which signifies the
+-    // spindle)
+-    if (   !_setup.random_toolchanger
+-           && idx == settings->current_pocket) {
+-        SET_TOOL_TABLE_ENTRY(0,
+-                             settings->tool_table[idx].toolno,
+-                             settings->tool_table[idx].offset,
+-                             settings->tool_table[idx].diameter,
+-                             settings->tool_table[idx].frontangle,
+-                             settings->tool_table[idx].backangle,
+-                             settings->tool_table[idx].orientation);
+-    }
+-
+     return INTERP_OK;
+ }
+ 
+diff --git a/src/emc/sai/saicanon.cc b/src/emc/sai/saicanon.cc
+index 9dc4a71..914c4ce 100644
+--- a/src/emc/sai/saicanon.cc
++++ b/src/emc/sai/saicanon.cc
+@@ -513,8 +513,13 @@ void USE_NO_SPINDLE_FORCE()
+ {PRINT("USE_NO_SPINDLE_FORCE()\n");}
+ 
+ /* Tool Functions */
+-void SET_TOOL_TABLE_ENTRY(int idx, int toolno, const EmcPose& offset, double diameter,
++void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+                           double frontangle, double backangle, int orientation) {
++    int idx = tooldata_find_index_for_tool(toolno);
++    if (idx < 0) {
++        UNEXPECTED_MSG;
++        return;
++    }
+ 
+ #ifdef TOOL_NML //{
+     _sai._tools[idx].toolno = toolno;
+@@ -537,10 +542,27 @@ void SET_TOOL_TABLE_ENTRY(int idx, int toolno, const EmcPose& offset, double dia
+     if (tooldata_put(tdata,idx) == IDX_FAIL) {
+         fprintf(stderr,"UNEXPECTED idx %s %d\n",__FILE__,__LINE__);
+     }
++    // sai is a non-random changer: the loaded tool's copy in the spindle's
++    // entry (0) is updated along with its home entry
++    if (idx != 0 && _sai._active_slot == idx) {
++        CANON_TOOL_TABLE spindle;
++        if (tooldata_get(&spindle,0) != IDX_OK) {
++            UNEXPECTED_MSG;
++        }
++        spindle.toolno = toolno;
++        spindle.offset = offset;
++        spindle.diameter = diameter;
++        spindle.frontangle = frontangle;
++        spindle.backangle = backangle;
++        spindle.orientation = orientation;
++        if (tooldata_put(spindle,0) == IDX_FAIL) {
++            UNEXPECTED_MSG;
++        }
++    }
+ #endif //}
+ 
+-    ECHO_WITH_ARGS("%d, %d, %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f, %.4f, %.4f, %d",
+-            idx, toolno,
++    ECHO_WITH_ARGS("%d, %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f, %.4f, %.4f, %d",
++            toolno,
+             offset.tran.x, offset.tran.y, offset.tran.z, offset.a, offset.b, offset.c, offset.u, offset.v, offset.w,
+             frontangle, backangle, orientation);
+ }
+@@ -555,12 +577,12 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+ void CHANGE_TOOL()
+ {
+   PRINT("CHANGE_TOOL()\n");
+-  _sai._active_slot = _sai._selected_tool;
++  _sai._active_slot = tooldata_find_index_for_tool(_sai._selected_tool);
+ #ifdef TOOL_NML //{
+   _sai._tools[0] = _sai._tools[_sai._active_slot];
+ #else //}{
+     CANON_TOOL_TABLE tdata;
+-    if (tooldata_get(&tdata,_sai._selected_tool) != IDX_OK) {
++    if (tooldata_get(&tdata,_sai._active_slot) != IDX_OK) {
+         UNEXPECTED_MSG;
+     }
+     _sai._tools[0] = tdata;
+@@ -570,7 +592,7 @@ void CHANGE_TOOL()
+ #endif //}
+ }
+ 
+-void SELECT_TOOL(int tool)//TODO: fix slot number
++void SELECT_TOOL(int tool)
+ {
+   PRINT("SELECT_TOOL(%d)\n", tool);
+   _sai._selected_tool = tool;
+diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
+index 90668ac..3ec70b7 100644
+--- a/src/emc/task/emccanon.cc
++++ b/src/emc/task/emccanon.cc
+@@ -2914,11 +2914,10 @@ void USE_NO_SPINDLE_FORCE(void)
+ /* Tool Functions */
+ 
+ /* this is called with distances in external (machine) units */
+-void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset, double diameter,
++void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+                           double frontangle, double backangle, int orientation) {
+     auto o = std::make_unique<EMC_TOOL_SET_OFFSET>();
+     flush_segments();
+-    o->pocket = pocket;
+     o->toolno = toolno;
+     o->offset = offset;
+     o->diameter = diameter;
+@@ -3968,13 +3967,14 @@ int GET_EXTERNAL_TOOL_SLOT()
+     return tooldata_find_index_for_tool(toolno);
+ }
+ 
+-// If the tool changer has prepped a pocket (after a Txxx command) and is
+-// ready to perform a tool change, return the currently prepped pocket
+-// number.  If the tool changer is idle (because no Txxx command has been
+-// run, or because an M6 tool change has completed), return -1.
++// If the tool changer has prepped a tool (after a Txxx command) and is
++// ready to perform a tool change, return the tooldata index of that tool.
++// If the tool changer is idle (because no Txxx command has been run, or
++// because an M6 tool change has completed), return -1.
+ int GET_EXTERNAL_SELECTED_TOOL_SLOT()
+ {
+-    return emcStatus->io.tool.pocketPrepped; //idx
++    int toolno = emcStatus->io.tool.toolPrepped;
++    return toolno < 0 ? -1 : tooldata_find_index_for_tool(toolno);
+ }
+ 
+ int GET_EXTERNAL_TC_FAULT()
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index a3b5256..bafd59a 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -2175,8 +2175,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 
+     case EMC_TOOL_SET_OFFSET_TYPE:
+ 	emc_tool_set_offset_msg = reinterpret_cast<EMC_TOOL_SET_OFFSET *>(cmd);
+-	retval = emcToolSetOffset(emc_tool_set_offset_msg->pocket,
+-                                  emc_tool_set_offset_msg->toolno,
++	retval = emcToolSetOffset(emc_tool_set_offset_msg->toolno,
+                                   emc_tool_set_offset_msg->offset,
+                                   emc_tool_set_offset_msg->diameter,
+                                   emc_tool_set_offset_msg->frontangle,
+diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
+index e5f1bae..9eb8961 100644
+--- a/src/emc/task/taskclass.cc
++++ b/src/emc/task/taskclass.cc
+@@ -113,9 +113,9 @@ int emcToolPrepare(int tool) { return task_methods->emcToolPrepare(tool); }
+ int emcToolLoad() { return task_methods->emcToolLoad(); }
+ int emcToolUnload()  { return task_methods->emcToolUnload(); }
+ int emcToolLoadToolTable(const char *file) { return task_methods->emcToolLoadToolTable(file); }
+-int emcToolSetOffset(int pocket, int toolno, const EmcPose& offset, double diameter,
++int emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
+                      double frontangle, double backangle, int orientation) {
+-    return task_methods->emcToolSetOffset( pocket,  toolno,  offset,  diameter,
++    return task_methods->emcToolSetOffset( toolno,  offset,  diameter,
+ 					   frontangle,  backangle,  orientation); }
+ int emcToolSetNumber(int toolno) { return task_methods->emcToolSetNumber(toolno); }
+ 
+@@ -202,7 +202,7 @@ Task::Task(EMC_IO_STAT & emcioStatus_in) :
+     }
+ 
+     emcioStatus.status = RCS_STATUS::DONE;//TODO??
+-    emcioStatus.tool.pocketPrepped = -1;
++    set_prepped(-1);
+ 
+     if(!random_toolchanger) {
+         CANON_TOOL_TABLE tdata = tooldata_entry_init();
+@@ -472,7 +472,7 @@ int Task::emcToolPrepare(int toolno)
+     if (!random_toolchanger && toolno == 0) { idx = 0; }
+ #endif
+     if (idx == -1) {  // not found
+-        emcioStatus.tool.pocketPrepped = -1;
++        set_prepped(-1);
+     } else {
+         if (tooldata_get(&tdata,idx) != IDX_OK) {
+             UNEXPECTED_MSG;
+@@ -488,7 +488,7 @@ int Task::emcToolPrepare(int toolno)
+             // RANDOM_TOOLCHANGER
+             hal_set_si32(iocontrol_data->tool_prep_number, tdata.toolno);
+             if (idx == 0) {
+-                emcioStatus.tool.pocketPrepped      = 0; // pocketPrepped is an idx
++                set_prepped(0);
+                 hal_set_si32(iocontrol_data->tool_prep_pocket, 0);
+                 return 0;
+             }
+@@ -496,7 +496,7 @@ int Task::emcToolPrepare(int toolno)
+         } else {
+             // NON_RANDOM_TOOLCHANGER
+             if (idx == 0) {
+-                emcioStatus.tool.pocketPrepped      = 0; // pocketPrepped is an idx
++                set_prepped(0);
+                 hal_set_si32(iocontrol_data->tool_prep_number, 0);
+                 hal_set_si32(iocontrol_data->tool_prep_pocket, 0);
+             } else {
+@@ -506,7 +506,7 @@ int Task::emcToolPrepare(int toolno)
+         }
+         // it doesn't make sense to prep the spindle pocket
+         if (random_toolchanger && idx == 0) {
+-            emcioStatus.tool.pocketPrepped = 0; // idx
++            set_prepped(0);
+             return 0;
+         }
+     }
+@@ -520,24 +520,52 @@ int Task::emcToolPrepare(int toolno)
+     return 0;
+ }
+ 
++// Record the prepared tool: its index for task, its tool number and pocket
++// for the status (pocketPrepped, toolPrepped). -1 is none.
++void Task::set_prepped(int idx)
++{
++    prepped_index = idx;
++    if (idx < 0) {
++        emcioStatus.tool.pocketPrepped = -1;
++        emcioStatus.tool.toolPrepped = -1;
++        return;
++    }
++    CANON_TOOL_TABLE tdata;
++    if (tooldata_get(&tdata,idx) != IDX_OK) {
++        UNEXPECTED_MSG;
++    }
++    if (random_toolchanger) {
++        // a random changer's index is the pocket; 0 is the spindle
++        emcioStatus.tool.pocketPrepped = idx;
++        emcioStatus.tool.toolPrepped = tdata.toolno;
++    } else if (idx == 0) {
++        // T0, no tool
++        emcioStatus.tool.pocketPrepped = 0;
++        emcioStatus.tool.toolPrepped = 0;
++    } else {
++        emcioStatus.tool.pocketPrepped = tdata.pocketno;
++        emcioStatus.tool.toolPrepped = tdata.toolno;
++    }
++}
++
+ int Task::emcToolLoad()//EMC_TOOL_LOAD_TYPE
+ {
+     // it doesn't make sense to load a tool from the spindle pocket
+-    if (random_toolchanger && emcioStatus.tool.pocketPrepped == 0) {
++    if (random_toolchanger && prepped_index == 0) {
+         return 0;
+     }
+ 
+     // it's not necessary to load the tool already in the spindle
+     CANON_TOOL_TABLE tdata;
+-    if (tooldata_get(&tdata, emcioStatus.tool.pocketPrepped) != IDX_OK) {
++    if (tooldata_get(&tdata, prepped_index) != IDX_OK) {
+         UNEXPECTED_MSG;
+     }
+-    if (!random_toolchanger && (emcioStatus.tool.pocketPrepped > 0) &&
++    if (!random_toolchanger && (prepped_index > 0) &&
+         (emcioStatus.tool.toolInSpindle == tdata.toolno) ) {
+         return 0;
+     }
+ 
+-    if (emcioStatus.tool.pocketPrepped != -1) {
++    if (prepped_index != -1) {
+         //notify HW for toolchange
+         hal_set_bool(iocontrol_data->tool_change, 1);
+         // the feedback logic is done inside read_hal_inputs() we only
+@@ -566,36 +594,48 @@ int Task::emcToolLoadToolTable(const char *file)//EMC_TOOL_LOAD_TOOL_TABLE_TYPE
+     return 0;
+ }
+ 
+-int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset, double diameter,
++int Task::emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
+                      double frontangle, double backangle, int orientation)//EMC_TOOL_SET_OFFSET
+ {
+-
+-    int o;
+-    double d, f, b;
+-
+-    d = diameter;
+-    f = frontangle;
+-    b = backangle;
+-    o = orientation;
++    int idx = tooldata_find_index_for_tool(toolno);
+ 
+     rtapi_print_msg(RTAPI_MSG_DBG,
+             "EMC_TOOL_SET_OFFSET idx=%d toolno=%d zoffset=%lf, "
+             "xoffset=%lf, diameter=%lf, "
+             "frontangle=%lf, backangle=%lf, orientation=%d\n",
+-            idx, toolno, offset.tran.z, offset.tran.x, d, f, b, o);
++            idx, toolno, offset.tran.z, offset.tran.x, diameter, frontangle,
++            backangle, orientation);
+     CANON_TOOL_TABLE tdata;
+-    if (tooldata_get(&tdata,idx) != IDX_OK) {
+-        UNEXPECTED_MSG;
++    if (idx < 0 || tooldata_get(&tdata,idx) != IDX_OK) {
++        emcOperatorError(gettext("Tool %d not in the tool table"), toolno);
++        return -1;
+     }
+-    tdata.toolno = toolno;
+     tdata.offset = offset;
+-    tdata.diameter = d;
+-    tdata.frontangle = f;
+-    tdata.backangle = b;
+-    tdata.orientation = o;
++    tdata.diameter = diameter;
++    tdata.frontangle = frontangle;
++    tdata.backangle = backangle;
++    tdata.orientation = orientation;
+     if (tooldata_put(tdata,idx) != IDX_OK) {
+         UNEXPECTED_MSG;
+     }
++    // A non-random changer keeps the loaded tool in its home entry and a
++    // copy in the spindle's (0); the copy is what is in effect.
++    if (!random_toolchanger && idx != 0
++        && emcioStatus.tool.toolInSpindle == toolno) {
++        CANON_TOOL_TABLE spindle;
++        if (tooldata_get(&spindle,0) != IDX_OK) {
++            UNEXPECTED_MSG;
++        }
++        spindle.toolno = toolno;
++        spindle.offset = offset;
++        spindle.diameter = diameter;
++        spindle.frontangle = frontangle;
++        spindle.backangle = backangle;
++        spindle.orientation = orientation;
++        if (tooldata_put(spindle,0) != IDX_OK) {
++            UNEXPECTED_MSG;
++        }
++    }
+     update_current_tool();
+     if (0 != tooldata_save(tooltable_filename)) {
+         emcioStatus.status = RCS_STATUS::ERROR;
+@@ -660,20 +700,20 @@ int Task::emcToolSetNumber(int toolno)//EMC_TOOL_SET_NUMBER
+ int Task::read_tool_inputs(void)
+ {
+     if (hal_get_bool(iocontrol_data->tool_prepare) && hal_get_bool(iocontrol_data->tool_prepared)) {
+-        emcioStatus.tool.pocketPrepped = prep_index; //check if tool has been (idx) prepared
++        set_prepped(prep_index);
+         hal_set_bool(iocontrol_data->tool_prepare, 0);
+         emcioStatus.status = RCS_STATUS::DONE;  // we finally finished to do tool-changing, signal task with RCS_DONE
+         return 10; //prepped finished
+     }
+ 
+     if (hal_get_bool(iocontrol_data->tool_change) && hal_get_bool(iocontrol_data->tool_changed)) {
+-        if(!random_toolchanger && emcioStatus.tool.pocketPrepped == 0) {
++        if(!random_toolchanger && prepped_index == 0) {
+             emcioStatus.tool.toolInSpindle = 0;
+             emcioStatus.tool.toolFromPocket = hal_set_si32(iocontrol_data->tool_from_pocket, 0);
+         } else {
+             // the tool now in the spindle is the one that was prepared
+             CANON_TOOL_TABLE tdata;
+-            if (tooldata_get(&tdata,emcioStatus.tool.pocketPrepped) != IDX_OK) {
++            if (tooldata_get(&tdata,prepped_index) != IDX_OK) {
+                 UNEXPECTED_MSG; return -1;
+             }
+             emcioStatus.tool.toolInSpindle = tdata.toolno;
+@@ -683,8 +723,8 @@ int Task::read_tool_inputs(void)
+              emcioStatus.tool.toolFromPocket = hal_set_si32(iocontrol_data->tool_from_pocket, 0);
+         }
+         hal_set_si32(iocontrol_data->tool_number, emcioStatus.tool.toolInSpindle); //likewise in HAL
+-        load_tool(emcioStatus.tool.pocketPrepped);
+-        emcioStatus.tool.pocketPrepped = -1; //reset the tool preped number, -1 to permit tool 0 to be loaded
++        load_tool(prepped_index);
++        set_prepped(-1); // -1 to permit tool 0 to be loaded
+         hal_set_si32(iocontrol_data->tool_prep_number, 0); //likewise in HAL
+         hal_set_si32(iocontrol_data->tool_prep_pocket, 0); //likewise in HAL
+         prep_index = 0;
+diff --git a/src/emc/task/taskclass.hh b/src/emc/task/taskclass.hh
+index e2c607b..ac9ca3a 100644
+--- a/src/emc/task/taskclass.hh
++++ b/src/emc/task/taskclass.hh
+@@ -66,7 +66,7 @@ public:
+     virtual int emcCoolantMistOff();
+     virtual int emcCoolantFloodOn();
+     virtual int emcCoolantFloodOff();
+-    virtual int emcToolSetOffset(int pocket, int toolno, const EmcPose& offset, double diameter,
++    virtual int emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
+ 				 double frontangle, double backangle, int orientation);
+     virtual int emcToolPrepare(int tool);
+     virtual int emcToolLoad();
+@@ -92,6 +92,8 @@ public:
+     tooldb_t db_mode {tooldb_t::DB_NOTUSED};
+     int tool_status;
+     int prep_index {0};  // tooldata index of the tool being prepared
++    int prepped_index {-1};  // tooldata index of the prepared tool, -1 none
++    void set_prepped(int idx);
+ };
+ 
+ extern Task *task_methods;
+diff --git a/src/emc/tooldata/tool_watch.cc b/src/emc/tooldata/tool_watch.cc
+index 4cea7e2..854b872 100644
+--- a/src/emc/tooldata/tool_watch.cc
++++ b/src/emc/tooldata/tool_watch.cc
+@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
+         }
+         EMC_STAT *emcStatus = static_cast<EMC_STAT*>(stat->get_address());
+         fprintf(stderr, DATA_FMT
+-               , emcStatus->io.tool.pocketPrepped // idx
++               , emcStatus->io.tool.pocketPrepped
+                , emcStatus->io.tool.toolInSpindle // toolno
+ #ifdef TOOL_NML //{
+                , emcStatus->io.tool.toolTable[0].toolno
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index 12634d9..26d9813 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -1209,10 +1209,13 @@ static PyMemberDef Stat_members[] = {
+ // io
+ // EMC_TOOL_STAT io.tool
+     { "pocket_prepped", T_INT, O(io.tool.pocketPrepped), READONLY,
+-        "The index into the stat.tool_table list of the tool currently prepped for\n"
+-        "tool change, or -1 no tool is prepped.  On a Random toolchanger this is the\n"
+-        "same as the tool's pocket number.  On a Non-random toolchanger it's a random\n"
+-        "small integer."
++        "The pocket number of the tool prepped for tool change by the last\n"
++        "T-word, or -1 if no tool is prepped. 0 after T0 on a non-random\n"
++        "toolchanger."
++    },
++    { "tool_prepped", T_INT, O(io.tool.toolPrepped), READONLY,
++        "The tool number of the tool prepped for tool change by the last\n"
++        "T-word, or -1 if no tool is prepped."
+     },
+     { "tool_in_spindle", T_INT, O(io.tool.toolInSpindle), READONLY,
+         "The tool number of the currently loaded tool, or 0 if no tool is loaded."
+diff --git a/src/emc/usr_intf/gscreen/emc_interface.py b/src/emc/usr_intf/gscreen/emc_interface.py
+index e58e872..1fc070c 100644
+--- a/src/emc/usr_intf/gscreen/emc_interface.py
++++ b/src/emc/usr_intf/gscreen/emc_interface.py
+@@ -475,8 +475,8 @@ class emc_status:
+             self.data.dtg = self.emcstat.distance_to_go
+             self.data.velocity = self.convert_units(self.emcstat.current_vel) * 60.0
+             self.data.delay = self.emcstat.delay_left
+-            if self.emcstat.pocket_prepped == -1:
++            if self.emcstat.tool_prepped == -1:
+                 self.data.preppedtool = None
+             else:
+-                self.data.preppedtool = self.emcstat.tool_table[self.emcstat.pocket_prepped].id
++                self.data.preppedtool = self.emcstat.tool_prepped
+ 
+diff --git a/src/emc/usr_intf/touchy/emc_interface.py b/src/emc/usr_intf/touchy/emc_interface.py
+index 25ba4e8..ac9bde1 100644
+--- a/src/emc/usr_intf/touchy/emc_interface.py
++++ b/src/emc/usr_intf/touchy/emc_interface.py
+@@ -437,10 +437,10 @@ class emc_status:
+                 set_text(self.status['spindlespeed'], "%d" % self.emcstat.spindle[0]['speed'])
+                 set_text(self.status['spindlespeed2'], "%d" % self.emcstat.spindle[0]['speed'])
+                 set_text(self.status['loadedtool'], "%d" % self.emcstat.tool_in_spindle)
+-                if self.emcstat.pocket_prepped == -1:
++                if self.emcstat.tool_prepped == -1:
+                         set_text(self.status['preppedtool'], _("None"))
+                 else:
+-                        set_text(self.status['preppedtool'], "%d" % self.emcstat.tool_table[self.emcstat.pocket_prepped].id)
++                        set_text(self.status['preppedtool'], "%d" % self.emcstat.tool_prepped)
+ 
+                 tt = ""
+                 for p, t in zip(list(range(len(self.emcstat.tool_table))), self.emcstat.tool_table):
+diff --git a/tests/interp/compile/use-rs274.cc b/tests/interp/compile/use-rs274.cc
+index 126ef30..1b21a9e 100644
+--- a/tests/interp/compile/use-rs274.cc
++++ b/tests/interp/compile/use-rs274.cc
+@@ -143,7 +143,7 @@ void WAIT_SPINDLE_ORIENT_COMPLETE(int spindle, double timeout) {}
+ void LOCK_SPINDLE_Z() {}
+ void USE_SPINDLE_FORCE() {}
+ void USE_NO_SPINDLE_FORCE() {}
+-void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset, double diameter,
++void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+                                  double frontangle, double backangle, int orientation) {}
+ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {}
+ void CHANGE_TOOL() {}	
+diff --git a/tests/interp/g10/g10-l1-l10/expected b/tests/interp/g10/g10-l1-l10/expected
+index 0cad340..923f924 100644
+--- a/tests/interp/g10/g10-l1-l10/expected
++++ b/tests/interp/g10/g10-l1-l10/expected
+@@ -10,91 +10,72 @@
+  N..... COMMENT("interpreter: continuing to use same coordinate system")
+  N..... MESSAGE("G10 L1: set tool offsets direct")
+  N..... MESSAGE(" part 1")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... USE_TOOL_LENGTH_OFFSET(1.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 1 0 0: 1.000000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 1.0000 2.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 1.0000 2.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 1.0000 2.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 1 2 0: 1.000000 2.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 1.0000 2.0000 3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 1.0000 2.0000 3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 1.0000 2.0000 3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 1 2 3: 1.000000 2.000000 3.000000")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" part 2")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 1 0 0: 1.000000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 1.0000 2.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 1.0000 2.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 1.0000 2.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 1 2 0: 1.000000 2.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 1.0000 2.0000 3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 1.0000 2.0000 3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 1.0000 2.0000 3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 1 2 3: 1.000000 2.000000 3.000000")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE("G10 L10: set tool offsets relative to position")
+  N..... MESSAGE(" part 1")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... STRAIGHT_TRAVERSE(0.1000, 0.2000, 0.3000, 0.0000, 0.0000, 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.9000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.9000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.9000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... USE_TOOL_LENGTH_OFFSET(-0.9000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be -.9 0 0: -0.900000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.9000 -1.8000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.9000 -1.8000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.9000 -1.8000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be -.9 -1.8 0: -0.900000 -1.800000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.9000 -1.8000 -2.7000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.9000 -1.8000 -2.7000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.9000 -1.8000 -2.7000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be -.9 -1.8 -2.7: -0.900000 -1.800000 -2.700000")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" part 2")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.1000 0.2000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.1000 0.2000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.1000 0.2000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be .1 .2 .3: 0.100000 0.200000 0.300000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.9000 0.2000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.9000 0.2000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.9000 0.2000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be -.9 0.2 .3: -0.900000 0.200000 0.300000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.9000 -1.8000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.9000 -1.8000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.9000 -1.8000 0.3000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be -.9 -1.8 .3: -0.900000 -1.800000 0.300000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.9000 -1.8000 -2.7000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.9000 -1.8000 -2.7000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.9000 -1.8000 -2.7000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be -.9 -1.8 -2.7: -0.900000 -1.800000 -2.700000")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE("G10 L10: set tool offsets relative to position + 45 deg. rotation")
+  N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(45.0000)
+  N..... STRAIGHT_TRAVERSE(0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be -.707 -.707 0: -0.707107 -0.707107 0.000000")
+  N..... USE_TOOL_LENGTH_OFFSET(-0.7071 -0.7071 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 1 0: 1.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 -1.4142 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 -1.4142 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 -1.4142 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 0 -1.414 0: 0.000000 -1.414214 0.000000")
+  N..... MESSAGE(" should be 1 0: 1.000000 0.000000")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 -1.4142 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+@@ -104,17 +85,14 @@
+  N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(45.0000)
+  N..... STRAIGHT_TRAVERSE(0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 -1.4142 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 -1.4142 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 -1.4142 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be 0 -1.414 0: 0.000000 -1.414214 0.000000")
+  N..... MESSAGE(" should be 1 0: 0.000000 0.000000")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 -1.4142 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+diff --git a/tests/interp/g10/g10-l11/expected b/tests/interp/g10/g10-l11/expected
+index 867b953..0a98973 100644
+--- a/tests/interp/g10/g10-l11/expected
++++ b/tests/interp/g10/g10-l11/expected
+@@ -17,8 +17,7 @@
+  N..... COMMENT("interpreter: setting coordinate system origin")
+  N..... COMMENT("interpreter: continuing to use same coordinate system")
+  N..... STRAIGHT_TRAVERSE(-1.3321, -1.7960, -27.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 -3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 -3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 -3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+@@ -27,8 +26,7 @@
+  N..... SET_G92_OFFSET(0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(20.0000)
+  N..... STRAIGHT_TRAVERSE(-5.4689, -3.3304, -24.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE("-4.000000")
+  N..... SET_G5X_OFFSET(3, 7.0000, 8.0000, -9.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_G92_OFFSET(0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+@@ -38,8 +36,7 @@
+  N..... SET_G92_OFFSET(-43.0622, -47.4282, -76.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(10.0000)
+  N..... STRAIGHT_TRAVERSE(41.7301, 45.6322, 49.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 -3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 -3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 -3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+@@ -48,8 +45,7 @@
+  N..... SET_G92_OFFSET(-43.0622, -47.4282, -76.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(20.0000)
+  N..... STRAIGHT_TRAVERSE(37.5933, 44.0978, 52.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_TOOL_TABLE_ENTRY(1, 1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+- N..... SET_TOOL_TABLE_ENTRY(0, 1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++ N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE("-4.000000")
+  N..... SET_G5X_OFFSET(1, 1.0000, 2.0000, -3.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(10.0000)
+diff --git a/tests/remap/oword-pycall/expected b/tests/remap/oword-pycall/expected
+index a11f8e0..b0de751 100644
+--- a/tests/remap/oword-pycall/expected
++++ b/tests/remap/oword-pycall/expected
+@@ -13,14 +13,13 @@ multiply: number of arguments= 3
+    10 N..... CHANGE_TOOL()
+    11 N..... USE_TOOL_LENGTH_OFFSET(10.0000 0.0000 20.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+    12 N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+-   13 N..... SET_TOOL_TABLE_ENTRY(1, 1, 20.0000 30.0000 40.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+-   14 N..... SET_TOOL_TABLE_ENTRY(0, 1, 20.0000 30.0000 40.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+-   15 N..... USE_TOOL_LENGTH_OFFSET(20.0000 30.0000 40.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+-   16 N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+-   17 N..... SET_XY_ROTATION(0.0000)
+-   18 N..... SET_FEED_MODE(0, 0)
+-   19 N..... SET_FEED_RATE(0.0000)
+-   20 N..... STOP_SPINDLE_TURNING(0)
+-   21 N..... SET_SPINDLE_MODE(0 0.0000)
+-   22 N..... PROGRAM_END()
+-   23 N..... ON_RESET()
++   13 N..... SET_TOOL_TABLE_ENTRY(1, 20.0000 30.0000 40.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++   14 N..... USE_TOOL_LENGTH_OFFSET(20.0000 30.0000 40.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++   15 N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
++   16 N..... SET_XY_ROTATION(0.0000)
++   17 N..... SET_FEED_MODE(0, 0)
++   18 N..... SET_FEED_RATE(0.0000)
++   19 N..... STOP_SPINDLE_TURNING(0)
++   20 N..... SET_SPINDLE_MODE(0 0.0000)
++   21 N..... PROGRAM_END()
++   22 N..... ON_RESET()
+diff --git a/tests/toolchanger/reload-tool/non-random/test-ui.py b/tests/toolchanger/reload-tool/non-random/test-ui.py
+index fca46c3..9adbf12 100755
+--- a/tests/toolchanger/reload-tool/non-random/test-ui.py
++++ b/tests/toolchanger/reload-tool/non-random/test-ui.py
+@@ -122,7 +122,8 @@ time.sleep(stat_poll_wait)
+ s.poll()
+ assert(s.tool_in_spindle == 0)
+ assert(s.tool_from_pocket == 0);
+-assert(s.pocket_prepped == 6)  # ugh, non-random tc gives you tool-table-array index, not pocket
++assert(s.pocket_prepped == 46)
++assert(s.tool_prepped == 2)
+ 
+ 
+ #
+@@ -143,7 +144,7 @@ time.sleep(stat_poll_wait)
+ s.poll()
+ assert(s.tool_in_spindle == 0)
+ assert(s.tool_from_pocket == 0);
+-assert(s.pocket_prepped == 6)
++assert(s.pocket_prepped == 46)
+ 
+ h['tool-changed'] = True
+ wait_for_hal_pin('tool-change', False)
+@@ -198,7 +199,8 @@ time.sleep(stat_poll_wait)
+ s.poll()
+ assert(s.tool_in_spindle == 2)
+ assert(s.tool_from_pocket == 46);
+-assert(s.pocket_prepped == 4)
++assert(s.pocket_prepped == 9)
++assert(s.tool_prepped == 12)
+ 
+ 
+ #
+@@ -220,7 +222,7 @@ time.sleep(stat_poll_wait)
+ s.poll()
+ assert(s.tool_in_spindle == 2)
+ assert(s.tool_from_pocket == 46);
+-assert(s.pocket_prepped == 4)
++assert(s.pocket_prepped == 9)
+ 
+ h['tool-prepared'] = True
+ wait_for_hal_pin('tool-prepare', False)
+@@ -237,7 +239,7 @@ time.sleep(stat_poll_wait)
+ s.poll()
+ assert(s.tool_in_spindle == 2)
+ assert(s.tool_from_pocket == 46);
+-assert(s.pocket_prepped == 6)
++assert(s.pocket_prepped == 46)
+ 
+ 
+ #
+@@ -263,7 +265,7 @@ time.sleep(stat_poll_wait)
+ s.poll()
+ assert(s.tool_in_spindle == 2)
+ assert(s.tool_from_pocket == 46);
+-assert(s.pocket_prepped == 6)
++assert(s.pocket_prepped == 46)
+ 
+ assert(abs(s.joint_position[0] -xtool) < EPSILON)
+ assert(abs(s.joint_position[1] -ytool) < EPSILON)
+@@ -288,6 +290,7 @@ s.poll()
+ assert(s.tool_in_spindle == 2)
+ assert(s.tool_from_pocket == 46);
+ assert(s.pocket_prepped == 0)
++assert(s.tool_prepped == 0)
+ 
+ h['tool-prepared'] = True
+ wait_for_hal_pin('tool-prepare', False)

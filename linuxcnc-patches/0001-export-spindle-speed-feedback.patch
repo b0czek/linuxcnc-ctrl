@@ -12,7 +12,7 @@ Subject: [PATCH] emc: expose spindle speed feedback in status
  5 files changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 3809d6b..299418c 100644
+index 5be6a75..10a9058 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -1018,6 +1018,7 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
@@ -24,10 +24,10 @@ index 3809d6b..299418c 100644
      cms->update(css_maximum);
      cms->update(css_factor);
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index d31f9a5..9e1d4d0 100644
+index 459cb34..beb0653 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -1160,7 +1160,8 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+@@ -1162,7 +1162,8 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
      // cppcheck-suppress duplInheritedMember
      void update(CMS * cms);
  
@@ -38,7 +38,7 @@ index d31f9a5..9e1d4d0 100644
      double css_maximum;
      double css_factor;  // CSS Status
 diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
-index 2be2c1b..4fd5564 100644
+index 488e603..1059f3c 100644
 --- a/src/emc/nml_intf/emcops.cc
 +++ b/src/emc/nml_intf/emcops.cc
 @@ -195,6 +195,7 @@ EMC_AUX_STAT::EMC_AUX_STAT()
@@ -62,10 +62,10 @@ index befed5a..4215d22 100644
  		stat[s].direction = emcmotStatus.spindle_status[s].direction;
  		stat[s].orient_state = emcmotStatus.spindle_status[s].orient_state;
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-index 0fcf4da..1d2ab2f 100644
+index 3847d95..3e98168 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
 +++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-@@ -1431,6 +1431,7 @@ static PyObject *Stat_spindle_one(pyStatChannel *s, int spindleno) {
+@@ -1445,6 +1445,7 @@ static PyObject *Stat_spindle_one(pyStatChannel *s, int spindleno) {
      F(enabled);
      F2("override_enabled", spindle_override_enabled);
      F(speed);

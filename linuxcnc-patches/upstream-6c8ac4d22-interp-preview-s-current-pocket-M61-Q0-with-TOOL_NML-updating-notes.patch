@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rene Hopf <renehopf@mac.com>
+Date: Tue, 17 Nov 2026 03:37:30 +0100
+Subject: [PATCH] interp: preview's current pocket, M61 Q0 with TOOL_NML,
+ updating notes
+
+The preview's GET_EXTERNAL_TOOL_SLOT() is always 0, so on a non-random
+changer #<_current_pocket> read -1 there with a tool loaded, and
+rack_change.ngc skipped the put-back. Index 0 as the current pocket now
+gives the pocket of the tool in the spindle, or -1 with none.
+
+Task::emcToolSetNumber handles tool 0 on a non-random changer itself:
+the TOOL_NML tooldata lookup has no case for it, so M61 Q0 reported
+"tool 0 not in the tool table" in such a build.
+
+The updating notes say that #<_selected_pocket> is 0 after T0 on a
+non-random changer, and that a remap should assign the tool before the
+pocket when several tools share a pocket.
+
+(cherry picked from commit 6c8ac4d2256504da5434e0499846d7e2f375bc92)
+---
+ docs/src/getting-started/updating-linuxcnc.adoc |  9 +++++++++
+ src/emc/rs274ngc/interp_find.cc                 | 10 +++++++---
+ src/emc/task/taskclass.cc                       |  5 ++++-
+ tests/interp/compile/use-rs274.cc               |  2 +-
+ 4 files changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/docs/src/getting-started/updating-linuxcnc.adoc b/docs/src/getting-started/updating-linuxcnc.adoc
+index afa152c..afc47ce 100644
+--- a/docs/src/getting-started/updating-linuxcnc.adoc
++++ b/docs/src/getting-started/updating-linuxcnc.adoc
+@@ -241,6 +241,15 @@ Assigning a pocket number that no tool in the tool table has raises a
+ Python *ValueError*, so a remap that still assigns a tool table position
+ fails instead of silently selecting another tool; -1 (none) and, for
+ *T0*, 0 are always accepted.
++A nonrandom tool table may put several tools in one pocket (all in
++pocket 0 on a manual toolchanger, for example). A remap that assigns both
++should assign *self.current_tool* or *self.selected_tool* before the
++pocket, so that the pocket resolves to that tool and not to the first
++tool in that pocket.
++
++On a nonrandom toolchanger *#<_selected_pocket>* (and
++*self.selected_pocket*) is now 0 after *T0*, as
++*iocontrol.0.tool-prep-pocket* is; it was -1.
+ 
+ *emccanon.CHANGE_TOOL_NUMBER()* (what M61 does) now takes the tool
+ number, as in M61 Q__n__, instead of a tooldata index. A remap that
+diff --git a/src/emc/rs274ngc/interp_find.cc b/src/emc/rs274ngc/interp_find.cc
+index 5ab8f8f..09e4c9d 100644
+--- a/src/emc/rs274ngc/interp_find.cc
++++ b/src/emc/rs274ngc/interp_find.cc
+@@ -891,14 +891,18 @@ int Interp::find_tool_index(setup_pointer settings, int toolno, int *index)
+   A random changer's index is its pocket. A non-random changer's tooldata is
+   sequential, so the pocket comes from the tool's P word. Its index 0 is the
+   spindle: selected, that is T0 (pocket 0, as io.tool-prep-pocket reports
+-  it); current, it is no tool from any pocket (-1). A negative index is
+-  nothing selected or loaded (-1).
++  it); current, it is the pocket the tool in the spindle came from, which
++  is all the preview has (its GET_EXTERNAL_TOOL_SLOT() is always 0), or -1
++  with no tool loaded. A negative index is nothing selected or loaded (-1).
+ */
+ int Interp::pocket_number(int index, bool selected) const
+ {
+     if (index < 0) return -1;
+     if (_setup.random_toolchanger) return index;
+-    if (index == 0) return selected ? 0 : -1;
++    if (index == 0) {
++        if (selected) return 0;
++        return _setup.tool_table[0].toolno > 0 ? _setup.tool_table[0].pocketno : -1;
++    }
+     if (index >= CANON_POCKETS_MAX) return -1;
+     return _setup.tool_table[index].pocketno;
+ }
+diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
+index 089710f..e5f1bae 100644
+--- a/src/emc/task/taskclass.cc
++++ b/src/emc/task/taskclass.cc
+@@ -615,7 +615,10 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset, double di
+ 
+ int Task::emcToolSetNumber(int toolno)//EMC_TOOL_SET_NUMBER
+ {
+-    int idx = tooldata_find_index_for_tool(toolno);
++    // M61 Q0 on a non-random changer unloads: index 0, the spindle. The
++    // mmap tooldata lookup knows that, the TOOL_NML one does not.
++    int idx = (!random_toolchanger && toolno == 0)
++              ? 0 : tooldata_find_index_for_tool(toolno);
+     CANON_TOOL_TABLE tdata;
+     if (idx < 0 || tooldata_get(&tdata,idx) != IDX_OK) {
+         emcOperatorError(gettext("M61: tool %d not in the tool table"), toolno);
+diff --git a/tests/interp/compile/use-rs274.cc b/tests/interp/compile/use-rs274.cc
+index 2d388b5..126ef30 100644
+--- a/tests/interp/compile/use-rs274.cc
++++ b/tests/interp/compile/use-rs274.cc
+@@ -148,7 +148,7 @@ void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset, double
+ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {}
+ void CHANGE_TOOL() {}	
+ void SELECT_TOOL(int tool) {}	
+-void CHANGE_TOOL_NUMBER(int number) {}
++void CHANGE_TOOL_NUMBER(int toolno) {}
+ void RELOAD_TOOLDATA() {}
+ void CLAMP_AXIS(CANON_AXIS axis) {}
+ void COMMENT(const char *s) { puts(s); }

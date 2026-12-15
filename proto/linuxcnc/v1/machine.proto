@@ -325,6 +325,7 @@ message MotionStat {
 }
 
 message ToolIoStat {
+  // Pocket number of the prepared tool, -1 when none is prepared.
   int32 pocket_prepped = 1;
   int32 tool_in_spindle = 2;
   int32 tool_from_pocket = 3;
@@ -565,6 +566,8 @@ message ExecuteCommandRequest {
     SetMist set_mist = 41;
     SetFlood set_flood = 42;
     EmptyCommand load_tool_table = 43;
+    // set_tool and delete_tool are answered UNIMPLEMENTED: LinuxCNC has no
+    // command that updates or deletes a tool table entry.
     SetTool set_tool = 44;
     ToolNumber delete_tool = 45;
     DigitalOutput set_digital_output = 46;
