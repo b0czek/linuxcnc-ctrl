@@ -71,6 +71,10 @@ and refuses dirty, partial, stale or divergent checkouts. Options:
 - `--adopt` converts a checkout made by the old uncommitted workflow, only if
   it matches the series exactly.
 
+The series needs `native/tool-database/` from this repository: after the
+patches, `apply.sh` adds the files listed in [`sources`](./sources) to the
+tree in one more commit, so a change to them also needs `--rebuild`.
+
 ## Developing the series
 
 Follow the [`patch-linuxcnc` skill](../skills/patch-linuxcnc/SKILL.md). Keep
@@ -88,6 +92,8 @@ from their subjects, writes `series` in commit order, replays the generated
 series before replacing any file, and refuses to remove patches implicitly. To
 add a backport, write its file with `git format-patch` and list it in `series`
 before refreshing.
+It leaves the sources commit out of the export and makes it again after the
+patches; change those files in this repository, not in the LinuxCNC tree.
 
 Patch numbers are permanent identifiers, not positions. Upstream backports
 take no number:
@@ -267,6 +273,16 @@ the paused flags go true once motion reaches the stop point.
 
 Tests: `resumable-stop/general`, `resumable-stop/threading`,
 `resumable-stop/g76-step`.
+
+### 0031 — SQLite tool database storage
+
+Builds the storage module for the [tool database](../docs/tool-database-design.md)
+as `lib/libtooldatabase.a` and makes SQLite a build dependency. Its sources
+live in [`native/tool-database/`](../native/tool-database) and reach
+`src/emc/tooldata/` through [`sources`](./sources). Nothing uses it yet; task
+still keeps tool data in the tool table file.
+
+Tests: `native/tool-database/tests`, run by `ctest`.
 
 ### ~~0012 — LinuxCNC-owned transactional tool CRUD~~
 

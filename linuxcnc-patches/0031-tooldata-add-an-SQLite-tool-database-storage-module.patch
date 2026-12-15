@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Tue, 15 Dec 2026 16:09:28 +0100
+Subject: [PATCH] tooldata: add an SQLite tool database storage module
+
+Build the storage for a task-owned tool database as lib/libtooldatabase.a.
+Nothing links it yet; task keeps using the tool table file. SQLite becomes
+a build dependency (configure check and the Debian build dependency).
+
+The sources, src/emc/tooldata/tool_database.{hh,cc}, are not part of this
+patch: linuxcnc-ctrl keeps them in native/tool-database/, where they are
+tested on their own, and its apply.sh adds them to the tree after the
+series. They use no LinuxCNC headers. Storage rules: tool_database.hh and
+docs/tool-database-design.md of linuxcnc-ctrl.
+---
+ debian/control.top.in        |  1 +
+ src/Makefile.inc.in          |  2 ++
+ src/configure.ac             | 15 +++++++++++++++
+ src/emc/tooldata/Submakefile | 13 +++++++++++++
+ 4 files changed, 31 insertions(+)
+
+diff --git a/debian/control.top.in b/debian/control.top.in
+index 64b4665..a69a092 100644
+--- a/debian/control.top.in
++++ b/debian/control.top.in
+@@ -30,6 +30,7 @@ Build-Depends:
+     libmodbus-dev (>= 3.0),
+     libgpiod-dev,
+     @LIBREADLINE_DEV@,
++    libsqlite3-dev,
+     libtirpc-dev,
+     libusb-1.0-0-dev,
+     libxmu-dev <!pkg.linuxcnc.headless>,
+diff --git a/src/Makefile.inc.in b/src/Makefile.inc.in
+index 3e21a48..ecc6d34 100644
+--- a/src/Makefile.inc.in
++++ b/src/Makefile.inc.in
+@@ -232,6 +232,8 @@ CONFIG_USPACE_XENOMAI_EVL=@CONFIG_USPACE_XENOMAI_EVL@
+ XENOMAI_EVL_CFLAGS=@XENOMAI_EVL_CFLAGS@
+ XENOMAI_EVL_LDFLAGS=@XENOMAI_EVL_LDFLAGS@
+ 
++SQLITE3_CFLAGS=@SQLITE3_CFLAGS@
++SQLITE3_LIBS=@SQLITE3_LIBS@
+ LIBTIRPC_CFLAGS=@LIBTIRPC_CFLAGS@
+ LIBTIRPC_LIBS=@LIBTIRPC_LIBS@
+ PYTHON_CPPFLAGS=@PYTHON_CPPFLAGS@
+diff --git a/src/configure.ac b/src/configure.ac
+index c7039b9..2277494 100644
+--- a/src/configure.ac
++++ b/src/configure.ac
+@@ -82,6 +82,21 @@ if test -z "$PKG_CONFIG"; then
+   AC_MSG_ERROR([pkg-config is required to build LinuxCNC])
+ fi
+ 
++#
++# check for SQLite, which stores tool data
++#
++AC_MSG_CHECKING([for sqlite3])
++if pkg-config sqlite3 >/dev/null 2>&1; then
++    AC_MSG_RESULT(yes - version [`pkg-config sqlite3 --modversion`])
++    SQLITE3_CFLAGS=`pkg-config sqlite3 --cflags`
++    SQLITE3_LIBS=`pkg-config sqlite3 --libs`
++else
++    AC_MSG_RESULT(no)
++    AC_MSG_ERROR([sqlite3 not found; install it with "sudo apt-get install libsqlite3-dev"])
++fi
++AC_SUBST([SQLITE3_CFLAGS])
++AC_SUBST([SQLITE3_LIBS])
++
+ #
+ # check for rpc/rpc.h
+ #
+diff --git a/src/emc/tooldata/Submakefile b/src/emc/tooldata/Submakefile
+index fd10f8b..89bbea5 100644
+--- a/src/emc/tooldata/Submakefile
++++ b/src/emc/tooldata/Submakefile
+@@ -39,3 +39,16 @@ endif
+ TOOL_WATCH_SRCS = emc/tooldata/tool_watch.cc
+ ../bin/tool_watch: $(TOOL_WATCH_SRCS) ../lib/liblinuxcnc.a ../lib/libnml.so.0
+ 	@$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS) ../lib/liblinuxcnc.a ../lib/libnml.so.0
++
++# Tool data storage (tool_database.cc, added from linuxcnc-ctrl after the
++# patch series); linked by its users together with $(SQLITE3_LIBS).
++TOOL_DATABASE_SRCS := emc/tooldata/tool_database.cc
++USERSRCS += $(TOOL_DATABASE_SRCS)
++$(call TOOBJSDEPS, $(TOOL_DATABASE_SRCS)) : EXTRAFLAGS=$(SQLITE3_CFLAGS)
++
++../lib/libtooldatabase.a: $(call TOOBJS, $(TOOL_DATABASE_SRCS))
++	$(ECHO) Linking $(notdir $@)
++	@mkdir -p ../lib
++	@rm -f $@
++	@$(AR) $(ARFLAGS) $@ $^
++TARGETS += ../lib/libtooldatabase.a

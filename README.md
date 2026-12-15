@@ -33,6 +33,8 @@ already touches stays as it is unless other work requires a change.
 
 - `proto/`: canonical versioned protobuf wire contract and its existing license.
 - `native/server/`: C++20 domain library, daemon, health check, and native tests.
+- `native/tool-database/`: SQLite tool database storage, built into LinuxCNC
+  by the patch series and tested here with only SQLite (`libsqlite3-dev`).
 - `linuxcnc-patches/`: maintained patch series and pinned upstream baseline.
 - `docker/`, `Dockerfile`, and `compose.yaml`: headless simulator container.
 - `scripts/`: native formatting and clang-tidy wrappers.

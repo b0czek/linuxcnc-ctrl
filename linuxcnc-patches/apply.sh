@@ -12,7 +12,8 @@ usage() {
   cat >&2 <<EOF
 Usage: $0 [--branch NAME | --detach] [--rebuild | --adopt] /path/to/linuxcnc
 
-Materialize the patches as one Git commit per patch. Developer checkouts use
+Materialize the patches as one Git commit per patch, followed by one commit
+with the files listed in the sources file. Developer checkouts use
 the ${DEFAULT_BRANCH} branch by default; CI and image builds should use
 --detach. --rebuild replaces a stale managed branch after saving a backup ref.
 --adopt converts an exact legacy, uncommitted application of the full series.
@@ -91,6 +92,7 @@ git check-ref-format --branch "${branch_name}" >/dev/null 2>&1 || \
 
 source "${PATCH_DIR}/series.sh"
 read_series "${PATCH_DIR}"
+read_sources "${PATCH_DIR}"
 [[ ${#series_files[@]} -gt 0 ]] || fail "No LinuxCNC patches listed in ${PATCH_DIR}/series"
 patches=()
 for filename in "${series_files[@]}"; do
@@ -121,12 +123,15 @@ for patch in "${patches[@]}"; do
     git -C "${STACK_WORKTREE}" am --committer-date-is-author-date --keep-cr --keep-non-patch \
       "${patch}" || fail "Patch does not apply cleanly: $(basename -- "${patch}")"
 done
+commit_sources "${STACK_WORKTREE}"
+expected_commits=${#patches[@]}
+[[ ${#source_files[@]} -eq 0 ]] || expected_commits=$((expected_commits + 1))
 
 readonly EXPECTED_TIP="$(git -C "${STACK_WORKTREE}" rev-parse HEAD)"
 readonly EXPECTED_COUNT="$(git -C "${STACK_WORKTREE}" rev-list --count \
   "${BASE_REVISION}..${EXPECTED_TIP}")"
-[[ "${EXPECTED_COUNT}" -eq "${#patches[@]}" ]] || \
-  fail "Expected one commit per patch; got ${EXPECTED_COUNT} commits for ${#patches[@]} patches"
+[[ "${EXPECTED_COUNT}" -eq "${expected_commits}" ]] || \
+  fail "Expected one commit per patch and one for the sources; got ${EXPECTED_COUNT} commits for ${#patches[@]} patches"
 
 readonly ACTUAL_HEAD="$(git -C "${LINUXCNC_DIR}" rev-parse HEAD)"
 current_branch="$(git -C "${LINUXCNC_DIR}" symbolic-ref --quiet --short HEAD || true)"
@@ -188,7 +193,7 @@ if [[ "${detach}" == true ]]; then
   [[ "${ACTUAL_HEAD}" == "${BASE_REVISION}" ]] || \
     fail "Detached materialization requires HEAD at the pinned base revision"
   git -C "${LINUXCNC_DIR}" switch --quiet --detach "${EXPECTED_TIP}"
-  echo "Materialized ${EXPECTED_COUNT} patch commits at ${EXPECTED_TIP} (detached)"
+  echo "Materialized ${EXPECTED_COUNT} commits at ${EXPECTED_TIP} (detached)"
   exit 0
 fi
 
@@ -219,4 +224,4 @@ else
   git -C "${LINUXCNC_DIR}" switch --quiet "${branch_name}"
 fi
 
-echo "Materialized ${EXPECTED_COUNT} patch commits on ${branch_name} at ${EXPECTED_TIP}"
+echo "Materialized ${EXPECTED_COUNT} commits on ${branch_name} at ${EXPECTED_TIP}"

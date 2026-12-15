@@ -7,11 +7,15 @@ on:
     paths:
       - "linuxcnc-patches/**"
       - "linuxcnc-tests/**"
+      - "native/tool-database/include/**"
+      - "native/tool-database/src/**"
       - ".github/workflows/linuxcnc-patches.yml"
   pull_request:
     paths:
       - "linuxcnc-patches/**"
       - "linuxcnc-tests/**"
+      - "native/tool-database/include/**"
+      - "native/tool-database/src/**"
       - ".github/workflows/linuxcnc-patches.yml"
   workflow_dispatch:
 
@@ -70,9 +74,10 @@ jobs:
           revision="$(< linuxcnc-patches/base-revision)"
           ./linuxcnc-patches/apply.sh --detach "${LINUXCNC_DIR}"
 
+          # One commit per patch, then one with linuxcnc-patches/sources.
           patch_count="$(grep -c '' linuxcnc-patches/series)"
           commit_count="$(git -C "${LINUXCNC_DIR}" rev-list --count "${revision}..HEAD")"
-          test "${commit_count}" -eq "${patch_count}"
+          test "${commit_count}" -eq "$((patch_count + 1))"
           test -z "$(git -C "${LINUXCNC_DIR}" status --porcelain --untracked-files=all)"
 
       - name: Install LinuxCNC build and test dependencies

@@ -21,14 +21,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY linuxcnc-patches/base-revision linuxcnc-patches/series linuxcnc-patches/apply.sh \
-  linuxcnc-patches/series.sh linuxcnc-patches/*.patch /tmp/linuxcnc-patches/
+COPY linuxcnc-patches/base-revision linuxcnc-patches/series linuxcnc-patches/sources \
+  linuxcnc-patches/apply.sh linuxcnc-patches/series.sh linuxcnc-patches/*.patch \
+  /tmp/linuxcnc-ctrl/linuxcnc-patches/
+COPY native/tool-database/include /tmp/linuxcnc-ctrl/native/tool-database/include
+COPY native/tool-database/src /tmp/linuxcnc-ctrl/native/tool-database/src
 
 RUN git init /src/linuxcnc \
     && git -C /src/linuxcnc remote add origin https://github.com/LinuxCNC/linuxcnc.git \
-    && git -c http.version=HTTP/1.1 -C /src/linuxcnc fetch --depth=1 origin "$(cat /tmp/linuxcnc-patches/base-revision)" \
+    && git -c http.version=HTTP/1.1 -C /src/linuxcnc fetch --depth=1 origin "$(cat /tmp/linuxcnc-ctrl/linuxcnc-patches/base-revision)" \
     && git -C /src/linuxcnc checkout --detach FETCH_HEAD \
-    && /tmp/linuxcnc-patches/apply.sh --detach /src/linuxcnc
+    && /tmp/linuxcnc-ctrl/linuxcnc-patches/apply.sh --detach /src/linuxcnc
 
 RUN cd /src/linuxcnc \
     && export DEB_BUILD_PROFILES="pkg.linuxcnc.headless nodoc" \
@@ -87,6 +90,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libmodbus5 \
       libgpiod2t64 \
       libpython3.12t64 \
+      libsqlite3-0 \
       libprotobuf32t64 \
       libtirpc3t64 \
       libudev1 \

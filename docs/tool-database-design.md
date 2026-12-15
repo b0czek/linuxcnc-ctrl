@@ -1,7 +1,8 @@
 # Tool database design
 
-Status: proposal, not implemented. A decision record; each patch specifies
-its own details.
+Status: in progress. The storage module is `native/tool-database/`, built
+into LinuxCNC by patch 0031; nothing uses it yet.
+A decision record; each patch specifies its own details.
 
 ## Problem
 
@@ -100,7 +101,7 @@ The design builds on upstream's `ToolTable`, backported ahead of the series.
 database.
 
 1. Rework 0007 (wear): drop its table-file writing code, with step 3.
-2. New, before 0012: storage module and version rules.
+2. New: storage module and version rules (0031, in 0012's former place).
 3. Rework 0012: persist through the database, import, refuse
    `RANDOM_TOOLCHANGER`, README scope.
 4. Loaded-tool restore setting.

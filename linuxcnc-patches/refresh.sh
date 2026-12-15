@@ -34,12 +34,35 @@ current_branch="$(git -C "${LINUXCNC_DIR}" symbolic-ref --quiet --short HEAD || 
 [[ -z "$(git -C "${LINUXCNC_DIR}" rev-list --merges "${BASE_REVISION}..HEAD")" ]] || \
   fail "Patch stack must be linear; merge commits are not supported"
 
-mapfile -t commits < <(git -C "${LINUXCNC_DIR}" rev-list --reverse \
+mapfile -t branch_commits < <(git -C "${LINUXCNC_DIR}" rev-list --reverse \
   "${BASE_REVISION}..HEAD")
-[[ ${#commits[@]} -gt 0 ]] || fail "No patch commits found after the pinned base"
 
 source "${PATCH_DIR}/series.sh"
 read_series "${PATCH_DIR}"
+read_sources "${PATCH_DIR}"
+
+# The sources commit is not a patch: it is left out of the export and made
+# again from the current sources file, after the patches.
+commits=()
+sources_commits=0
+for commit in "${branch_commits[@]}"; do
+  if [[ "$(git -C "${LINUXCNC_DIR}" show -s --format=%s "${commit}")" == \
+    "${SOURCES_SUBJECT}" ]]; then
+    sources_commits=$((sources_commits + 1))
+  else
+    commits+=("${commit}")
+  fi
+done
+((sources_commits <= 1)) || fail "More than one commit has the subject '${SOURCES_SUBJECT}'"
+if ((sources_commits == 1)); then
+  for index in "${!source_files[@]}"; do
+    [[ "$(git -C "${LINUXCNC_DIR}" rev-parse --verify --quiet \
+      "HEAD:${source_targets[index]}" || true)" == \
+      "$(git hash-object -- "${source_files[index]}")" ]] || \
+      fail "${source_targets[index]} differs from ${source_files[index]}; make the change in this repository, and drop the '${SOURCES_SUBJECT}' commit from the branch to refresh with the new sources"
+  done
+fi
+[[ ${#commits[@]} -gt 0 ]] || fail "No patch commits found after the pinned base"
 existing_patches=("${series_files[@]}")
 [[ ${#commits[@]} -ge ${#existing_patches[@]} ]] || \
   fail "Refusing to remove patches implicitly; delete obsolete patch files and their series entries explicitly first"
@@ -148,17 +171,29 @@ for patch in "${generated[@]}"; do
       "${patch}" >/dev/null || fail "Generated patch failed replay: $(basename -- "${patch}")"
 done
 
-source_tree="$(git -C "${LINUXCNC_DIR}" rev-parse HEAD^{tree})"
-verified_tree="$(git -C "${VERIFY_WORKTREE}" rev-parse HEAD^{tree})"
-[[ "${source_tree}" == "${verified_tree}" ]] || \
-  fail "Generated patches do not reproduce the source branch tree"
+# Compare without the listed sources: the patches must reproduce everything
+# else, and the sources commit must not carry patch changes.
+patch_tree() {
+  local index_file="${TEMP_DIR}/index-$1"
+  GIT_INDEX_FILE="${index_file}" git -C "$2" read-tree HEAD
+  if [[ ${#source_targets[@]} -gt 0 ]]; then
+    GIT_INDEX_FILE="${index_file}" git -C "$2" rm --cached --quiet \
+      --ignore-unmatch -- "${source_targets[@]}"
+  fi
+  GIT_INDEX_FILE="${index_file}" git -C "$2" write-tree
+}
+[[ "$(patch_tree source "${LINUXCNC_DIR}")" == \
+  "$(patch_tree verified "${VERIFY_WORKTREE}")" ]] || \
+  fail "Generated patches do not reproduce the source branch tree; change files listed in ${PATCH_DIR}/sources in this repository, not in the patches"
+commit_sources "${VERIFY_WORKTREE}"
 
+# The branch takes the replayed commits and the current sources.
 source_tip="$(git -C "${LINUXCNC_DIR}" rev-parse HEAD)"
 verified_tip="$(git -C "${VERIFY_WORKTREE}" rev-parse HEAD)"
 if [[ "${source_tip}" != "${verified_tip}" ]]; then
   backup_branch="linuxcnc-ctrl/backups/refresh-$(date -u +%Y%m%dT%H%M%SZ)-$$"
   git -C "${LINUXCNC_DIR}" branch "${backup_branch}" "${source_tip}"
-  git -C "${LINUXCNC_DIR}" reset --soft "${verified_tip}"
+  git -C "${LINUXCNC_DIR}" reset --quiet --keep "${verified_tip}"
   echo "Pre-normalization tip retained as ${backup_branch}"
 fi
 
