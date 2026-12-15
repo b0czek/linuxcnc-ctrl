@@ -70,7 +70,7 @@ jobs:
           revision="$(< linuxcnc-patches/base-revision)"
           ./linuxcnc-patches/apply.sh --detach "${LINUXCNC_DIR}"
 
-          patch_count="$(find linuxcnc-patches -maxdepth 1 -name '*.patch' | wc -l)"
+          patch_count="$(wc -l < linuxcnc-patches/series)"
           commit_count="$(git -C "${LINUXCNC_DIR}" rev-list --count "${revision}..HEAD")"
           test "${commit_count}" -eq "${patch_count}"
           test -z "$(git -C "${LINUXCNC_DIR}" status --porcelain --untracked-files=all)"

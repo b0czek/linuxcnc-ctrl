@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           revision="$(< linuxcnc-patches/base-revision)"
-          cache_key="linuxcnc-${RUNNER_OS}-${RUNNER_ARCH}-${revision}-${LINUXCNC_CACHE_VERSION}-${{ hashFiles('linuxcnc-patches/base-revision', 'linuxcnc-patches/*.patch', 'linuxcnc-patches/apply.sh') }}"
+          cache_key="linuxcnc-${RUNNER_OS}-${RUNNER_ARCH}-${revision}-${LINUXCNC_CACHE_VERSION}-${{ hashFiles('linuxcnc-patches/base-revision', 'linuxcnc-patches/series', 'linuxcnc-patches/*.patch', 'linuxcnc-patches/apply.sh', 'linuxcnc-patches/series.sh') }}"
           echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
           echo "cache-key=${cache_key}" >> "${GITHUB_OUTPUT}"
       - name: Restore LinuxCNC build

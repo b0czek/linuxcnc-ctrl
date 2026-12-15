@@ -89,18 +89,12 @@ git -C "${LINUXCNC_DIR}" cat-file -e "${BASE_REVISION}^{commit}" 2>/dev/null || 
 git check-ref-format --branch "${branch_name}" >/dev/null 2>&1 || \
   fail "Invalid branch name: ${branch_name}"
 
-shopt -s nullglob
-patches=("${PATCH_DIR}"/*.patch)
-[[ ${#patches[@]} -gt 0 ]] || fail "No LinuxCNC patches found in ${PATCH_DIR}"
-previous_number=0
-for patch in "${patches[@]}"; do
-  filename="$(basename -- "${patch}")"
-  [[ "${filename}" =~ ^([0-9]{4})-.+\.patch$ ]] || \
-    fail "Patch filename ${filename} does not start with a four-digit sequence number"
-  number=$((10#${BASH_REMATCH[1]}))
-  ((number > previous_number)) || \
-    fail "Patch filename ${filename} does not continue the ascending sequence"
-  previous_number=${number}
+source "${PATCH_DIR}/series.sh"
+read_series "${PATCH_DIR}"
+[[ ${#series_files[@]} -gt 0 ]] || fail "No LinuxCNC patches listed in ${PATCH_DIR}/series"
+patches=()
+for filename in "${series_files[@]}"; do
+  patches+=("${PATCH_DIR}/${filename}")
 done
 
 readonly TEMP_DIR="$(mktemp -d)"

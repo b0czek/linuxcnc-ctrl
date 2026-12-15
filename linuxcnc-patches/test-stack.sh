@@ -27,7 +27,8 @@ readonly WRONG_BASE="${TEMP_DIR}/wrong-base"
 readonly MERGED="${TEMP_DIR}/merged"
 
 mkdir -p "${UPSTREAM}" "${STACK}"
-cp "${SOURCE_DIR}/apply.sh" "${SOURCE_DIR}/refresh.sh" "${STACK}/"
+cp "${SOURCE_DIR}/apply.sh" "${SOURCE_DIR}/refresh.sh" "${SOURCE_DIR}/series.sh" \
+  "${STACK}/"
 git -C "${UPSTREAM}" init --quiet
 git -C "${UPSTREAM}" config user.name "Patch Stack Test"
 git -C "${UPSTREAM}" config user.email "patch-stack-test@example.invalid"
@@ -49,6 +50,7 @@ git -C "${UPSTREAM}" add second.txt
 git -C "${UPSTREAM}" commit --quiet -m "fixture: second patch"
 git -C "${UPSTREAM}" format-patch --zero-commit --no-signature --stdout -1 \
   >"${STACK}/0002-second.patch"
+printf '%s\n' 0001-first.patch 0002-second.patch >"${STACK}/series"
 
 git clone --quiet "${UPSTREAM}" "${TARGET}"
 git -C "${TARGET}" checkout --quiet --detach "${base_revision}"
@@ -96,6 +98,8 @@ git -C "${TARGET}" commit --quiet -m "fixture: third patch"
 "${STACK}/refresh.sh" "${TARGET}" >/dev/null
 [[ "$(find "${STACK}" -maxdepth 1 -name '*.patch' | wc -l)" == 3 ]] || \
   fail "refresh did not add the new patch"
+[[ "$(<"${STACK}/series")" == $'0001-first.patch\n0002-second.patch\n0003-fixture-third-patch.patch' ]] || \
+  fail "refresh did not append the new patch to the series"
 normalized_tip="$(git -C "${TARGET}" rev-parse HEAD)"
 "${STACK}/apply.sh" "${TARGET}" >/dev/null
 [[ "$(git -C "${TARGET}" rev-parse HEAD)" == "${normalized_tip}" ]] || \
@@ -114,18 +118,18 @@ assert_clean "${STALE}"
 
 git clone --quiet "${UPSTREAM}" "${ADOPT}"
 git -C "${ADOPT}" checkout --quiet --detach "${base_revision}"
-for patch in "${STACK}"/*.patch; do
-  git -C "${ADOPT}" apply "${patch}"
-done
+while IFS= read -r patch; do
+  git -C "${ADOPT}" apply "${STACK}/${patch}"
+done <"${STACK}/series"
 "${STACK}/apply.sh" --adopt "${ADOPT}" >/dev/null
 [[ "$(git -C "${ADOPT}" branch --show-current)" == \
   "linuxcnc-ctrl/patch-stack" ]] || fail "adoption did not create the managed branch"
 assert_clean "${ADOPT}"
 
 git -C "${ADOPT}" switch --quiet --detach "${base_revision}"
-for patch in "${STACK}"/*.patch; do
-  git -C "${ADOPT}" apply "${patch}"
-done
+while IFS= read -r patch; do
+  git -C "${ADOPT}" apply "${STACK}/${patch}"
+done <"${STACK}/series"
 printf 'unrelated\n' >"${ADOPT}/unrelated.txt"
 if "${STACK}/apply.sh" --adopt --branch linuxcnc-ctrl/adopt-reject \
   "${ADOPT}" >/dev/null 2>&1; then
@@ -166,10 +170,11 @@ readonly GAP_STACK="${TEMP_DIR}/gap-stack"
 readonly GAP="${TEMP_DIR}/gap"
 readonly GAP_DUPLICATE="${TEMP_DIR}/gap-duplicate"
 mkdir -p "${GAP_STACK}"
-cp "${SOURCE_DIR}/apply.sh" "${SOURCE_DIR}/refresh.sh" \
+cp "${SOURCE_DIR}/apply.sh" "${SOURCE_DIR}/refresh.sh" "${SOURCE_DIR}/series.sh" \
   "${STACK}/base-revision" "${GAP_STACK}/"
 cp "${STACK}/0001-first.patch" "${GAP_STACK}/0001-first.patch"
 cp "${STACK}/0002-second.patch" "${GAP_STACK}/0004-second.patch"
+printf '%s\n' 0001-first.patch 0004-second.patch >"${GAP_STACK}/series"
 
 git clone --quiet "${UPSTREAM}" "${GAP}"
 git -C "${GAP}" checkout --quiet --detach "${base_revision}"
@@ -192,11 +197,47 @@ git -C "${GAP}" commit --quiet -m "fixture: appended patch"
 [[ "$(find "${GAP_STACK}" -maxdepth 1 -name '*.patch' | wc -l)" == 3 ]] || \
   fail "refresh of a gapped series produced unexpected patch files"
 
+readonly INSERTED="${TEMP_DIR}/inserted"
+mapfile -t gap_commits < <(git -C "${GAP}" rev-list --reverse "${base_revision}..HEAD")
+git -C "${GAP}" reset --quiet --hard "${gap_commits[0]}"
+printf 'inserted\n' >"${GAP}/inserted.txt"
+git -C "${GAP}" add inserted.txt
+git -C "${GAP}" commit --quiet -m "fixture: inserted patch"
+git -C "${GAP}" cherry-pick "${gap_commits[@]:1}" >/dev/null
+cp "${GAP_STACK}/0004-second.patch" "${TEMP_DIR}/0004-before-insert.patch"
+"${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null
+[[ "$(<"${GAP_STACK}/series")" == $'0001-first.patch\n0006-fixture-inserted-patch.patch\n0004-second.patch\n0005-fixture-appended-patch.patch' ]] || \
+  fail "refresh did not give an inserted patch the next number at its position"
+cmp -s "${TEMP_DIR}/0004-before-insert.patch" "${GAP_STACK}/0004-second.patch" || \
+  fail "an insertion changed a later patch file"
+git clone --quiet "${UPSTREAM}" "${INSERTED}"
+git -C "${INSERTED}" checkout --quiet --detach "${base_revision}"
+"${GAP_STACK}/apply.sh" --detach "${INSERTED}" >/dev/null
+[[ "$(git -C "${INSERTED}" log -4 --reverse --format=%s)" == $'fixture: first patch\nfixture: inserted patch\nfixture: second patch\nfixture: appended patch' ]] || \
+  fail "apply did not follow the series order"
+
+git -C "${GAP}" commit --quiet --amend -m "fixture: appended patch, reworded"
+"${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null
+[[ "$(tail -n 1 "${GAP_STACK}/series")" == 0005-fixture-appended-patch.patch ]] || \
+  fail "a reworded patch did not keep its filename"
+[[ "$(find "${GAP_STACK}" -maxdepth 1 -name '*.patch' | wc -l)" == 4 ]] || \
+  fail "a reworded patch produced unexpected patch files"
+
+readonly UNLISTED="${TEMP_DIR}/unlisted"
+cp "${GAP_STACK}/0001-first.patch" "${GAP_STACK}/0007-unlisted.patch"
+git clone --quiet "${UPSTREAM}" "${UNLISTED}"
+git -C "${UNLISTED}" checkout --quiet --detach "${base_revision}"
+if "${GAP_STACK}/apply.sh" --detach "${UNLISTED}" >/dev/null 2>&1; then
+  fail "a patch file missing from the series was accepted"
+fi
+rm "${GAP_STACK}/0007-unlisted.patch"
+
 cp "${GAP_STACK}/0001-first.patch" "${GAP_STACK}/0004-duplicate.patch"
+printf '0004-duplicate.patch\n' >>"${GAP_STACK}/series"
 git clone --quiet "${UPSTREAM}" "${GAP_DUPLICATE}"
 git -C "${GAP_DUPLICATE}" checkout --quiet --detach "${base_revision}"
 if "${GAP_STACK}/apply.sh" --detach "${GAP_DUPLICATE}" >/dev/null 2>&1; then
-  fail "a duplicated sequence number was accepted"
+  fail "a duplicated patch number was accepted"
 fi
 
 echo "patch-stack tests passed"

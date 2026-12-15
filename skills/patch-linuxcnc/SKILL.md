@@ -82,9 +82,10 @@ When the implementation is stable, turn the development state into the
 maintained commit stack and export it as part of the requested work. Source
 edits alone do not complete a patch fix:
 
-1. Ensure each logical patch is represented by one commit. Append a commit for
-   a new patch. To modify an existing patch, use interactive rebase to stop at
-   that commit, amend it, and rebase later patch commits.
+1. Ensure each logical patch is represented by one commit. Add a commit for
+   a new patch where it belongs in the series. To modify an existing patch,
+   use interactive rebase to stop at that commit, amend it, and rebase later
+   patch commits.
 2. Keep the history linear and rooted at `base-revision`. Finish with a clean
    LinuxCNC checkout; do not export an uncommitted tree.
 3. Run broader relevant LinuxCNC tests and any affected native contract or
@@ -96,11 +97,12 @@ edits alone do not complete a patch fix:
    ./linuxcnc-patches/refresh.sh linuxcnc
    ```
 
-   `refresh.sh` preserves established filenames by position, creates names for
-   appended commits, uses normalized `git format-patch` output, replays the
-   complete generated series before replacing files, compares the replayed
-   tree, and normalizes the managed branch to deterministic replayed commit
-   IDs. It retains the previous tip under `linuxcnc-ctrl/backups/` when needed
+   `refresh.sh` keeps established filenames by matching commit subjects,
+   gives new commits the next unused number wherever they sit, writes the
+   order to `linuxcnc-patches/series`, uses normalized `git format-patch`
+   output, replays the complete generated series before replacing files,
+   compares the replayed tree, and normalizes the managed branch to
+   deterministic replayed commit IDs. It retains the previous tip under `linuxcnc-ctrl/backups/` when needed
    and refuses implicit patch removal.
 5. Update the patch inventory in `linuxcnc-patches/README.md` when adding,
    removing, or materially changing a documented patch.
@@ -167,8 +169,10 @@ Common interpreter parameter blocks are:
 
 ## Patch numbering
 
-Patch numbers are permanent. Never renumber the series. When a patch is
-removed, delete its file, leave the gap, and keep its inventory entry in
+Patch numbers are permanent identifiers; `linuxcnc-patches/series` alone sets
+the order. Never renumber the series. A new patch takes the next unused number
+even when it is inserted before older patches. When a patch is removed, delete
+its file and its `series` line, leave the gap, and keep its inventory entry in
 `linuxcnc-patches/README.md` with the heading struck through and a note saying
 when and why it was removed. Never reuse a removed patch's number.
 
