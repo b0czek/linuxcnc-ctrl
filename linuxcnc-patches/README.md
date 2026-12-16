@@ -19,11 +19,11 @@ line; every patch file must be listed. The patches are applied to LinuxCNC as a
 linear history with one commit per patch. Changing the baseline means rebasing
 and validating the whole series.
 
-Upstream commits the series needs before the baseline reaches them are
-backported as `upstream-<commit>-<subject>.patch`, unchanged apart from
-mechanical conflict resolution, with the upstream author and the
-`(cherry picked from commit ...)` trailer. They come first in `series`, in
-upstream merge order, and are deleted when the baseline includes them.
+Upstream work the series needs before the baseline reaches it is backported
+as one `upstream-<name>.patch` per piece of work, unchanged apart from
+mechanical conflict resolution. Its commit message lists the upstream pull
+requests and commits and says when to drop it. Backports come first in
+`series` and are deleted when the baseline includes them.
 
 ## Continuous integration
 
@@ -85,8 +85,9 @@ commits to existing patch files by subject, so a patch keeps its filename when
 it is edited, moved or has patches inserted before it; a patch whose subject
 changed keeps its file when it is the only unmatched one. It names new patches
 from their subjects, writes `series` in commit order, replays the generated
-series before replacing any file, and refuses to remove patches implicitly. A
-new commit made with `git cherry-pick -x` is named as an upstream backport.
+series before replacing any file, and refuses to remove patches implicitly. To
+add a backport, write its file with `git format-patch` and list it in `series`
+before refreshing.
 
 Patch numbers are permanent identifiers, not positions. Upstream backports
 take no number:
@@ -105,11 +106,11 @@ take no number:
 
 In series order.
 
-### Upstream backports
+### upstream-tool-table-rework — Upstream LinuxCNC's tool table rework
 
-Upstream LinuxCNC's tool table rework for `v2.10.0-pre3`: pull
-requests #4814, #4827, #4826, #4828, #4824 and #4830, with the tool mmap fixes
-of #4658, #4768 and #4976. Task keeps the tool table by tool number in
+From upstream master, for `v2.10.0-pre3`: pull requests #4814, #4827, #4826,
+#4828, #4824 and #4830, with the tool mmap fixes of #4658, #4768 and #4976.
+Task keeps the tool table by tool number in
 `ToolTable` and exports it to the tool mmap whole; the interpreter, canon,
 `iocontrol` and status address tools by number, and pocket fields hold pocket
 numbers. Python status adds `loaded_tool`.

@@ -233,19 +233,18 @@ git -C "${GAP}" commit --quiet -m "fixture: later patch"
 [[ "$(tail -n 2 "${GAP_STACK}/series")" == $'0005-fixture-appended-patch.patch\n0007-fixture-later-patch.patch' ]] || \
   fail "a subject starting with brackets lost its filename"
 
-git -C "${GAP}" switch --quiet --create fixture-upstream "${base_revision}"
 printf 'upstream fix\n' >"${GAP}/upstream-fix.txt"
 git -C "${GAP}" add upstream-fix.txt
 git -C "${GAP}" commit --quiet -m "fixture: upstream fix"
-upstream_commit="$(git -C "${GAP}" rev-parse HEAD)"
-git -C "${GAP}" switch --quiet linuxcnc-ctrl/patch-stack
-git -C "${GAP}" cherry-pick -x "${upstream_commit}" >/dev/null
+git -C "${GAP}" format-patch --zero-commit --no-signature --stdout -1 \
+  >"${GAP_STACK}/upstream-fix.patch"
+printf 'upstream-fix.patch\n' >>"${GAP_STACK}/series"
 printf 'own\n' >"${GAP}/own.txt"
 git -C "${GAP}" add own.txt
 git -C "${GAP}" commit --quiet -m "fixture: own patch"
 "${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null
-[[ "$(tail -n 2 "${GAP_STACK}/series")" == "upstream-${upstream_commit:0:9}-fixture-upstream-fix.patch"$'\n0008-fixture-own-patch.patch' ]] || \
-  fail "a cherry-picked upstream commit was not named after its upstream commit"
+[[ "$(tail -n 2 "${GAP_STACK}/series")" == $'upstream-fix.patch\n0008-fixture-own-patch.patch' ]] || \
+  fail "an upstream backport lost its name or took a patch number"
 
 cp -R "${GAP_STACK}" "${TEMP_DIR}/gap-stack-before"
 gap_tip="$(git -C "${GAP}" rev-parse HEAD)"
