@@ -90,17 +90,29 @@ LinuxCNCStat wait_for_generation_change(
 }  // namespace
 
 void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine) {
-  const auto unloaded_generation =
-      get_status_with_retry(machine).status().tool_table_generation();
-  mdi(machine, "T2 M6");
-  const auto before = wait_for_generation_change(machine, unloaded_generation);
-  live_require(before.io().tool().tool_in_spindle() == 2, "T2 is loaded");
+  // Tool 1 is in every fixture table. Tool 102 is made here, to be deleted
+  // later; tool 101 is added by the batch under test.
+  const auto initial = get_status_with_retry(machine).status();
+  const auto tool1 = entries(initial, 1);
+  live_require(tool1.size() == 1 && entries(initial, 101).empty() &&
+                   entries(initial, 102).empty(),
+               "the fixture table holds tool 1 and not 101 or 102");
+  ApplyToolChangesRequest setup;
+  setup.set_expected_generation(initial.tool_table_generation());
+  *setup.add_changes()->mutable_put_tool() = put_tool(102, -3.0, "to delete");
+  const auto set_up = apply(machine, setup);
+  live_require(set_up.status.ok() &&
+                   set_up.response.status() == linuxcnc::v1::RCS_STATUS_DONE,
+               "a tool is added");
+  const auto added =
+      wait_for_generation_change(machine, initial.tool_table_generation());
+  mdi(machine, "T1 M6");
+  const auto before =
+      wait_for_generation_change(machine, added.tool_table_generation());
+  live_require(before.io().tool().tool_in_spindle() == 1 &&
+                   entries(before, 102).size() == 1,
+               "tool 1 is loaded and tool 102 is in the table");
   const auto generation = before.tool_table_generation();
-  const auto tool1 = entries(before, 1);
-  const auto tool2 = entries(before, 2);
-  live_require(
-      tool1.size() == 1 && tool2.size() == 2 && entries(before, 3).empty(),
-      "the fixture table holds tools 1 and 2, with 2 loaded");
 
   ApplyToolChangesRequest unset;
   unset.set_expected_generation(generation);
@@ -111,16 +123,16 @@ void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine) {
 
   ApplyToolChangesRequest stale;
   stale.set_expected_generation(generation + 1);
-  *stale.add_changes()->mutable_put_tool() = put_tool(3, -1.0, "stale");
+  *stale.add_changes()->mutable_put_tool() = put_tool(101, -1.0, "stale");
   live_require(
       apply(machine, stale).status.error_code() == grpc::StatusCode::ABORTED,
       "changes made against another generation are refused");
 
-  // Each batch puts tool 3, then makes one change LinuxCNC refuses.
+  // Each batch puts tool 101, then makes one change LinuxCNC refuses.
   const auto refused_batch = [&](const char* description, auto second) {
     ApplyToolChangesRequest request;
     request.set_expected_generation(generation);
-    *request.add_changes()->mutable_put_tool() = put_tool(3, -2.0, "refused");
+    *request.add_changes()->mutable_put_tool() = put_tool(101, -2.0, "refused");
     second(request.add_changes());
     const auto applied = apply(machine, request);
     if (!applied.status.ok() ||
@@ -136,13 +148,13 @@ void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine) {
     *change->mutable_put_tool() = put_tool(0, 0.0, "");
   });
   refused_batch("comment of 40 bytes", [](auto* change) {
-    *change->mutable_put_tool() = put_tool(4, 0.0, std::string(40, 'c'));
+    *change->mutable_put_tool() = put_tool(103, 0.0, std::string(40, 'c'));
   });
   refused_batch("delete a missing tool", [](auto* change) {
-    change->mutable_delete_tool()->set_tool_no(9);
+    change->mutable_delete_tool()->set_tool_no(109);
   });
   refused_batch("delete the loaded tool", [](auto* change) {
-    change->mutable_delete_tool()->set_tool_no(2);
+    change->mutable_delete_tool()->set_tool_no(1);
   });
 
   // Puts of a new and of the loaded tool and a delete, in one publish: had
@@ -150,9 +162,9 @@ void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine) {
   ApplyToolChangesRequest valid;
   valid.set_expected_generation(generation);
   *valid.add_changes()->mutable_put_tool() =
-      put_tool(3, -12.345678901234567, "boring bar 3");
-  *valid.add_changes()->mutable_put_tool() = put_tool(2, -7.5, "loaded");
-  valid.add_changes()->mutable_delete_tool()->set_tool_no(1);
+      put_tool(101, -12.345678901234567, "boring bar 101");
+  *valid.add_changes()->mutable_put_tool() = put_tool(1, -7.5, "loaded");
+  valid.add_changes()->mutable_delete_tool()->set_tool_no(102);
   const auto applied = apply(machine, valid);
   live_require(applied.status.ok() &&
                    applied.response.status() == linuxcnc::v1::RCS_STATUS_DONE,
@@ -160,16 +172,17 @@ void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine) {
   const auto after = wait_for_generation_change(machine, generation);
   live_require(after.tool_table_generation() == generation + 1,
                "the batch is published once, and refused batches never");
-  const auto tool3 = entries(after, 3);
+  const auto tool101 = entries(after, 101);
   live_require(
-      tool3.size() == 1 && tool3[0].offset().values(2) == -12.345678901234567 &&
-          tool3[0].wear_offset().values(0) == 0.0625 &&
-          tool3[0].diameter() == 6.35 && tool3[0].front_angle() == 95.0 &&
-          tool3[0].back_angle() == -5.0 && tool3[0].orientation() == 2 &&
-          tool3[0].comment() == "boring bar 3",
+      tool101.size() == 1 &&
+          tool101[0].offset().values(2) == -12.345678901234567 &&
+          tool101[0].wear_offset().values(0) == 0.0625 &&
+          tool101[0].diameter() == 6.35 && tool101[0].front_angle() == 95.0 &&
+          tool101[0].back_angle() == -5.0 && tool101[0].orientation() == 2 &&
+          tool101[0].comment() == "boring bar 101",
       "a new tool has exactly the data put");
-  live_require(entries(after, 1).empty(), "a deleted tool is gone");
-  const auto loaded = entries(after, 2);
+  live_require(entries(after, 102).empty(), "a deleted tool is gone");
+  const auto loaded = entries(after, 1);
   live_require(loaded.size() == 2 && loaded[0].offset().values(2) == -7.5 &&
                    loaded[1].offset().values(2) == -7.5,
                "the loaded tool and its spindle copy are both changed");
@@ -180,8 +193,7 @@ void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine) {
   ApplyToolChangesRequest restore;
   restore.set_expected_generation(unloaded.tool_table_generation());
   *restore.add_changes()->mutable_put_tool() = put_from(tool1[0]);
-  *restore.add_changes()->mutable_put_tool() = put_from(tool2.back());
-  restore.add_changes()->mutable_delete_tool()->set_tool_no(3);
+  restore.add_changes()->mutable_delete_tool()->set_tool_no(101);
   const auto restored = apply(machine, restore);
   live_require(restored.status.ok() &&
                    restored.response.status() == linuxcnc::v1::RCS_STATUS_DONE,
