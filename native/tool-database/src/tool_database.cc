@@ -295,6 +295,13 @@ sqlite3* open_database(const std::string& path, Access access,
     sqlite3_close(db);
     return nullptr;
   }
+  // SQLite opens a file it cannot write read-only without saying so; every
+  // write would then fail.
+  if (access != Access::READ_ONLY && sqlite3_db_readonly(db, "main") != 0) {
+    error = "the file is read-only";
+    sqlite3_close(db);
+    return nullptr;
+  }
   sqlite3_busy_timeout(db, 1000);
   std::string result;
   if (!pragma_text(db, "PRAGMA quick_check", result, error)) {
