@@ -32,7 +32,9 @@ int main(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "usage: linuxcnc-grpc-live-integration ENDPOINT GCODE_FIXTURE "
                  "[TELEMETRY_ENDPOINT] [--batch-size=N] "
-                 "[--hold-shutdown|--probe-reacquire|--probe-postgui]\n";
+                 "[--hold-shutdown|--probe-reacquire|--probe-postgui|"
+                 "--probe-tools-before-restart|"
+                 "--probe-tools-after-restart=GENERATION]\n";
     return 2;
   }
   const std::string endpoint = argc > 1 ? argv[1] : "127.0.0.1:50051";
@@ -53,6 +55,12 @@ int main(int argc, char** argv) {
   if (mode == "--hold-shutdown") return hold_shutdown(endpoint);
   if (mode == "--probe-reacquire") return probe_reacquire(endpoint);
   if (mode == "--probe-postgui") return probe_postgui(endpoint);
+  if (mode == "--probe-tools-before-restart")
+    return probe_tools_before_restart(endpoint);
+  const std::string after_restart = "--probe-tools-after-restart=";
+  if (mode.rfind(after_restart, 0) == 0)
+    return probe_tools_after_restart(
+        endpoint, std::stoll(mode.substr(after_restart.size())));
   if (!mode.empty()) {
     std::cerr << "unknown mode: " << mode << "\n";
     return 2;

@@ -46,24 +46,41 @@ constexpr std::size_t kErrorBatchSize = 32;
   return {::grpc::StatusCode::INVALID_ARGUMENT, message};
 }
 
+// An ExecuteCommand response for the result: OK, with LinuxCNC's refusal in
+// the response.
+::grpc::Status complete_execute_command(const CommandResult& result,
+                                        ExecuteCommandResponse* response) {
+  response->set_command_sequence(result.accepted_sequence);
+  if (result.state == CommandState::Failed) {
+    response->set_status(RCS_STATUS_ERROR);
+    response->mutable_error()->set_type(NML_MESSAGE_TYPE_NML_ERROR);
+    response->mutable_error()->set_command_sequence(result.accepted_sequence);
+    response->mutable_error()->set_message(result.error);
+  } else if (result.state == CommandState::Accepted) {
+    response->set_status(RCS_STATUS_EXEC);
+  } else {
+    response->set_status(RCS_STATUS_DONE);
+  }
+  return ::grpc::Status::OK;
+}
+
 class CommandTaskReactor final : public ::grpc::ServerUnaryReactor {
  public:
   using Submit = std::function<::grpc::Status(std::stop_token, CommandTicket*,
                                               CommandWaitPolicy*)>;
+  // Fills the RPC's response for the command's result and returns the RPC's
+  // status.
+  using Complete = std::function<::grpc::Status(const CommandResult&)>;
 
   CommandTaskReactor(ActiveCallbackRegistry& registry,
                      ExecuteCommandResponse* response, Submit submit)
-      : response_(response),
-        gate_(std::make_shared<LifetimeGate<CommandTaskReactor>>(this)) {
-    const std::weak_ptr<LifetimeGate<CommandTaskReactor>> weak_gate = gate_;
-    if (!register_shutdown(registry, weak_gate)) return;
-    run_submit(weak_gate, std::move(submit), stop_source_.get_token());
-  }
+      : CommandTaskReactor(registry, execute_command_completion(response),
+                           std::move(submit)) {}
 
   CommandTaskReactor(BoundedExecutor& executor,
                      ActiveCallbackRegistry& registry,
                      ExecuteCommandResponse* response, Submit submit)
-      : response_(response),
+      : complete_(execute_command_completion(response)),
         gate_(std::make_shared<LifetimeGate<CommandTaskReactor>>(this)) {
     const std::weak_ptr<LifetimeGate<CommandTaskReactor>> weak_gate = gate_;
     if (!register_shutdown(registry, weak_gate)) return;
@@ -74,6 +91,15 @@ class CommandTaskReactor final : public ::grpc::ServerUnaryReactor {
       finish({::grpc::StatusCode::RESOURCE_EXHAUSTED,
               "blocking work queue is full"});
     }
+  }
+
+  CommandTaskReactor(ActiveCallbackRegistry& registry, Complete complete,
+                     Submit submit)
+      : complete_(std::move(complete)),
+        gate_(std::make_shared<LifetimeGate<CommandTaskReactor>>(this)) {
+    const std::weak_ptr<LifetimeGate<CommandTaskReactor>> weak_gate = gate_;
+    if (!register_shutdown(registry, weak_gate)) return;
+    run_submit(weak_gate, std::move(submit), stop_source_.get_token());
   }
 
   void OnCancel() override {
@@ -134,22 +160,15 @@ class CommandTaskReactor final : public ::grpc::ServerUnaryReactor {
     });
   }
 
+  static Complete execute_command_completion(ExecuteCommandResponse* response) {
+    return [response](const CommandResult& result) {
+      return complete_execute_command(result, response);
+    };
+  }
+
   void complete(const CommandResult& result) {
     gate_->finish([&](CommandTaskReactor& reactor) {
-      reactor.response_->set_command_sequence(result.accepted_sequence);
-      if (result.state == CommandState::Failed) {
-        reactor.response_->set_status(RCS_STATUS_ERROR);
-        reactor.response_->mutable_error()->set_type(
-            NML_MESSAGE_TYPE_NML_ERROR);
-        reactor.response_->mutable_error()->set_command_sequence(
-            result.accepted_sequence);
-        reactor.response_->mutable_error()->set_message(result.error);
-      } else if (result.state == CommandState::Accepted) {
-        reactor.response_->set_status(RCS_STATUS_EXEC);
-      } else {
-        reactor.response_->set_status(RCS_STATUS_DONE);
-      }
-      reactor.Finish(::grpc::Status::OK);
+      reactor.Finish(reactor.complete_(result));
     });
   }
 
@@ -157,7 +176,7 @@ class CommandTaskReactor final : public ::grpc::ServerUnaryReactor {
     gate_->finish([&](CommandTaskReactor& reactor) { reactor.Finish(status); });
   }
 
-  ExecuteCommandResponse* response_;
+  Complete complete_;
   std::stop_source stop_source_;
   std::shared_ptr<LifetimeGate<CommandTaskReactor>> gate_;
   ActiveCallbackRegistry::Registration registration_;
@@ -362,7 +381,9 @@ class MachineServiceImpl final : public MachineService::CallbackService,
               activation->store->unpin_entry(activation->active);
             activation->active = workspace;
           };
-          command.on_failed = [revision] { revision->rollback(); };
+          command.on_failed = [revision](CommandFailure) {
+            revision->rollback();
+          };
         }
         break;
       case ExecuteCommandRequest::kProgramClose:
@@ -587,16 +608,57 @@ class MachineServiceImpl final : public MachineService::CallbackService,
 
   ::grpc::ServerUnaryReactor* ApplyToolChanges(
       ::grpc::CallbackServerContext*, const ApplyToolChangesRequest* request,
-      ExecuteCommandResponse* response) override {
+      ApplyToolChangesResponse* response) override {
     auto owned_request = std::make_shared<ApplyToolChangesRequest>(*request);
+    const auto expected = request->expected_generation();
     return new CommandTaskReactor(
-        callbacks_, response,
+        callbacks_,
+        [response, expected](const CommandResult& result) {
+          return complete_tool_changes(result, expected, response);
+        },
         [this, owned_request = std::move(owned_request)](
             std::stop_token stop_token, CommandTicket* ticket,
             CommandWaitPolicy* policy) {
           return submit_tool_changes(std::move(stop_token), *owned_request,
                                      ticket, policy);
         });
+  }
+
+  // The same whether the server or LinuxCNC found the table changed.
+  static ::grpc::Status stale_tool_changes(std::int64_t expected) {
+    return {::grpc::StatusCode::ABORTED,
+            "tool changes not applied: the tool table is no longer at "
+            "generation " +
+                std::to_string(expected) +
+                "; read status again and redo the changes"};
+  }
+
+  // LinuxCNC applies a list by exporting the table once, which moves the
+  // serial on by one within the epoch.
+  static ::grpc::Status complete_tool_changes(
+      const CommandResult& result, std::int64_t expected,
+      ApplyToolChangesResponse* response) {
+    if (result.state != CommandState::Failed) {
+      response->set_command_sequence(result.accepted_sequence);
+      response->set_generation(nml_tool_table_generation(
+          nml_tool_table_epoch(expected),
+          static_cast<std::int32_t>(
+              static_cast<std::uint32_t>(nml_tool_table_serial(expected)) +
+              1U)));
+      return ::grpc::Status::OK;
+    }
+    switch (result.failure) {
+      case CommandFailure::Stale:
+        return stale_tool_changes(expected);
+      case CommandFailure::OutcomeUnknown:
+        return {::grpc::StatusCode::UNKNOWN,
+                "whether the tool changes were applied is not known (" +
+                    result.error +
+                    "); read status again: the tool table shows it"};
+      case CommandFailure::NotApplied:
+        break;
+    }
+    return {::grpc::StatusCode::FAILED_PRECONDITION, result.error};
   }
 
   // LinuxCNC validates the changes and checks the generation again when it
@@ -645,15 +707,11 @@ class MachineServiceImpl final : public MachineService::CallbackService,
       return {::grpc::StatusCode::UNAVAILABLE,
               "LinuxCNC NML status channel is unavailable"};
     }
-    if (request.expected_generation() != status->tool_table_serial) {
-      return {::grpc::StatusCode::ABORTED,
-              "the tool table changed (generation " +
-                  std::to_string(status->tool_table_serial) +
-                  ", the changes were made against " +
-                  std::to_string(request.expected_generation()) +
-                  "); read it again"};
+    if (request.expected_generation() != status->tool_table_generation) {
+      return stale_tool_changes(request.expected_generation());
     }
-    command.integer = status->tool_table_serial;
+    command.integer = nml_tool_table_serial(status->tool_table_generation);
+    command.integer2 = nml_tool_table_epoch(status->tool_table_generation);
     auto submission = nml_.submit(std::move(command), std::move(stop_token));
     if (submission.status == CommandSubmitStatus::QueueFull) {
       return {::grpc::StatusCode::RESOURCE_EXHAUSTED, "command queue is full"};

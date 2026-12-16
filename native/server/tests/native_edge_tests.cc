@@ -227,7 +227,7 @@ void command_priority_and_reserved_capacity_test() {
 void deferred_command_completion_test() {
   CommandCoordinator coordinator(1);
   std::function<void()> complete;
-  std::function<void(std::string)> fail;
+  std::function<void(std::string, CommandFailure)> fail;
   auto ticket =
       submitted(coordinator.submit_with_context([&](CommandContext& context) {
         complete = context.mark_completed;
@@ -246,7 +246,7 @@ void deferred_command_completion_test() {
   complete();
   assert(ticket.wait_for(std::chrono::seconds(1), &result));
   assert(result.state == CommandState::Completed);
-  fail("late failure");
+  fail("late failure", CommandFailure::NotApplied);
   assert(ticket.wait().state == CommandState::Completed);
   coordinator.shutdown();
 }
@@ -568,7 +568,10 @@ class TrackedCommands {
               task_queued ? NmlCompletionRule::FinishedReport
                           : NmlCompletionRule::EchoAdvance,
               timeout, [this] { ++completed_callbacks; },
-              [this] { ++failed_callbacks; });
+              [this](CommandFailure failure) {
+                ++failed_callbacks;
+                last_failure = failure;
+              });
           // Logged once tracked, so a status the test publishes after seeing
           // this entry counts as newer than the write.
           log.add(serial);
@@ -581,6 +584,7 @@ class TrackedCommands {
   WriteLog log;
   std::atomic<int> completed_callbacks{0};
   std::atomic<int> failed_callbacks{0};
+  std::atomic<CommandFailure> last_failure{CommandFailure::NotApplied};
   CommandCoordinator coordinator{8};
 };
 
@@ -682,6 +686,26 @@ void queued_command_reported_error_test() {
           "a reported error fails the queued command");
   require(failed.error == "tool 7 is not in the tool table",
           "the failure carries the error LinuxCNC stamped with it");
+  require(failed.failure == CommandFailure::NotApplied,
+          "a refused command did not take effect");
+}
+
+void queued_command_reported_stale_test() {
+  TrackedCommands commands;
+  const auto queued = commands.write(10, true);
+  require(commands.log.wait_for(10), "the queued command is written");
+
+  commands.tracker.error_read(10, "the tool table changed");
+  commands.tracker.observe(
+      finished_status(10, 10, NmlCommandEcho::Finished::Stale));
+  const auto stale = finished(queued, "the stale command resolves");
+  require(stale.state == CommandState::Failed &&
+              stale.failure == CommandFailure::Stale,
+          "a command LinuxCNC reports stale fails as stale, not as refused");
+  require(stale.error == "the tool table changed",
+          "the stale failure carries LinuxCNC's error");
+  require(commands.last_failure == CommandFailure::Stale,
+          "the failure callback learns it was stale");
 }
 
 void queued_command_abort_cancels_held_commands_test() {
@@ -734,6 +758,10 @@ void queued_command_timeout_releases_hold_test() {
   require(timed_out.state == CommandState::Failed, "a timeout is a failure");
   require(timed_out.error.find("timed out") != std::string::npos,
           "the error reports the timeout");
+  require(timed_out.failure == CommandFailure::OutcomeUnknown &&
+              commands.last_failure == CommandFailure::OutcomeUnknown,
+          "LinuxCNC may still run a timed-out command: its outcome is "
+          "unknown");
   require(commands.log.wait_for(11), "a timeout releases the hold");
   commands.tracker.observe(task_status(11, detail::kNmlRcsStatusDone));
   (void)finished(next, "the next command resolves");
@@ -760,13 +788,29 @@ void queued_command_channel_failure_releases_hold_test() {
   const auto next = commands.write(11, false);
   require(commands.log.wait_for(10), "the queued command is written");
   commands.tracker.channel_failed();
-  require(finished(queued, "the queued command resolves").state ==
-              CommandState::Failed,
-          "losing the status channel fails the queued command");
+  const auto lost = finished(queued, "the queued command resolves");
+  require(lost.state == CommandState::Failed &&
+              lost.failure == CommandFailure::OutcomeUnknown,
+          "losing the status channel leaves the queued command's outcome "
+          "unknown");
   require(commands.log.wait_for(11), "losing the channel releases the hold");
   require(
       finished(next, "the next command resolves").state == CommandState::Failed,
       "the next command also reports the lost channel");
+}
+
+// A tool table generation names an epoch and a serial without one bleeding
+// into the other: a negative serial must not change the epoch half, or a
+// table of one start could take another start's generation.
+void tool_table_generation_test() {
+  require(nml_tool_table_generation(1, -1) == 0x1FFFFFFFFLL,
+          "the serial fills only the low 32 bits");
+  require(nml_tool_table_generation(2, 0) == 0x200000000LL,
+          "the epoch fills the high 32 bits");
+  const auto generation = nml_tool_table_generation(0x7FFFFFFF, -5);
+  require(nml_tool_table_epoch(generation) == 0x7FFFFFFF &&
+              nml_tool_table_serial(generation) == -5,
+          "epoch and serial come back from the generation");
 }
 
 void command_validation_test() {
@@ -1428,6 +1472,8 @@ int main() {
   queued_command_success_releases_hold_test();
   queued_command_overtaken_by_safety_test();
   queued_command_reported_error_test();
+  queued_command_reported_stale_test();
+  tool_table_generation_test();
   queued_command_abort_cancels_held_commands_test();
   immediate_command_completes_on_later_echo_test();
   queued_command_timeout_releases_hold_test();

@@ -16,6 +16,7 @@ using State = NmlCommandEcho::State;
 struct Outcome {
   bool completed = false;
   std::optional<std::string> failure;
+  CommandFailure kind = CommandFailure::NotApplied;
 
   bool pending() const { return !completed && !failure; }
 };
@@ -24,7 +25,10 @@ void track(NmlCommandCompletionTracker& tracker, std::int32_t serial,
            Outcome& outcome) {
   tracker.track(
       serial, [&outcome] { outcome.completed = true; },
-      [&outcome](std::string error) { outcome.failure = std::move(error); });
+      [&outcome](std::string error, CommandFailure kind) {
+        outcome.failure = std::move(error);
+        outcome.kind = kind;
+      });
 }
 
 // A tracker that has observed LinuxCNC idle after command 6.
@@ -112,7 +116,10 @@ void track_mdi(NmlCommandCompletionTracker& tracker, std::int32_t serial,
   tracker.track(
       serial, NmlCompletionRule::IdleWhenOvertaken,
       [&outcome] { outcome.completed = true; },
-      [&outcome](std::string error) { outcome.failure = std::move(error); });
+      [&outcome](std::string error, CommandFailure kind) {
+        outcome.failure = std::move(error);
+        outcome.kind = kind;
+      });
 }
 
 NmlCommandEcho echo(std::int32_t serial, State state, bool idle) {

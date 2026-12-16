@@ -194,10 +194,10 @@ void tool_table_changes_preserve_order() {
 // is refused as stale.
 void tool_table_generation_change_alone_is_a_delta() {
   auto source = status_sample();
-  source.tool_table_serial = 4;
+  source.tool_table_generation = 4;
   const auto previous = encode_status(source);
   assert(previous.message.tool_table_generation() == 4);
-  source.tool_table_serial = 5;
+  source.tool_table_generation = 5;
   const auto current = encode_status(source);
 
   const auto delta = make_status_delta(previous, current, 25);

@@ -263,14 +263,33 @@ struct NmlCommand {
   std::string path;
   NmlPose pose;
   // ApplyToolChanges: the changes, staged in a file for LinuxCNC; `integer`
-  // is the tool table serial they were made against.
+  // and `integer2` are the tool table serial and epoch they were made
+  // against (nml_tool_table_generation()).
   std::vector<NmlToolChange> tool_changes;
   // Preparation is restricted to bounded handoff work on the serialized
   // command worker. Completion/failure callbacks finalize external state.
   std::function<void(NmlCommand&)> prepare;
   std::function<void()> on_completed;
-  std::function<void()> on_failed;
+  std::function<void(CommandFailure)> on_failed;
 };
+
+// The tool_table_generation of LinuxCNC's tool table epoch and serial
+// (EMC_TOOL_STAT::toolTableEpoch and toolTableSerial): the epoch in the high
+// 32 bits, the serial's bits in the low 32.
+constexpr std::int64_t nml_tool_table_generation(std::int32_t epoch,
+                                                 std::int32_t serial) {
+  return static_cast<std::int64_t>(
+      (static_cast<std::uint64_t>(static_cast<std::uint32_t>(epoch)) << 32) |
+      static_cast<std::uint32_t>(serial));
+}
+constexpr std::int32_t nml_tool_table_epoch(std::int64_t generation) {
+  return static_cast<std::int32_t>(
+      static_cast<std::uint32_t>(static_cast<std::uint64_t>(generation) >> 32));
+}
+constexpr std::int32_t nml_tool_table_serial(std::int64_t generation) {
+  return static_cast<std::int32_t>(
+      static_cast<std::uint32_t>(static_cast<std::uint64_t>(generation)));
+}
 
 namespace detail {
 struct NmlCommandRouting {
@@ -335,12 +354,11 @@ inline NmlCommandRouting nml_command_routing(const NmlCommand& command) {
 // Finishes a command already written to LinuxCNC: defers its ticket to the
 // tracker and, for a task-queued command, holds later normal commands until
 // the ticket resolves. Must run inside the command's coordinator action.
-inline void track_written_command(NmlCommandCompletionTracker* tracker,
-                                  CommandContext& context, int serial,
-                                  NmlCompletionRule rule,
-                                  std::chrono::milliseconds completion_timeout,
-                                  std::function<void()> on_completed,
-                                  std::function<void()> on_failed) {
+inline void track_written_command(
+    NmlCommandCompletionTracker* tracker, CommandContext& context, int serial,
+    NmlCompletionRule rule, std::chrono::milliseconds completion_timeout,
+    std::function<void()> on_completed,
+    std::function<void(CommandFailure)> on_failed) {
   context.mark_accepted(static_cast<std::uint32_t>(serial));
   context.defer_completion();
   std::function<void()> release_hold = [] {};
@@ -358,23 +376,24 @@ inline void track_written_command(NmlCommandCompletionTracker* tracker,
           if (on_completed) on_completed();
           completed();
         } catch (const std::exception& error) {
-          failed(error.what());
+          failed(error.what(), CommandFailure::NotApplied);
         } catch (...) {
-          failed("command completion callback failed");
+          failed("command completion callback failed",
+                 CommandFailure::NotApplied);
         }
         release_hold();
       },
       [failed = context.mark_failed, on_failed = std::move(on_failed),
-       release_hold](std::string error) mutable {
+       release_hold](std::string error, CommandFailure failure) mutable {
         try {
-          if (on_failed) on_failed();
+          if (on_failed) on_failed(failure);
         } catch (const std::exception& rollback_error) {
           error += "; rollback failed: ";
           error += rollback_error.what();
         } catch (...) {
           error += "; rollback failed";
         }
-        failed(std::move(error));
+        failed(std::move(error), failure);
         release_hold();
       });
 }
@@ -407,9 +426,9 @@ struct NmlStatusSnapshot {
   NmlMotionStatus motion_stat;
   NmlIoStatus io_stat;
   std::vector<NmlToolEntry> tool_table;
-  // LinuxCNC's count of tool table changes, read before tool_table: the
-  // table is never older than the serial.
-  std::int32_t tool_table_serial = 0;
+  // Names the state of tool_table (nml_tool_table_generation()). Read before
+  // tool_table, so the table is never older than the generation.
+  std::int64_t tool_table_generation = 0;
 };
 
 struct NmlPositionSnapshot {

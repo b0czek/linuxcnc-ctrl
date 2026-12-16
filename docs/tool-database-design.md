@@ -88,19 +88,38 @@ many changes, so a client can export and re-import in its own file format.
 `ApplyToolChanges(expected_generation, changes[])`. Each change is a oneof;
 later kinds (pockets, magazines, renumbering, attributes) are new cases, not
 new RPCs. The server always stages the list in a file under
-`--tool-changes-directory` (written under a temporary name and renamed, removed
-once the command finishes) and sends `EMC_TOOL_APPLY_CHANGES` naming it. Task
-validates the whole list as `G10` would (impossible values only), commits it
-in one transaction and publishes once; any refusal applies nothing and names
-the change. The RPC answers with task's result.
+`--tool-changes-directory` (written under a temporary name and renamed) and
+sends `EMC_TOOL_APPLY_CHANGES` naming it. Task validates the whole list as
+`G10` would (impossible values only), commits it in one transaction, with the
+loaded tool task holds, and publishes once; any refusal applies nothing and
+names the change.
 
-**Generation.** Optimistic concurrency uses upstream's
-`EMC_TOOL_STAT::toolTableSerial`, published as `tool_table_generation`: task
-increments it whenever the exported table changes, from any path, and the
-server reads it before the table, so a client never sees a table older than
-its generation. A stale generation is refused by the server (`ABORTED`) and
-again by task. The serial restarts with task; clients read status again after
-a restart.
+**Outcome.** Task removes the staged file once it has handled the command,
+applied or refused. The server removes it as well once the outcome is known
+(task may lack the right to, or dropped the command) and leaves it while the
+outcome is unknown, so a list task may still read is never taken away;
+leftovers go at the next server start. The RPC answers OK with the new
+generation, `ABORTED` when the generation is stale (found by the server or by
+task, which reports `EMC_TASK_COMMAND_RESULT::STALE`), `FAILED_PRECONDITION`
+when task refused or dropped the list, and `UNKNOWN` when the list was sent
+but no report came in time or status was lost: the client reads status again.
+
+**Generation.** `tool_table_generation` is upstream's
+`EMC_TOOL_STAT::toolTableSerial` in its low 32 bits and
+`EMC_TOOL_STAT::toolTableEpoch` in its high 32 bits. Task increments the serial
+whenever the exported table changes, from any path, and draws the epoch at
+random (1 to 2^31 - 1) when it starts, so a restart, which starts the serial
+over, does not bring an earlier generation back (two starts share an epoch
+with a chance of 1 in 2^31). An applied list publishes once, so the response's
+generation is the expected one with the serial one above, which the client can
+chain its next list against. The server reads the generation before the table,
+so a client never sees a generation newer than the table. It is reported in
+every mode; without a tool database `ApplyToolChanges` is refused anyway.
+
+The database's own commit counter (meta `generation`) is not used: the exported
+table also holds the spindle's entry, which a restart empties at the same
+database generation and a tool change the database fails to record changes
+without a commit, and a database that is not open has no counter at all.
 
 ## gRPC additions
 

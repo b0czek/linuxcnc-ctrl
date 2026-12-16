@@ -541,18 +541,24 @@ Tests: `tool-database`, `tool-wear-restart`, `tool-wear-task`.
 ### 0033 — Apply a list of tool changes at once
 
 `EMC_TOOL_APPLY_CHANGES` names a file listing tool changes, puts and
-deletes, and the `toolTableSerial` they were made against. With
-`[EMCIO]TOOL_DATABASE` open and the serial unchanged, task applies the whole
-list in one database transaction and exports the table once; otherwise, or
-if any change is refused, nothing changes and the command fails with an
-operator error naming the change. A put sets every field of the tool but its
-pocket and may add a tool; a delete may not remove the loaded tool.
-Impossible values are refused: tool numbers below 1, orientations outside
-0 to 9, numbers that are not finite and comments of 40 bytes or more.
+deletes, and the tool table it was made against: `toolTableEpoch` and
+`toolTableSerial`. `EMC_TOOL_STAT::toolTableEpoch` is new: drawn at random
+above 0 when task starts, it tells the tables of two starts apart, as the
+serial starts over. With `[EMCIO]TOOL_DATABASE` open and the table unchanged,
+task applies the whole list in one database transaction, with the loaded tool
+it holds, and exports the table once, so the serial moves by one; otherwise,
+or if any change is refused, nothing changes and the command fails with an
+operator error naming the change. A changed table finishes the command as
+`EMC_TASK_COMMAND_RESULT::STALE`, any other refusal as `ERROR`. A put sets
+every field of the tool but its pocket and may add a tool; a delete may not
+remove the loaded tool. Impossible values are refused: tool numbers below 1,
+orientations outside 0 to 9, numbers that are not finite and comments of 40
+bytes or more.
 
-The file format is `src/emc/tooldata/tool_changes.hh`; task only reads the
-file. The command is accepted where `EMC_TOOL_LOAD_TOOL_TABLE` is. The
-native server's `ApplyToolChanges` sends it; G10, M6 and M61 keep their own
-paths.
+The file format is `src/emc/tooldata/tool_changes.hh`. Task removes the file
+once it has handled the command; the sender removes it if the command is
+dropped (`CANCELLED`). The command is accepted where
+`EMC_TOOL_LOAD_TOOL_TABLE` is. The native server's `ApplyToolChanges` sends
+it; G10, M6 and M61 keep their own paths.
 
 Tests: `native/server/tests/grpc_live_tools.cc`, run by `ctest`.

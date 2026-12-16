@@ -434,6 +434,9 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
       case EMC_TASK_COMMAND_RESULT::CANCELLED:
         finished.result = NmlCommandEcho::Finished::Cancelled;
         break;
+      case EMC_TASK_COMMAND_RESULT::STALE:
+        finished.result = NmlCommandEcho::Finished::Stale;
+        break;
       case EMC_TASK_COMMAND_RESULT::NONE:
         finished.result = NmlCommandEcho::Finished::None;
         break;
@@ -569,7 +572,8 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   snapshot->io_stat.mist = status->io.coolant.mist;
   snapshot->io_stat.flood = status->io.coolant.flood;
   snapshot->io_stat.estop = status->io.aux.estop;
-  snapshot->tool_table_serial = status->io.tool.toolTableSerial;
+  snapshot->tool_table_generation = nml_tool_table_generation(
+      status->io.tool.toolTableEpoch, status->io.tool.toolTableSerial);
   snapshot->tool_table.clear();
   // The table as linuxcnc.stat.tool_table exports it, copied whole.
   if (tool_mmap_user() == 0) {
@@ -659,12 +663,14 @@ CommandSubmission NmlAdapter::submit(
   const bool safety_command = routing.priority != CommandPriority::Normal;
   // A command cancelled by a later Interrupt never runs its action, so undo
   // what was reserved for it here instead.
-  auto on_cancelled = command.on_failed;
+  CommandCancelHandler on_cancelled = [on_failed = command.on_failed] {
+    if (on_failed) on_failed(CommandFailure::NotApplied);
+  };
   return impl_->commands.submit_with_context(
       [this, command = std::move(command), safety_command,
        routing](CommandContext& context) mutable {
         const auto rollback = [&command] {
-          if (command.on_failed) command.on_failed();
+          if (command.on_failed) command.on_failed(CommandFailure::NotApplied);
         };
         try {
           // A request cancelled while it was still queued has not reached
@@ -926,8 +932,11 @@ CommandSubmission NmlAdapter::submit(
                     "no tool change directory is configured");
               const auto staged = stage_tool_changes(
                   impl_->tool_changes_directory, command.tool_changes);
-              // LinuxCNC has read the file once the command finished or
-              // failed, or never will.
+              // LinuxCNC removes the file once it handled the command. It is
+              // removed here too where LinuxCNC is known to be done with it:
+              // it may lack the right to, or have dropped the command. While
+              // the outcome is unknown LinuxCNC may still read it, so it is
+              // left for LinuxCNC, or for the next server start.
               const auto remove_staged = [staged] {
                 std::error_code ignored;
                 std::filesystem::remove(staged, ignored);
@@ -938,9 +947,9 @@ CommandSubmission NmlAdapter::submit(
                 if (then) then();
               };
               command.on_failed = [then = std::move(command.on_failed),
-                                   remove_staged] {
-                remove_staged();
-                if (then) then();
+                                   remove_staged](CommandFailure failure) {
+                if (failure != CommandFailure::OutcomeUnknown) remove_staged();
+                if (then) then(failure);
               };
               auto value = std::make_unique<EMC_TOOL_APPLY_CHANGES>();
               if (staged.string().size() >= sizeof(value->file))
@@ -948,6 +957,7 @@ CommandSubmission NmlAdapter::submit(
               std::strncpy(value->file, staged.c_str(),
                            sizeof(value->file) - 1);
               value->expected_serial = command.integer;
+              value->expected_epoch = command.integer2;
               message = std::move(value);
               break;
             }

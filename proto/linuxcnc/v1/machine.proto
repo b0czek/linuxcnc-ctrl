@@ -354,8 +354,10 @@ message LinuxCNCStat {
   IoStat io = 5;
   int32 debug = 6;
   repeated ToolEntry tool_table = 7;
-  // Changes whenever tool_table does, from any source. ApplyToolChanges
-  // takes the value the client's edits were made against.
+  // Names one state of tool_table: it changes whenever tool_table does,
+  // from any source, and a LinuxCNC restart never brings an earlier value
+  // back. Compare it only for equality. ApplyToolChanges takes the value the
+  // client's edits were made against. Never newer than tool_table.
   int64 tool_table_generation = 8;
 }
 
@@ -691,6 +693,14 @@ message ApplyToolChangesRequest {
   repeated ToolChange changes = 2;
 }
 
+message ApplyToolChangesResponse {
+  // LinuxCNC's serial for the written command, as in ExecuteCommandResponse.
+  uint32 command_sequence = 1;
+  // The tool table's generation as these changes left it; a next
+  // ApplyToolChanges can be made against it. An empty list also moves it on.
+  int64 generation = 2;
+}
+
 message DigitalOutput { int32 index = 1; bool value = 2; }
 
 message AnalogOutput { int32 index = 1; double value = 2; }
@@ -711,11 +721,15 @@ service MachineService {
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   rpc WatchStatus(WatchStatusRequest) returns (stream WatchStatusEvent);
   rpc ExecuteCommand(ExecuteCommandRequest) returns (ExecuteCommandResponse);
-  // Answers once LinuxCNC applied the changes or refused them, as a
-  // completed ExecuteCommand does. ABORTED: the table is no longer at
-  // expected_generation; nothing was sent. LinuxCNC checks it again and
-  // refuses the changes the same way if the table changed meanwhile.
-  rpc ApplyToolChanges(ApplyToolChangesRequest) returns (ExecuteCommandResponse);
+  // Answers once LinuxCNC applied the changes or refused them. OK: applied.
+  // ABORTED: the table is no longer at expected_generation, found by the
+  // server or by LinuxCNC; nothing changed. FAILED_PRECONDITION: LinuxCNC
+  // refused the list (naming the change) or never ran it; nothing changed.
+  // UNKNOWN: the list was sent but how it ended is not known (no report in
+  // time, status lost); read status again. After the list was sent,
+  // CANCELLED (the client's own cancel) and UNAVAILABLE (server shutdown)
+  // leave the outcome unknown as well.
+  rpc ApplyToolChanges(ApplyToolChangesRequest) returns (ApplyToolChangesResponse);
   rpc WatchErrors(WatchErrorsRequest) returns (stream LinuxCNCError);
   rpc ConfigurePositionHistory(PositionHistoryConfig) returns (google.protobuf.Empty);
   rpc ClearPositionHistory(google.protobuf.Empty) returns (google.protobuf.Empty);

@@ -217,7 +217,7 @@ void fill_status(const NmlStatusSnapshot& source, LinuxCNCStat* target) {
   io->mutable_coolant()->set_mist(io_source.mist);
   io->mutable_coolant()->set_flood(io_source.flood);
   io->set_estop(io_source.estop);
-  target->set_tool_table_generation(source.tool_table_serial);
+  target->set_tool_table_generation(source.tool_table_generation);
   for (const auto& tool : source.tool_table) {
     auto* value = target->add_tool_table();
     value->set_tool_no(tool.tool_no);
