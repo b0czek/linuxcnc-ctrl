@@ -218,8 +218,10 @@ Interface:
 - Protobuf `ToolEntry.wearOffset`
 
 Tool-table lines are limited to 510 characters. A longer line is refused
-instead of being cut, and such a table is never saved over. A `G10`, M6 or M61
-whose tool-table save fails is reported and aborts the program.
+instead of being cut, with an operator error, and such a table is never saved
+over. The table is saved by writing a temporary file next to it and renaming
+it over the table, so a failed save leaves the file as it was. A `G10`, M6 or
+M61 whose tool-table save fails is reported and aborts the program.
 
 Built on upstream's `ToolTable`: the wear words are parsed in
 `tooldata_parse_line()`, and duplicate tool numbers, file order and the write

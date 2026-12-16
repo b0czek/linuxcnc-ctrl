@@ -24,7 +24,8 @@ M61 under cutter radius compensation is refused before anything changes,
 as M6 is.
 
 A tool line may hold at most 510 characters before its newline. A longer
-line is refused when the table is read, never cut, and a table read with
+line is refused when the table is read, never cut, and reported to the
+operator, naming the loaded tool if the line is its; a table read with
 refused lines is not written over until it is read again without them. A
 tool whose line would be too long to write leaves the file as it was. A
 G10 whose write fails is not kept in memory and fails with an operator
@@ -47,8 +48,11 @@ patch on the index-based tool table:
   other fields: an axis left NaN keeps what the table has, so a sender
   that sets no wear leaves it alone. ToolTable::set_offset() takes it and
   updates the spindle's copy of the loaded tool too.
-- ToolTable::write() formats every line before opening the file, and
-  refuses while lines refused on read would be lost. Upstream's
+- ToolTable::write() formats every line first, and refuses while lines
+  refused on read would be lost. It writes a temporary file next to the
+  table, syncs it and renames it over the table (resolved through a
+  symbolic link, keeping the link and the file's mode), so a write that
+  fails leaves the table as it was. Upstream's
   semantics stay: of duplicate tool numbers the first is used, and lines
   read() skipped for other reasons are dropped on the next write, with a
   warning.
@@ -81,17 +85,17 @@ patch on the index-based tool table:
  src/emc/rs274ngc/pyemctypes.cc                |   2 +
  src/emc/rs274ngc/rs274ngc_interp.hh           |   1 +
  src/emc/rs274ngc/rs274ngc_pre.cc              |  34 ++++-
- src/emc/sai/driver.cc                         |   5 +-
+ src/emc/sai/driver.cc                         |  10 +-
  src/emc/sai/saicanon.cc                       |   4 +-
  src/emc/task/emccanon.cc                      |  48 +++++-
  src/emc/task/emctask.cc                       |   4 +
  src/emc/task/emctaskmain.cc                   |  32 +++-
  src/emc/task/taskclass.cc                     |  98 +++++++++---
  src/emc/task/taskclass.hh                     |   5 +-
- src/emc/tooldata/tooldata.hh                  |  14 +-
- src/emc/tooldata/tooldata_common.cc           | 129 ++++++++++++----
- src/emc/tooldata/tooltable.cc                 |  66 ++++++--
- src/emc/tooldata/tooltable.hh                 |  18 ++-
+ src/emc/tooldata/tooldata.hh                  |  15 +-
+ src/emc/tooldata/tooldata_common.cc           | 126 +++++++++++----
+ src/emc/tooldata/tooltable.cc                 | 132 ++++++++++++++--
+ src/emc/tooldata/tooltable.hh                 |  28 ++--
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  29 +++-
  tests/ccomp/lathe-comp/expected               |   4 +
  tests/ccomp/mill-g90g91g92/expected           |   1 +
@@ -116,7 +120,7 @@ patch on the index-based tool table:
  tests/toolchanger/m61/test-ui.py              |  27 +++-
  .../nonrandom/expected-gcode-output           |  12 +-
  .../random/expected-gcode-output              |  12 +-
- 61 files changed, 898 insertions(+), 246 deletions(-)
+ 61 files changed, 972 insertions(+), 251 deletions(-)
 
 diff --git a/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini b/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini
 index 37daf10..bbcdfc2 100644
@@ -1265,19 +1269,24 @@ index f9ebcf4..d7b1a34 100644
  
  int Interp::enter_remap(void)
 diff --git a/src/emc/sai/driver.cc b/src/emc/sai/driver.cc
-index a8e59c3..a48f039 100644
+index a8e59c3..d198676 100644
 --- a/src/emc/sai/driver.cc
 +++ b/src/emc/sai/driver.cc
-@@ -351,8 +351,11 @@ int read_tool_file(  /* ARGUMENTS         */
+@@ -351,8 +351,16 @@ int read_tool_file(  /* ARGUMENTS         */
      }
  
    char line[CANON_TOOL_ENTRY_LEN];
 -  while (fgets(line, sizeof(line), fp))
 +  int lineno = 0;
 +  int got;
-+  while ((got = tooldata_read_line(fp, line, tool_file_name, &lineno)) != 0)
++  while ((got = tooldata_read_line(fp, line, &lineno)) != 0)
      {
-+      if (got < 0) continue; // too long, refused
++      if (got < 0)
++        {
++          fprintf(stderr, "File: %s line %d: tool line longer than %d characters refused\n",
++                  tool_file_name, lineno, CANON_TOOL_LINE_MAX);
++          continue;
++        }
        CANON_TOOL_TABLE tdata;
        int parsed = tooldata_parse_line(line, &tdata, NULL);
        if (parsed < 0)
@@ -1736,7 +1745,7 @@ index 692c65a..8aca406 100644
      int read_tool_inputs(void);
      void hal_init_pins(void);
 diff --git a/src/emc/tooldata/tooldata.hh b/src/emc/tooldata/tooldata.hh
-index 6a95f01..25a3a83 100644
+index 6a95f01..afafe9e 100644
 --- a/src/emc/tooldata/tooldata.hh
 +++ b/src/emc/tooldata/tooldata.hh
 @@ -24,6 +24,7 @@
@@ -1758,7 +1767,7 @@ index 6a95f01..25a3a83 100644
                                   bool ignore_zero_values,
                                   CANON_TOOL_TABLE tdata,
                                   char formatted_line[CANON_TOOL_ENTRY_LEN]
-@@ -79,9 +82,18 @@ void   tooldata_format_toolline (int idx,
+@@ -79,9 +82,19 @@ void   tooldata_format_toolline (int idx,
  // and -1 for a line that is not understood. pocketno is the P word, 0 if
  // there is none; *has_pocket (may be NULL) tells the two apart, and is set
  // as soon as a P word is read, also when the line is rejected later.
@@ -1767,18 +1776,19 @@ index 6a95f01..25a3a83 100644
  int    tooldata_parse_line(const char *input_line, CANON_TOOL_TABLE *tdata,
                             bool *has_pocket);
  
-+// Read the next line of tool table file `filename` into `line`, counting
-+// lines in *lineno. Returns 1 for a line, 0 at the end of the file, and -1
-+// for a line longer than CANON_TOOL_LINE_MAX characters, which is skipped
-+// whole and reported on stderr.
++// Read the next line of a tool table file into `line`, counting lines in
++// *lineno. Returns 1 for a line, 0 at the end of the file, and -1 for a
++// line longer than CANON_TOOL_LINE_MAX characters: the rest of it is
++// skipped, and `line` holds only its start, which is not to be parsed. The
++// caller reports it.
 +int    tooldata_read_line(FILE *fp, char line[CANON_TOOL_ENTRY_LEN],
-+                          const char *filename, int *lineno);
++                          int *lineno);
 +
  //----------------------------------------------------------
  //mmap specific
  void tool_mmap_set_fname(const char* fname);
 diff --git a/src/emc/tooldata/tooldata_common.cc b/src/emc/tooldata/tooldata_common.cc
-index c5655ea..81d7590 100644
+index c5655ea..041fe28 100644
 --- a/src/emc/tooldata/tooldata_common.cc
 +++ b/src/emc/tooldata/tooldata_common.cc
 @@ -21,6 +21,7 @@
@@ -1828,7 +1838,7 @@ index c5655ea..81d7590 100644
              break;
          case 'I':
              if (sscanf(&token[1], "%lf", &tdata->frontangle) != 1)
-@@ -161,35 +179,67 @@ int tooldata_parse_line(const char *input_line, CANON_TOOL_TABLE *tdata,
+@@ -161,35 +179,64 @@ int tooldata_parse_line(const char *input_line, CANON_TOOL_TABLE *tdata,
  } // tooldata_parse_line()
  
  
@@ -1838,7 +1848,7 @@ index c5655ea..81d7590 100644
 -                               char formatted_line[CANON_TOOL_ENTRY_LEN]
 -                               )
 +int tooldata_read_line(FILE *fp, char line[CANON_TOOL_ENTRY_LEN],
-+                       const char *filename, int *lineno)
++                       int *lineno)
 +{
 +    if (NULL == fgets(line, CANON_TOOL_ENTRY_LEN, fp)) {
 +        return 0;
@@ -1851,9 +1861,6 @@ index c5655ea..81d7590 100644
 +        // the whole line rather than parse a number cut short
 +        int c;
 +        while ((c = fgetc(fp)) != EOF && c != '\n') {}
-+        fprintf(stderr, "File: %s line %d: tool line longer than %d characters refused\n",
-+                filename, *lineno, CANON_TOOL_LINE_MAX);
-+        line[0] = 0;
 +        return -1;
 +    }
 +    return 1;
@@ -1917,7 +1924,7 @@ index c5655ea..81d7590 100644
                              }
  
      F_ITEM(diameter,       "D");
-@@ -202,18 +252,33 @@ void tooldata_format_toolline (int idx,
+@@ -202,18 +249,33 @@ void tooldata_format_toolline (int idx,
      F_ITEM(offset.u,       "U");
      F_ITEM(offset.v,       "V");
      F_ITEM(offset.w,       "W");
@@ -1959,10 +1966,22 @@ index c5655ea..81d7590 100644
  } // tooldata_format_toolline()
  
 diff --git a/src/emc/tooldata/tooltable.cc b/src/emc/tooldata/tooltable.cc
-index 88de16f..d82bee6 100644
+index 88de16f..f525399 100644
 --- a/src/emc/tooldata/tooltable.cc
 +++ b/src/emc/tooldata/tooltable.cc
-@@ -40,6 +40,15 @@ static bool same_entry(const CANON_TOOL_TABLE &a, const CANON_TOOL_TABLE &b)
+@@ -22,6 +22,11 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <sys/stat.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <utility>
+@@ -40,6 +45,15 @@ static bool same_entry(const CANON_TOOL_TABLE &a, const CANON_TOOL_TABLE &b)
          && a.offset.u == b.offset.u
          && a.offset.v == b.offset.v
          && a.offset.w == b.offset.w
@@ -1978,7 +1997,7 @@ index 88de16f..d82bee6 100644
          && a.diameter == b.diameter
          && a.frontangle == b.frontangle
          && a.backangle == b.backangle
-@@ -105,6 +114,7 @@ CANON_TOOL_TABLE ToolTable::spindle() const
+@@ -105,6 +119,7 @@ CANON_TOOL_TABLE ToolTable::spindle() const
  }
  
  bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
@@ -1986,7 +2005,7 @@ index 88de16f..d82bee6 100644
                             double diameter, double frontangle,
                             double backangle, int orientation,
                             CANON_TOOL_TABLE *entry)
-@@ -128,6 +138,15 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+@@ -128,6 +143,15 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
          {&tdata.offset.u, offset.u},
          {&tdata.offset.v, offset.v},
          {&tdata.offset.w, offset.w},
@@ -2002,7 +2021,7 @@ index 88de16f..d82bee6 100644
          {&tdata.diameter, diameter},
          {&tdata.frontangle, frontangle},
          {&tdata.backangle, backangle},
-@@ -142,6 +161,7 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+@@ -142,6 +166,7 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
      if (!random && loaded_toolno == toolno) {
          spindle_entry.toolno = toolno;
          spindle_entry.offset = tdata.offset;
@@ -2010,7 +2029,16 @@ index 88de16f..d82bee6 100644
          spindle_entry.diameter = tdata.diameter;
          spindle_entry.frontangle = tdata.frontangle;
          spindle_entry.backangle = tdata.backangle;
-@@ -292,6 +312,7 @@ int ToolTable::read_lines(const char *filename)
+@@ -275,7 +300,7 @@ int ToolTable::db_line(const char *line, void *table)
+     return static_cast<ToolTable *>(table)->add_line(line, NULL) ? 0 : -1;
+ }
+ 
+-int ToolTable::read_lines(const char *filename)
++int ToolTable::read_lines(const char *filename, int loaded_toolno)
+ {
+     if (db_active) {
+         if (tooldata_db_getall(db_reset, db_line, this)) {
+@@ -292,6 +317,7 @@ int ToolTable::read_lines(const char *filename)
      if (!filename) return -1;
  
      clear();
@@ -2018,23 +2046,45 @@ index 88de16f..d82bee6 100644
  
      FILE *fp = fopen(filename, "r");
      if (!fp) {
-@@ -301,7 +322,14 @@ int ToolTable::read_lines(const char *filename)
+@@ -301,7 +327,27 @@ int ToolTable::read_lines(const char *filename)
      }
  
      char line[CANON_TOOL_ENTRY_LEN];
 -    while (fgets(line, sizeof(line), fp)) {
 +    int lineno = 0;
 +    int got;
-+    while ((got = tooldata_read_line(fp, line, filename, &lineno)) != 0) {
++    while ((got = tooldata_read_line(fp, line, &lineno)) != 0) {
 +        if (got < 0) {
 +            // the tool is not in the table, and its line stays in the file
 +            refused_lines = true;
++            int toolno = -1;
++            bool loaded = sscanf(line, " %*1[Tt]%d", &toolno) == 1
++                && toolno == loaded_toolno && (random || toolno > 0);
++            char whose[64] = "";
++            if (loaded) {
++                snprintf(whose, sizeof(whose),
++                         " (tool %d, the loaded tool: it has no offsets now)",
++                         toolno);
++            }
++            warn("%s line %d: tool line longer than %d characters refused%s. "
++                 "The tool table is not saved until the line is shortened "
++                 "and the table reloaded.\n", filename, lineno,
++                 CANON_TOOL_LINE_MAX, whose);
 +            continue;
 +        }
          add_line(line, filename);
      }
      fclose(fp);
-@@ -329,12 +357,9 @@ int ToolTable::write(const char *filename) const
+@@ -310,7 +356,7 @@ int ToolTable::read_lines(const char *filename)
+ 
+ int ToolTable::read(const char *filename, int loaded_toolno)
+ {
+-    int retval = read_lines(filename);
++    int retval = read_lines(filename, loaded_toolno);
+     // exported once, with the spindle's entry in it: a reader never sees
+     // the spindle empty while the table is reloaded
+     auto it = tools.find(loaded_toolno);
+@@ -329,12 +375,9 @@ int ToolTable::write(const char *filename) const
          fprintf(stderr, "%s: No filename. Are you missing INI-entry [EMCIO]TOOL_TABLE?\n",
                  __PRETTY_FUNCTION__);
          return -1;
@@ -2050,7 +2100,7 @@ index 88de16f..d82bee6 100644
          return -1;
      }
  
-@@ -351,15 +376,32 @@ int ToolTable::write(const char *filename) const
+@@ -351,15 +394,76 @@ int ToolTable::write(const char *filename) const
                  });
          }
      }
@@ -2072,24 +2122,68 @@ index 88de16f..d82bee6 100644
 +        table += theline;
 +    }
 +
-+    FILE *fp = fopen(filename, "w");
-+    if (!fp) {
-+        fprintf(stderr, "%s, %d: Failed to open tool table file '%s': %s\n",
++    return replace_file(filename, table);
++}
++
++// Replace file `filename` with `contents`: written to a temporary file in
++// the same directory, synced, then renamed over it, so a failure at any step
++// leaves the file as it was. A symbolic link keeps pointing to the file it
++// names, which is the one replaced, and the file keeps its mode.
++int ToolTable::replace_file(const char *filename, const std::string &contents)
++{
++    char resolved[PATH_MAX];
++    // a file that does not exist yet is created where it is named
++    std::string target = realpath(filename, resolved) ? resolved : filename;
++    const size_t slash = target.rfind('/');
++    const std::string dir = slash == std::string::npos ? "." :
++                            slash == 0 ? "/" : target.substr(0, slash);
++    std::string temp = target + ".XXXXXX";
++
++    int fd = mkstemp(&temp[0]);
++    if (fd < 0) {
++        fprintf(stderr, "%s, %d: Failed to create a file next to tool table file '%s': %s\n",
 +                __FILE__, __LINE__, filename, strerror(errno));
 +        return -1;
 +    }
-+    int written = fputs(table.c_str(), fp);
-+    if (fclose(fp) != 0 || written == EOF) {
++    struct stat st;
++    mode_t mode = 0644;
++    if (stat(target.c_str(), &st) == 0) mode = st.st_mode & 07777;
++
++    bool ok = fchmod(fd, mode) == 0;
++    const char *data = contents.data();
++    size_t left = contents.size();
++    while (ok && left > 0) {
++        ssize_t n = ::write(fd, data, left);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) { ok = false; break; }
++        data += n;
++        left -= (size_t)n;
++    }
++    ok = ok && fsync(fd) == 0;
++    int saved_errno = errno;
++    if (close(fd) != 0 && ok) { ok = false; saved_errno = errno; }
++    if (ok && rename(temp.c_str(), target.c_str()) != 0) {
++        ok = false;
++        saved_errno = errno;
++    }
++    if (!ok) {
++        unlink(temp.c_str());
 +        fprintf(stderr, "%s, %d: Failed to write tool table file '%s': %s\n",
-+                __FILE__, __LINE__, filename, strerror(errno));
++                __FILE__, __LINE__, filename, strerror(saved_errno));
 +        return -1;
++    }
++    // the rename itself survives a power loss once the directory is synced
++    int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
++    if (dirfd >= 0) {
++        (void)fsync(dirfd);
++        close(dirfd);
      }
 -    fclose(fp);
      return 0;
  }
  
 diff --git a/src/emc/tooldata/tooltable.hh b/src/emc/tooldata/tooltable.hh
-index 38f5d49..0d82ac7 100644
+index 38f5d49..758167b 100644
 --- a/src/emc/tooldata/tooltable.hh
 +++ b/src/emc/tooldata/tooltable.hh
 @@ -63,12 +63,13 @@ public:
@@ -2111,7 +2205,7 @@ index 38f5d49..0d82ac7 100644
                      int orientation, CANON_TOOL_TABLE *entry = nullptr);
  
      // Put tool `toolno` into the spindle. On a non-random changer tool 0
-@@ -83,12 +84,16 @@ public:
+@@ -83,12 +84,18 @@ public:
      // Read the table from the tool table file, or from the tool database
      // program if one is in use. A non-random changer's spindle gets the
      // entry of tool `loaded_toolno` again, if it is in the table. Returns 0
@@ -2125,11 +2219,25 @@ index 38f5d49..0d82ac7 100644
      // changer writes one, DB_SPINDLE_SAVE with the spindle's entry.
 +    // Returns -1, leaving the file as it is, if a tool's line would be
 +    // longer than CANON_TOOL_LINE_MAX characters, or if the file read last
-+    // had a line refused: writing would lose that line.
++    // had a line refused: writing would lose that line. The file is replaced
++    // whole (a temporary file renamed over it), so a write that fails leaves
++    // it as it was; a symbolic link to it is kept.
      int write(const char *filename) const;
  
      void use_db(bool active) { db_active = active; }
-@@ -106,6 +111,7 @@ private:
+@@ -96,8 +103,9 @@ public:
+     // Counts the changes to the table.
+     int serial() const { return table_serial; }
+ 
+-    // What read() skipped that the next write() drops from the file, for
+-    // the operator. Taking them empties the list.
++    // What read() skipped, for the operator: lines the next write() drops
++    // from the file, and lines refused as too long, which stop it writing.
++    // Taking them empties the list.
+     std::vector<std::string> take_warnings() { return std::move(warnings); }
+ 
+ private:
+@@ -106,6 +114,7 @@ private:
      std::map<int, CANON_TOOL_TABLE> tools; // by tool number
      std::vector<int> order; // the tool numbers, in the order they were read
      std::vector<std::string> warnings;
@@ -2137,6 +2245,16 @@ index 38f5d49..0d82ac7 100644
      // a non-random changer's spindle entry; a random changer's is the tool
      // in pocket 0
      CANON_TOOL_TABLE spindle_entry;
+@@ -113,7 +122,8 @@ private:
+     int table_serial {0};
+ 
+     void clear();
+-    int read_lines(const char *filename);
++    int read_lines(const char *filename, int loaded_toolno);
++    static int replace_file(const char *filename, const std::string &contents);
+     bool add_line(const char *line, const char *source);
+     void warn(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+     static void db_reset(void *table);
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
 index 94ecf07..b503da6 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc

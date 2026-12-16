@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A tool table with a line refused on load (too long) is not saved: the
-save would delete the user's line. A G10 edit is refused, the file is kept
+"""A tool table with a line refused on load (too long) is reported to the
+operator and is not saved: the save would delete the user's line. A G10 edit is refused, the file is kept
 as it was and the edit is not kept in memory; once the line is fixed and
 the table reloaded, saving works again."""
 
@@ -98,6 +98,30 @@ wait_for(lambda: s.interp_state == linuxcnc.INTERP_IDLE, "the program to stop")
 check("T1 wxoffset after the program", tools()[1].wxoffset, 0.2)
 c.mode(linuxcnc.MODE_MDI)
 c.wait_complete()
+
+print("*** a reload with a refused line tells the operator")
+c.load_tool_table()
+c.wait_complete()
+wait_error("line 2: tool line longer than 510 characters refused.")
+
+print("*** ... and says so when the refused line is the loaded tool's")
+c.mdi("t1 m6")
+c.wait_complete()
+wait_for(lambda: s.tool_in_spindle == 1, "T1 in the spindle")
+with open("tool.tbl", "w") as f:
+    f.write("T1 P1 X+5 Z+10 D0." + "0" * 600 + "\n")
+c.load_tool_table()
+c.wait_complete()
+wait_error("(tool 1, the loaded tool: it has no offsets now)")
+with open("tool.tbl", "w") as f:
+    f.write(before)
+c.load_tool_table()
+c.wait_complete()
+c.mode(linuxcnc.MODE_MDI)
+c.wait_complete()
+c.mdi("t0 m6")
+c.wait_complete()
+wait_for(lambda: s.tool_in_spindle == 0, "the spindle emptied")
 
 print("*** with T3's line fixed and the table reloaded, saving works")
 with open("tool.tbl", "w") as f:
