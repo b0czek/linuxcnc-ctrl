@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "linuxcnc_grpc/command_coordinator.hpp"
+
 namespace linuxcnc::server {
 
 namespace detail {
@@ -49,7 +51,7 @@ inline constexpr std::size_t kNmlFinishedCommands = 8;
 // The command-relevant part of one LinuxCNC status read.
 struct NmlCommandEcho {
   enum class State { Other, Done, Error };
-  enum class Finished { None, Done, Error, Cancelled };
+  enum class Finished { None, Done, Error, Cancelled, Stale };
   struct FinishedCommand {
     std::int32_t serial = 0;
     Finished result = Finished::None;
@@ -78,11 +80,14 @@ struct NmlCommandEcho {
 // NmlCompletionRule::EchoAdvance, has moved past it without either; under
 // IdleWhenOvertaken, has moved past it and reports task idle. Under
 // FinishedReport the status's list of finished commands decides once it
-// names the command; until then a status that moved past it does not.
+// names the command; until then a status that moved past it does not. A
+// command reported Stale fails as CommandFailure::Stale, its stamped errors
+// being the message. A timeout or a lost status channel fails it as
+// CommandFailure::OutcomeUnknown, any other failure as NotApplied.
 class NmlCommandCompletionTracker {
  public:
   using Completion = std::function<void()>;
-  using Failure = std::function<void(std::string)>;
+  using Failure = std::function<void(std::string, CommandFailure)>;
 
   static constexpr const char* kRejectedMessage =
       "LinuxCNC rejected the command";
@@ -128,6 +133,7 @@ class NmlCommandCompletionTracker {
     Pending,
     Completed,
     Rejected,
+    Stale,
     Cancelled,
     TimedOut,
     Unavailable

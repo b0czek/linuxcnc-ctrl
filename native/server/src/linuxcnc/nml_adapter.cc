@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -15,6 +17,10 @@
 #include "linuxcnc_grpc/linuxcnc/command_completion_tracker.hpp"
 
 #ifdef LINUXCNC_GRPC_HAS_NML
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "cms.hh"
 #include "emc.hh"
 #include "emc_nml.hh"
@@ -22,6 +28,7 @@
 #include "nml_oi.hh"
 #include "rcs.hh"
 #include "timer.hh"
+#include "tool_changes.hh"
 #include "tooldata.hh"
 
 static_assert(linuxcnc::server::NmlAdapter::kDigitalOutputLimit ==
@@ -39,6 +46,11 @@ static_assert(linuxcnc::server::detail::kNmlTaskStateOff ==
 #endif
 
 namespace linuxcnc::server {
+
+namespace {
+// Name prefix of the change lists ApplyToolChanges stages.
+constexpr char kStagedToolChanges[] = "tool-changes-";
+}  // namespace
 
 #ifdef LINUXCNC_GRPC_HAS_NML
 namespace {
@@ -101,6 +113,70 @@ NmlSpindleStatus from_spindle(const EMC_SPINDLE_STAT& source) {
   return result;
 }
 
+EmcPose to_emc_pose(const NmlPose& pose) {
+  EmcPose result{};
+  result.tran.x = pose.values[0];
+  result.tran.y = pose.values[1];
+  result.tran.z = pose.values[2];
+  result.a = pose.values[3];
+  result.b = pose.values[4];
+  result.c = pose.values[5];
+  result.u = pose.values[6];
+  result.v = pose.values[7];
+  result.w = pose.values[8];
+  return result;
+}
+
+// Writes `changes` as a new file in `directory` for LinuxCNC to read: under
+// a hidden temporary name, renamed once complete. Returns its path.
+std::filesystem::path stage_tool_changes(
+    const std::filesystem::path& directory,
+    const std::vector<NmlToolChange>& changes) {
+  std::vector<ToolChange> list;
+  for (const auto& change : changes) {
+    ToolChange value;
+    value.toolno = change.tool.tool_no;
+    if (change.kind == NmlToolChange::Kind::Delete) {
+      value.kind = ToolChange::Kind::DELETE;
+    } else {
+      value.offset = to_emc_pose(change.tool.offset);
+      value.wear_offset = to_emc_pose(change.tool.wear_offset);
+      value.diameter = change.tool.diameter;
+      value.frontangle = change.tool.front_angle;
+      value.backangle = change.tool.back_angle;
+      value.orientation = change.tool.orientation;
+      value.comment = change.tool.comment;
+    }
+    list.push_back(std::move(value));
+  }
+  const std::string text = tool_changes_format(list);
+  std::filesystem::create_directories(directory);
+  std::string temporary =
+      (directory / (std::string(".") + kStagedToolChanges + "XXXXXX")).string();
+  const int fd = mkstemp(temporary.data());
+  if (fd < 0)
+    throw std::runtime_error("cannot create a tool change file in " +
+                             directory.string());
+  // LinuxCNC may run as another user of the same group.
+  bool written = fchmod(fd, 0640) == 0;
+  std::size_t offset = 0;
+  while (written && offset < text.size()) {
+    const auto count = ::write(fd, text.data() + offset, text.size() - offset);
+    if (count < 0 && errno == EINTR) continue;
+    written = count > 0;
+    if (written) offset += static_cast<std::size_t>(count);
+  }
+  written = (close(fd) == 0) && written;
+  const std::filesystem::path hidden(temporary);
+  const auto staged = directory / hidden.filename().string().substr(1);
+  if (!written || rename(temporary.c_str(), staged.c_str()) != 0) {
+    unlink(temporary.c_str());
+    throw std::runtime_error("cannot write a tool change file in " +
+                             directory.string());
+  }
+  return staged;
+}
+
 void fill_tool(const CANON_TOOL_TABLE& source, NmlToolEntry* result) {
   result->tool_no = source.toolno;
   result->pocket_no = source.pocketno;
@@ -132,14 +208,17 @@ std::string nml_text(const char (&source)[Size]) {
 
 struct NmlAdapter::Impl {
   explicit Impl(std::string path, std::size_t capacity,
-                std::chrono::milliseconds completion_timeout)
+                std::chrono::milliseconds completion_timeout,
+                std::filesystem::path staging)
       : nml_file(std::move(path)),
         commands(capacity),
-        command_completion_timeout(completion_timeout) {}
+        command_completion_timeout(completion_timeout),
+        tool_changes_directory(std::move(staging)) {}
 
   std::string nml_file;
   CommandCoordinator commands;
   std::chrono::milliseconds command_completion_timeout;
+  std::filesystem::path tool_changes_directory;
 #ifdef LINUXCNC_GRPC_HAS_NML
   struct RetryState {
     bool ready() const {
@@ -292,9 +371,26 @@ struct NmlAdapter::Impl {
 };
 
 NmlAdapter::NmlAdapter(std::string nml_file, std::size_t command_capacity,
-                       std::chrono::milliseconds command_completion_timeout)
+                       std::chrono::milliseconds command_completion_timeout,
+                       std::filesystem::path tool_changes_directory)
     : impl_(std::make_unique<Impl>(std::move(nml_file), command_capacity,
-                                   command_completion_timeout)) {}
+                                   command_completion_timeout,
+                                   std::move(tool_changes_directory))) {
+  // Change lists left by a server that stopped before removing them.
+  std::error_code error;
+  if (impl_->tool_changes_directory.empty()) return;
+  for (std::filesystem::directory_iterator
+           entry(impl_->tool_changes_directory, error),
+       end;
+       !error && entry != end; entry.increment(error)) {
+    const auto name = entry->path().filename().string();
+    if (name.starts_with(kStagedToolChanges) ||
+        name.starts_with(std::string(".") + kStagedToolChanges)) {
+      std::error_code ignored;
+      std::filesystem::remove(entry->path(), ignored);
+    }
+  }
+}
 
 NmlAdapter::~NmlAdapter() { impl_->commands.shutdown(); }
 
@@ -337,6 +433,9 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
         break;
       case EMC_TASK_COMMAND_RESULT::CANCELLED:
         finished.result = NmlCommandEcho::Finished::Cancelled;
+        break;
+      case EMC_TASK_COMMAND_RESULT::STALE:
+        finished.result = NmlCommandEcho::Finished::Stale;
         break;
       case EMC_TASK_COMMAND_RESULT::NONE:
         finished.result = NmlCommandEcho::Finished::None;
@@ -473,6 +572,8 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   snapshot->io_stat.mist = status->io.coolant.mist;
   snapshot->io_stat.flood = status->io.coolant.flood;
   snapshot->io_stat.estop = status->io.aux.estop;
+  snapshot->tool_table_generation = nml_tool_table_generation(
+      status->io.tool.toolTableEpoch, status->io.tool.toolTableSerial);
   snapshot->tool_table.clear();
   // The table as linuxcnc.stat.tool_table exports it, copied whole.
   if (tool_mmap_user() == 0) {
@@ -562,12 +663,14 @@ CommandSubmission NmlAdapter::submit(
   const bool safety_command = routing.priority != CommandPriority::Normal;
   // A command cancelled by a later Interrupt never runs its action, so undo
   // what was reserved for it here instead.
-  auto on_cancelled = command.on_failed;
+  CommandCancelHandler on_cancelled = [on_failed = command.on_failed] {
+    if (on_failed) on_failed(CommandFailure::NotApplied);
+  };
   return impl_->commands.submit_with_context(
       [this, command = std::move(command), safety_command,
        routing](CommandContext& context) mutable {
         const auto rollback = [&command] {
-          if (command.on_failed) command.on_failed();
+          if (command.on_failed) command.on_failed(CommandFailure::NotApplied);
         };
         try {
           // A request cancelled while it was still queued has not reached
@@ -820,6 +923,41 @@ CommandSubmission NmlAdapter::submit(
             case NmlCommandKind::LoadToolTable: {
               auto value = std::make_unique<EMC_TOOL_LOAD_TOOL_TABLE>();
               value->file[0] = '\0';
+              message = std::move(value);
+              break;
+            }
+            case NmlCommandKind::ApplyToolChanges: {
+              if (impl_->tool_changes_directory.empty())
+                throw std::runtime_error(
+                    "no tool change directory is configured");
+              const auto staged = stage_tool_changes(
+                  impl_->tool_changes_directory, command.tool_changes);
+              // LinuxCNC removes the file once it handled the command. It is
+              // removed here too where LinuxCNC is known to be done with it:
+              // it may lack the right to, or have dropped the command. While
+              // the outcome is unknown LinuxCNC may still read it, so it is
+              // left for LinuxCNC, or for the next server start.
+              const auto remove_staged = [staged] {
+                std::error_code ignored;
+                std::filesystem::remove(staged, ignored);
+              };
+              command.on_completed = [then = std::move(command.on_completed),
+                                      remove_staged] {
+                remove_staged();
+                if (then) then();
+              };
+              command.on_failed = [then = std::move(command.on_failed),
+                                   remove_staged](CommandFailure failure) {
+                if (failure != CommandFailure::OutcomeUnknown) remove_staged();
+                if (then) then(failure);
+              };
+              auto value = std::make_unique<EMC_TOOL_APPLY_CHANGES>();
+              if (staged.string().size() >= sizeof(value->file))
+                throw std::runtime_error("tool change file path too long");
+              std::strncpy(value->file, staged.c_str(),
+                           sizeof(value->file) - 1);
+              value->expected_serial = command.integer;
+              value->expected_epoch = command.integer2;
               message = std::move(value);
               break;
             }

@@ -3,6 +3,7 @@
 #include <grpcpp/grpcpp.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -53,6 +54,9 @@ void verify_overtaken_mdi_completion(
 void verify_task_queued_command_ordering(
     linuxcnc::v1::MachineService::Stub* machine);
 void verify_priority_admission(linuxcnc::v1::MachineService::Stub* machine);
+// Requires MDI mode with the machine on, no tool loaded and the fixture's
+// tool table; leaves them that way.
+void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine);
 
 std::string read_file(const std::string& path);
 linuxcnc::v1::UploadWorkspaceResponse upload_program(
@@ -66,6 +70,12 @@ void verify_chunked_preview_stream(linuxcnc::v1::ProgramService::Stub* program,
                                    const std::string& telemetry_endpoint,
                                    std::size_t batch_limit);
 
+// Loads tool 1 and prints the tool table generation as
+// LIVE_TOOL_GENERATION=<value>.
+int probe_tools_before_restart(const std::string& endpoint);
+// After LinuxCNC restarted: deletes and restores tool 1, and checks that
+// generation `before` is not current again.
+int probe_tools_after_restart(const std::string& endpoint, std::int64_t before);
 int probe_reacquire(const std::string& endpoint);
 int probe_postgui(const std::string& endpoint);
 int hold_shutdown(const std::string& endpoint);

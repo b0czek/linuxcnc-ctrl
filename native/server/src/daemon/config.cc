@@ -276,6 +276,8 @@ bool parse_config(int argc, char* argv[], DaemonConfig* config, bool* show_help,
       config->workspace_root = value;
     else if (option_value(argument, "--active-program-directory", &value))
       config->active_program_directory = value;
+    else if (option_value(argument, "--tool-changes-directory", &value))
+      config->tool_changes_directory = value;
     else if (option_value(argument, "--postgui-component", &value)) {
       if (value.empty()) {
         if (error) *error = "--postgui-component requires a component name";
@@ -443,6 +445,8 @@ std::string config_help() {
          "by default)\n"
          "  --ini=PATH --nml=PATH\n"
          "  --workspace-root=PATH --active-program-directory=PATH\n"
+         "  --tool-changes-directory=PATH         (staged ApplyToolChanges "
+         "lists)\n"
          "  --postgui-component=NAME             (repeatable; run [HAL] "
          "POSTGUI_* once ready)\n"
          "  --workspace-quota=BYTES --total-quota=BYTES "

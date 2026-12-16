@@ -87,10 +87,34 @@ HAL is next started; the daemon writes no configuration file.
 ## Tool table
 
 Status reports the tool table as `linuxcnc.stat.tool_table` exports it, wear
-offsets included; find a tool by its number, not its position. LinuxCNC has no
-command that updates or deletes a tool, so `setTool` and `deleteTool` are
-answered `UNIMPLEMENTED`; tools change through `G10 L1/L3/L10/L11`. LinuxCNC
-keeps them in its tool database; `loadToolTable` reads it again.
+offsets included; find a tool by its number, not its position. LinuxCNC keeps
+the tools in its tool database (`[EMCIO]TOOL_DATABASE`); `loadToolTable` reads
+it again.
+
+`ApplyToolChanges` is the one way a client changes tools: a list of puts (add a
+tool or replace all of its data) and deletes, applied in order, all or none.
+`expected_generation` is the `tool_table_generation` the client's edits were
+made against. The generation names one state of the table, changes with every
+change from any source and does not repeat across LinuxCNC restarts; compare it
+only for equality. The call answers:
+
+- OK: applied. The response's `generation` is the table's as the list left it;
+  a next list can be made against it without reading status.
+- `ABORTED`: the table is no longer at `expected_generation`, whether the server
+  or LinuxCNC found it; nothing changed. Read status again and redo the edits.
+- `FAILED_PRECONDITION`: LinuxCNC refused the list (the message names the
+  change and why), dropped it on an abort, or has no tool database; nothing
+  changed.
+- `UNKNOWN`: the list was sent, but no report of how it ended came in time or
+  the status channel was lost. Read status again to see whether it was applied.
+  A client's own cancel or a server shutdown after sending leaves the outcome
+  unknown too.
+
+The server stages each list as a file in `--tool-changes-directory` (default
+`/var/lib/linuxcnc-grpc/tool-changes`), in which LinuxCNC must be able to read
+and remove files. LinuxCNC removes the file once it has handled it; the server
+removes it when the outcome is known and otherwise leaves it to LinuxCNC, or to
+its next start. G-code (`G10`, `M6`, `M61`) keeps changing tools as before.
 
 ## Protobuf WebSocket data plane
 

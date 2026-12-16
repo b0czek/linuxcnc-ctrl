@@ -125,10 +125,13 @@ sed \
   -e "s#__SUBROUTINE_DIRECTORY__#$root/subroutines#g" \
   "$fixture_dir/sim_grpc.ini.in" > "$root/live.ini"
 
-setsid "$linuxcnc_root/scripts/rip-environment" linuxcnc -r "$root/live.ini" \
-  > "$root/linuxcnc.log" 2>&1 &
-linuxcnc_pid=$!
-owns_linuxcnc=true
+start_linuxcnc() {
+  setsid "$linuxcnc_root/scripts/rip-environment" linuxcnc -r "$root/live.ini" \
+    >> "$root/linuxcnc.log" 2>&1 &
+  linuxcnc_pid=$!
+  owns_linuxcnc=true
+}
+start_linuxcnc
 
 # LinuxCNC creates the NML master and loads the HAL files asynchronously. Do
 # not construct the daemon's HAL adapter until all three NML buffers exist and
@@ -159,6 +162,7 @@ start_server() {
     "--nml=$root/live.nml" \
     "--workspace-root=$root/workspaces" \
     "--active-program-directory=$root/active" \
+    "--tool-changes-directory=$root/tool-changes" \
     "--workspace-ttl-seconds=3600" \
     "--command-queue-capacity=1" \
     "--gcode-batch-size=8" \
@@ -197,27 +201,45 @@ stop_server_with_deadline() {
   server_pid=""
 }
 
-readiness_deadline=$((SECONDS + 30))
-while (( SECONDS < readiness_deadline )); do
-  if ! kill -0 "$linuxcnc_pid" 2>/dev/null; then
-    cat "$root/linuxcnc.log" >&2
-    exit 1
-  fi
-  if ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 1))")" &&
-     ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 2))")" &&
-     ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 3))")" &&
-     hal_is_ready; then
-    break
-  fi
-  sleep 0.1
-done
-if ! ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 1))")" ||
-   ! ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 2))")" ||
-   ! ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 3))")" ||
-   ! hal_is_ready; then
+linuxcnc_is_ready() {
+  ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 1))")" &&
+    ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 2))")" &&
+    ipcs -m 2>/dev/null | grep -q "$(key_hex "$((nml_base + 3))")" &&
+    hal_is_ready
+}
+
+wait_for_linuxcnc() {
+  local deadline=$((SECONDS + 30))
+  while (( SECONDS < deadline )); do
+    if ! kill -0 "$linuxcnc_pid" 2>/dev/null; then
+      cat "$root/linuxcnc.log" >&2
+      return 1
+    fi
+    linuxcnc_is_ready && return 0
+    sleep 0.1
+  done
+  linuxcnc_is_ready && return 0
   cat "$root/linuxcnc.log" >&2
-  exit 1
-fi
+  return 1
+}
+
+# Ends the session as its display would, so LinuxCNC cleans up after itself.
+stop_linuxcnc() {
+  pkill -TERM -x linuxcncrsh 2>/dev/null || true
+  for _ in $(seq 1 100); do
+    kill -0 "$linuxcnc_pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$linuxcnc_pid" 2>/dev/null || [[ -e /tmp/linuxcnc.lock ]]; then
+    echo "linuxcnc-grpc-live-integration: LinuxCNC did not stop" >&2
+    cat "$root/linuxcnc.log" >&2
+    return 1
+  fi
+  wait "$linuxcnc_pid" 2>/dev/null || true
+  linuxcnc_pid=""
+}
+
+wait_for_linuxcnc || exit 1
 
 start_server "$root/server.log"
 
@@ -421,3 +443,29 @@ if (( failing_status == 0 )) ||
   cat "$root/postgui-failing-server.log" >&2
   exit 1
 fi
+
+# A LinuxCNC restart with a tool loaded: task starts with the spindle empty
+# while the tool database still records the tool as loaded, and the tool
+# table generation must not repeat one from before the restart.
+start_server "$root/tools-server.log"
+if ! timeout 30s "$integration" "127.0.0.1:${grpc_port}" \
+    "$fixture_dir/simple_linear.ngc" "127.0.0.1:${telemetry_port}" \
+    --probe-tools-before-restart > "$root/tools-before.log" 2>&1; then
+  cat "$root/tools-before.log" "$root/tools-server.log" >&2
+  exit 1
+fi
+tool_generation="$(sed -n 's/^LIVE_TOOL_GENERATION=//p' "$root/tools-before.log")"
+stop_server_with_deadline "$root/tools-server.log"
+stop_linuxcnc
+start_linuxcnc
+wait_for_linuxcnc
+start_server "$root/tools-restarted-server.log"
+if ! timeout 30s "$integration" "127.0.0.1:${grpc_port}" \
+    "$fixture_dir/simple_linear.ngc" "127.0.0.1:${telemetry_port}" \
+    "--probe-tools-after-restart=$tool_generation" \
+    > "$root/tools-after.log" 2>&1; then
+  cat "$root/tools-after.log" "$root/tools-restarted-server.log" >&2
+  exit 1
+fi
+grep -q "LIVE_TOOL_RESTART_READY" "$root/tools-after.log"
+stop_server_with_deadline "$root/tools-restarted-server.log"

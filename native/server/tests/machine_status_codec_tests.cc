@@ -188,6 +188,25 @@ void tool_table_changes_preserve_order() {
   assert(delta->tool_table().tools(0).tool_no() == 8);
 }
 
+// Status can read the generation before the table it counts, so a later
+// sample may change only the generation; a client keeps the table it has
+// and must still learn the generation, or every ApplyToolChanges it sends
+// is refused as stale.
+void tool_table_generation_change_alone_is_a_delta() {
+  auto source = status_sample();
+  source.tool_table_generation = 4;
+  const auto previous = encode_status(source);
+  assert(previous.message.tool_table_generation() == 4);
+  source.tool_table_generation = 5;
+  const auto current = encode_status(source);
+
+  const auto delta = make_status_delta(previous, current, 25);
+  assert(delta);
+  assert(delta->has_tool_table());
+  assert(delta->tool_table().generation() == 5);
+  assert(delta->tool_table().tools_size() == 2);
+}
+
 }  // namespace
 
 int main() {
@@ -195,5 +214,6 @@ int main() {
   delta_preserves_wire_changes();
   skipped_sample_delta_reconstructs_resets_and_shrinking_collections();
   tool_table_changes_preserve_order();
+  tool_table_generation_change_alone_is_a_delta();
   return 0;
 }

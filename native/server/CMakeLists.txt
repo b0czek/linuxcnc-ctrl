@@ -359,7 +359,8 @@ if(LINUXCNC_GRPC_BUILD_WIRE)
         tests/grpc_live_integration.cc
         tests/grpc_live_hal.cc
         tests/grpc_live_lifecycle.cc
-        tests/grpc_live_support.cc)
+        tests/grpc_live_support.cc
+        tests/grpc_live_tools.cc)
     target_compile_features(linuxcnc-grpc-live-integration PRIVATE cxx_std_20)
     target_compile_definitions(linuxcnc-grpc-live-integration PRIVATE BOOST_ERROR_CODE_HEADER_ONLY=1)
     target_include_directories(linuxcnc-grpc-live-integration PRIVATE ${Boost_INCLUDE_DIRS})

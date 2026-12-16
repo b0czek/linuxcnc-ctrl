@@ -32,7 +32,9 @@ int main(int argc, char** argv) {
   if (argc < 3) {
     std::cerr << "usage: linuxcnc-grpc-live-integration ENDPOINT GCODE_FIXTURE "
                  "[TELEMETRY_ENDPOINT] [--batch-size=N] "
-                 "[--hold-shutdown|--probe-reacquire|--probe-postgui]\n";
+                 "[--hold-shutdown|--probe-reacquire|--probe-postgui|"
+                 "--probe-tools-before-restart|"
+                 "--probe-tools-after-restart=GENERATION]\n";
     return 2;
   }
   const std::string endpoint = argc > 1 ? argv[1] : "127.0.0.1:50051";
@@ -53,6 +55,12 @@ int main(int argc, char** argv) {
   if (mode == "--hold-shutdown") return hold_shutdown(endpoint);
   if (mode == "--probe-reacquire") return probe_reacquire(endpoint);
   if (mode == "--probe-postgui") return probe_postgui(endpoint);
+  if (mode == "--probe-tools-before-restart")
+    return probe_tools_before_restart(endpoint);
+  const std::string after_restart = "--probe-tools-after-restart=";
+  if (mode.rfind(after_restart, 0) == 0)
+    return probe_tools_after_restart(
+        endpoint, std::stoll(mode.substr(after_restart.size())));
   if (!mode.empty()) {
     std::cerr << "unknown mode: " << mode << "\n";
     return 2;
@@ -296,14 +304,7 @@ int main(int argc, char** argv) {
   unload_tool.mutable_mdi()->set_command("T0 M6");
   (void)execute_completed(machine.get(), std::move(unload_tool));
 
-  ExecuteCommandRequest set_tool;
-  set_tool.mutable_set_tool()->mutable_tool()->set_tool_no(1);
-  expect_command_error(machine.get(), set_tool,
-                       grpc::StatusCode::UNIMPLEMENTED);
-  ExecuteCommandRequest delete_tool;
-  delete_tool.mutable_delete_tool()->set_tool_no(1);
-  expect_command_error(machine.get(), delete_tool,
-                       grpc::StatusCode::UNIMPLEMENTED);
+  verify_tool_changes(machine.get());
 
   verify_command_error_attribution(machine.get());
   verify_abort_handler_errors(machine.get());
