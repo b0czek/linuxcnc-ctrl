@@ -25,10 +25,10 @@ tests/g76-tapered-pitch exercises the check on a simulated lathe.
  6 files changed, 293 insertions(+), 47 deletions(-)
 
 diff --git a/docs/src/gcode/g-code.adoc b/docs/src/gcode/g-code.adoc
-index 8162e52..c31e70c 100644
+index f8f9d01..6f196b6 100644
 --- a/docs/src/gcode/g-code.adoc
 +++ b/docs/src/gcode/g-code.adoc
-@@ -97,7 +97,7 @@ as the 'L number', and so on for any other letter.
+@@ -98,7 +98,7 @@ as the 'L number', and so on for any other letter.
  |<<gcode:g71-g72,G71-G72>>         |Lathe roughing cycle
  |<<gcode:g73,G73>>                 |Drilling Cycle with Chip Breaking
  |<<gcode:g74,G74>>                 |Left-hand Tapping Cycle with Dwell
@@ -37,7 +37,7 @@ index 8162e52..c31e70c 100644
  |<<gcode:g80,G80>>                 |Cancel Motion Modes
  |<<gcode:g81,G81>>                 |Drilling Cycle
  |<<gcode:g82,G82>>                 |Drilling Cycle with Dwell
-@@ -1358,7 +1358,11 @@ It is an error if:
+@@ -1390,7 +1390,11 @@ It is an error if:
    this command is executed.
  * The pitch and the spindle speed together ask an axis to move faster than
    its maximum velocity. See <<gcode:g33,G33>> for how the speed is determined
@@ -50,7 +50,7 @@ index 8162e52..c31e70c 100644
  
  [[gcode:g38]]
  == G38._n_ Straight Probe(((G38.n Probe)))
-@@ -2172,19 +2176,29 @@ The feed rate 'F-' is spindle speed multiplied by distance per revolution
+@@ -2213,19 +2217,29 @@ The feed rate 'F-' is spindle speed multiplied by distance per revolution
  In example S100 with 1.25MM per revolution thread pitch gives a feed of F125.
  
  [[gcode:g76]]
@@ -85,7 +85,7 @@ index 8162e52..c31e70c 100644
  
  [NOTE]
  When G7 'Lathe Diameter Mode' is in force the values for 'I', 'J' and 'K' are diameter measurements.
-@@ -2213,11 +2227,22 @@ Unnecessarily high degression values will produce an unnecessarily high number o
+@@ -2254,11 +2268,22 @@ Unnecessarily high degression values will produce an unnecessarily high number o
  
  * 'Q-' - The 'compound slide angle' is the angle (in degrees) describing to what extent successive passes should be offset along the drive line.
    This is used to cause one side of the tool to remove more material than the other.
@@ -109,7 +109,7 @@ index 8162e52..c31e70c 100644
  Thread entries and exits can be programmed tapered with the 'E' and 'L' values.
  
  * 'E-' - Specifies the distance along the drive line used for the taper.
-@@ -2233,8 +2258,10 @@ Thread entries and exits can be programmed tapered with the 'E' and 'L' values.
+@@ -2274,8 +2299,10 @@ Thread entries and exits can be programmed tapered with the 'E' and 'L' values.
    cut depth then synchronize and begin the cut.
  
  The tool is moved to the initial X and Z positions prior to issuing
@@ -122,7 +122,7 @@ index 8162e52..c31e70c 100644
  
  The tool will pause briefly for synchronization before each threading
  pass, so a relief groove will be required at the entry unless the
-@@ -2257,14 +2284,18 @@ from the hole.
+@@ -2298,14 +2325,18 @@ from the hole.
  It is an error if:
  
  * The active plane is not the ZX plane.
@@ -144,10 +144,10 @@ index 8162e52..c31e70c 100644
  [NOTE]
  The spindle speed override is held for the whole G76 cycle at the value in
 diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
-index dca31d3..5842150 100644
+index c419817..090377f 100644
 --- a/src/emc/rs274ngc/interp_convert.cc
 +++ b/src/emc/rs274ngc/interp_convert.cc
-@@ -5826,7 +5826,8 @@ int Interp::issue_straight_index(int axis, int jnum, double target, int lineno,
+@@ -5852,7 +5852,8 @@ int Interp::issue_straight_index(int axis, int jnum, double target, int lineno,
  static void
  threading_pass(setup_pointer settings, block_pointer block,
  	       int boring, double safe_x, double depth, double end_depth,
@@ -157,7 +157,7 @@ index dca31d3..5842150 100644
  	       int entry_taper, int exit_taper, double taper_pitch,
  	       double pitch, double full_threadheight, double target_z) {
      STRAIGHT_TRAVERSE(block->line_number, boring?
-@@ -5852,24 +5853,171 @@ threading_pass(setup_pointer settings, block_pointer block,
+@@ -5878,24 +5879,171 @@ threading_pass(setup_pointer settings, block_pointer block,
  
      if(taper_dist && exit_taper) {
  	STRAIGHT_FEED(block->line_number, boring? safe_x + depth: safe_x - depth,  //over
@@ -333,7 +333,7 @@ index dca31d3..5842150 100644
  int Interp::convert_threading_cycle(block_pointer block,
  				    setup_pointer settings,
  				    double end_x, double end_y, double end_z) {
-@@ -5877,6 +6025,8 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5903,6 +6051,8 @@ int Interp::convert_threading_cycle(block_pointer block,
  
      CHKS((settings->cutter_comp_side != CUTTER_COMP::OFF),
           (_("Cannot use G76 threading cycle with cutter radius compensation on")));
@@ -342,7 +342,7 @@ index dca31d3..5842150 100644
  
      CHKS((block->i_number == 0),
          (_("In G76, I must not be 0")));
-@@ -5916,7 +6066,17 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5942,7 +6092,17 @@ int Interp::convert_threading_cycle(block_pointer block,
      double compound_angle = block->q_number;
      if(compound_angle == -1) compound_angle = 0;
      compound_angle *= M_PIl/180.0;
@@ -361,7 +361,7 @@ index dca31d3..5842150 100644
  
      int spring_cuts = block->h_flag ? block->h_number: 0;
  
-@@ -5928,7 +6088,8 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5954,7 +6114,8 @@ int Interp::convert_threading_cycle(block_pointer block,
      double taper_pitch = taper_dist > 0.0?
  	pitch * hypot(taper_dist, full_threadheight)/taper_dist: pitch;
  
@@ -371,7 +371,7 @@ index dca31d3..5842150 100644
  
      int taper_flags = block->l_number;
      if(taper_flags < 0) taper_flags = 0;
-@@ -5939,44 +6100,86 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5965,44 +6126,86 @@ int Interp::convert_threading_cycle(block_pointer block,
      double depth, zoff;
      int pass = 1;
  
@@ -499,7 +499,7 @@ index 4ec4f7a..e08e4a6 100644
      block->g_modes[n] = -1;
    }
 diff --git a/src/emc/rs274ngc/interp_internal.hh b/src/emc/rs274ngc/interp_internal.hh
-index b70af01..baf0ad9 100644
+index 69c417d..a6ae003 100644
 --- a/src/emc/rs274ngc/interp_internal.hh
 +++ b/src/emc/rs274ngc/interp_internal.hh
 @@ -286,6 +286,7 @@ enum GCodes
@@ -510,7 +510,7 @@ index b70af01..baf0ad9 100644
      G_80 = 800,
      G_81 = 810,
      G_82 = 820,
-@@ -488,6 +489,7 @@ struct block_struct
+@@ -487,6 +488,7 @@ struct block_struct
    bool b_flag{};
    bool c_flag{};
    bool d_flag{};
@@ -535,7 +535,7 @@ index 6e58d16..b397cc0 100644
    CHKS((mode == -1), NCE_UNKNOWN_G_CODE_USED);
    if ((value == G_80) && (block->g_modes[mode] != -1));
 diff --git a/src/emc/rs274ngc/rs274ngc_interp.hh b/src/emc/rs274ngc/rs274ngc_interp.hh
-index 022a3a1..2c585e3 100644
+index 525cfb6..1045ed7 100644
 --- a/src/emc/rs274ngc/rs274ngc_interp.hh
 +++ b/src/emc/rs274ngc/rs274ngc_interp.hh
 @@ -21,6 +21,8 @@
@@ -547,7 +547,7 @@ index 022a3a1..2c585e3 100644
  class Interp : public InterpBase {
  
  public:
-@@ -369,6 +371,8 @@ public:
+@@ -370,6 +372,8 @@ public:
                              double u_end, double v_end, double w_end);
   int convert_threading_cycle(block_pointer block, setup_pointer settings,
                               double end_x, double end_y, double end_z);

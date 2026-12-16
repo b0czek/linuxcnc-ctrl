@@ -443,10 +443,11 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {
   recording::record(recording::ToolOffset{offset});
 }
 
-// As task's tool table takes G10 L1/L10/L11: only for a tool in the table,
-// never for tool 0 on a non-random changer, and a NaN value (orientation:
-// negative) leaves its field as it was.
-void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+// As task's tool table takes G10 L1/L3/L10/L11: only for a tool in the
+// table, never for tool 0 on a non-random changer, and a NaN value
+// (orientation: negative) leaves its field as it was.
+void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset,
+                          const EmcPose& wear_offset, double diameter,
                           double frontangle, double backangle,
                           int orientation) {
   auto& state = recording::active();
@@ -464,6 +465,15 @@ void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
       {&tool.offset.u, offset.u},
       {&tool.offset.v, offset.v},
       {&tool.offset.w, offset.w},
+      {&tool.wear_offset.tran.x, wear_offset.tran.x},
+      {&tool.wear_offset.tran.y, wear_offset.tran.y},
+      {&tool.wear_offset.tran.z, wear_offset.tran.z},
+      {&tool.wear_offset.a, wear_offset.a},
+      {&tool.wear_offset.b, wear_offset.b},
+      {&tool.wear_offset.c, wear_offset.c},
+      {&tool.wear_offset.u, wear_offset.u},
+      {&tool.wear_offset.v, wear_offset.v},
+      {&tool.wear_offset.w, wear_offset.w},
       {&tool.diameter, diameter},
       {&tool.frontangle, frontangle},
       {&tool.backangle, backangle},

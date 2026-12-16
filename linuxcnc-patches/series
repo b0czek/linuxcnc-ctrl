@@ -5,6 +5,7 @@ upstream-tool-table-rework.patch
 0004-resumable-stop.patch
 0005-headless-build-option.patch
 0006-ordered-realtime-component-search-path.patch
+0007-native-automatic-tool-wear.patch
 0008-tapered-g76-drive-lines.patch
 0009-threading-stop-clear-and-pass-stepping.patch
 0010-rs274-support-native-gcode-preview.patch

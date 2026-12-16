@@ -607,7 +607,7 @@ index 0000000..293e1d0
 +
 +#endif
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index be6f221..47caeb4 100644
+index 6cd97f5..b59efa3 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -65,6 +65,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
@@ -629,7 +629,7 @@ index be6f221..47caeb4 100644
      case EMC_JOG_INCR_TYPE:
  	return "EMC_JOG_INCR";
      case EMC_JOG_ABS_TYPE:
-@@ -957,6 +962,15 @@ void EMC_STAT::update(CMS * cms)
+@@ -959,6 +964,15 @@ void EMC_STAT::update(CMS * cms)
      cms->update(debug);
  }
  
@@ -646,7 +646,7 @@ index be6f221..47caeb4 100644
  *	NML/CMS Update function for EMC_JOG_CONT
  */
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index 15bf882..5d907fb 100644
+index 7c3a2ef..e5cea3e 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
 @@ -74,6 +74,7 @@ struct PM_CARTESIAN;
@@ -666,7 +666,7 @@ index 15bf882..5d907fb 100644
  extern int emcJogAbs(int nr, double pos, double vel, int jjogmode);
  
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index 7fb29b4..a2e6d80 100644
+index ff976f4..3f2ebbd 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
 @@ -369,6 +369,17 @@ class EMC_JOINT_SET_AVAILABILITY:public EMC_JOINT_CMD_MSG {
@@ -688,10 +688,10 @@ index 7fb29b4..a2e6d80 100644
    public:
      EMC_JOG_CONT()
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 77c447b..60d73a7 100644
+index 43aec6f..ab8daf0 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -1625,6 +1625,7 @@ static int emcTaskPlan(void)
+@@ -1628,6 +1628,7 @@ static int emcTaskPlan(void)
  	    case EMC_JOINT_HOME_TYPE:
  	    case EMC_JOINT_UNHOME_TYPE:
  	    case EMC_JOG_CONT_TYPE:
@@ -699,7 +699,7 @@ index 77c447b..60d73a7 100644
  	    case EMC_JOG_INCR_TYPE:
  	    case EMC_JOG_ABS_TYPE:
  	    case EMC_JOG_STOP_TYPE:
-@@ -2475,6 +2476,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2491,6 +2492,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                              jog_stop_msg->jjogmode);
  	break;
  

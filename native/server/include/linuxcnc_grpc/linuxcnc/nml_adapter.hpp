@@ -90,6 +90,7 @@ struct NmlToolEntry {
   std::int32_t tool_no = 0;
   std::int32_t pocket_no = 0;
   NmlPose offset;
+  NmlPose wear_offset;
   double diameter = 0.0;
   double front_angle = 0.0;
   double back_angle = 0.0;

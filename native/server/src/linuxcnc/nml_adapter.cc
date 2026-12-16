@@ -105,6 +105,7 @@ void fill_tool(const CANON_TOOL_TABLE& source, NmlToolEntry* result) {
   result->tool_no = source.toolno;
   result->pocket_no = source.pocketno;
   result->offset = from_emc_pose(source.offset);
+  result->wear_offset = from_emc_pose(source.wear_offset);
   result->diameter = source.diameter;
   result->front_angle = source.frontangle;
   result->back_angle = source.backangle;
