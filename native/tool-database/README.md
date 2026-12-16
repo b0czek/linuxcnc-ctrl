@@ -8,8 +8,8 @@ tested here with only SQLite.
 
 - Schema version 1: `meta`, `tools` and the one-row `spindle`. Write-ahead
   logging with `synchronous=FULL`; every commit increments `generation`.
-- A database that fails to open or fails `quick_check` is reported and never
-  repaired or recreated. A new database appears complete or not at all.
+- A database that fails to open, fails `quick_check` or cannot be written
+  (a read-only file) is reported and never repaired or recreated. A new database appears complete or not at all.
 - An additive migration raises `schema_version`. A breaking one first copies
   the database to `<name>.v<N>.db` and raises `min_reader_version`.
 - A build that cannot read the database uses the newest copy it can. Its

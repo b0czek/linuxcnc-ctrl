@@ -28,3 +28,4 @@ upstream-tool-table-rework.patch
 0028-tp-avoid-Ruckig-failures-in-spindle-synchronized-moves.patch
 0029-interp-tp-spindle-start-angle-D-word-for-G33-and-G76.patch
 0030-motion-export-spindle-position-and-index-reference.patch
+0032-task-keep-tools-in-the-tool-database.patch

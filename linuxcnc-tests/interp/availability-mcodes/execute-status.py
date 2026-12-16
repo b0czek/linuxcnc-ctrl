@@ -19,7 +19,8 @@ with tempfile.TemporaryDirectory() as directory:
                str(objects / 'task/taskclass.o'),
                '-L' + str(root / 'lib'), '-Wl,-rpath,' + str(root / 'lib'),
                '-lrs274', '-llinuxcnc', '-lnml', '-llinuxcnchal',
-               '-llinuxcncini', '-lpyplugin', '-ltooldata']
+               '-llinuxcncini', '-lpyplugin',
+               str(root / 'lib/libtooldatabase.a'), '-ltooldata', '-lsqlite3']
     command += subprocess.check_output(['python3-config', '--embed', '--ldflags'], text=True).split()
     subprocess.run(command + ['-o', binary], check=True)
     for ini, program, finishes in [('remap.ini', 'remapped.ngc', '0'),

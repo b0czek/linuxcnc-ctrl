@@ -280,6 +280,23 @@ void test_refuses_damaged_database() {
   }
 }
 
+void test_refuses_read_only_database() {
+  start("read-only");
+  ToolDatabase db;
+  create_v1(db);
+  db.close();
+  chmod(db_path().c_str(), 0444);
+  if (::access(db_path().c_str(), W_OK) == 0) {
+    fprintf(stderr, "%s: skipped: the file stays writable for this user\n",
+            test_name);
+    return;
+  }
+  std::string message;
+  CHECK(db.open(db_path(), message) == Result::REFUSED);
+  CHECK(message.find("read-only") != std::string::npos);
+  CHECK(!db.is_open());
+}
+
 void test_additive_migration_stays_readable() {
   start("additive");
   ToolDatabase db;
@@ -534,6 +551,7 @@ int main(int argc, char** argv) {
   }
   test_create_read_write();
   test_refuses_damaged_database();
+  test_refuses_read_only_database();
   test_additive_migration_stays_readable();
   test_breaking_migration_and_fallback();
   test_newest_readable_copy();

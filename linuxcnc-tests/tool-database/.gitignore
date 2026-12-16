@@ -1,0 +1,8 @@
+*.ini
+*.log
+sim.var
+sim.var.bak
+tool.tbl
+tool.db
+tool.db-*
+__pycache__/
