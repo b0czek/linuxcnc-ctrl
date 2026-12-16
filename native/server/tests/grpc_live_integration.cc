@@ -246,142 +246,34 @@ int main(int argc, char** argv) {
     }
   }
 
-  const auto tool_status = get_status_with_retry(machine.get());
-  linuxcnc::v1::ToolEntry expected_tool;
-  for (const auto& tool : tool_status.status().tool_table()) {
-    if (tool.tool_no() == 1) expected_tool = tool;
-  }
-  assert(expected_tool.tool_no() == 1);
-  ExecuteCommandRequest partial_tool_update;
-  auto* partial_tool = partial_tool_update.mutable_set_tool()->mutable_tool();
-  partial_tool->set_tool_no(1);
-  partial_tool->mutable_wear_offset()->add_values(0.25);
-  (void)execute_completed(machine.get(), std::move(partial_tool_update));
-  expected_tool.mutable_wear_offset()->set_values(0, 0.25);
-  const auto tool_deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  bool tool_updated = false;
-  while (std::chrono::steady_clock::now() < tool_deadline && !tool_updated) {
-    const auto status = get_status_with_retry(machine.get());
-    for (const auto& tool : status.status().tool_table()) {
-      if (tool.tool_no() == 1 &&
-          tool.SerializeAsString() == expected_tool.SerializeAsString()) {
-        tool_updated = true;
-        break;
-      }
-    }
-    if (!tool_updated)
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  assert(tool_updated);
-
-  ExecuteCommandRequest create_tool;
-  auto* created_tool = create_tool.mutable_set_tool()->mutable_tool();
-  created_tool->set_tool_no(77);
-  created_tool->set_pocket_no(42);
-  created_tool->set_diameter(7.7);
-  auto create_response =
-      execute_completed(machine.get(), std::move(create_tool));
-  assert(create_response.command_sequence() != 0);
-  const auto created_deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  bool tool_created = false;
-  while (std::chrono::steady_clock::now() < created_deadline && !tool_created) {
-    const auto status = get_status_with_retry(machine.get());
-    for (const auto& tool : status.status().tool_table()) {
-      if (tool.tool_no() == 77 && tool.pocket_no() == 42 &&
-          tool.diameter() == 7.7) {
-        tool_created = true;
-        break;
-      }
-    }
-    if (!tool_created)
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  assert(tool_created);
-
-  ExecuteCommandRequest move_tool;
-  auto* moved_tool = move_tool.mutable_set_tool()->mutable_tool();
-  moved_tool->set_tool_no(77);
-  moved_tool->set_pocket_no(43);
-  (void)execute_completed(machine.get(), std::move(move_tool));
-  const auto moved_deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  bool tool_moved = false;
-  while (std::chrono::steady_clock::now() < moved_deadline && !tool_moved) {
-    const auto status = get_status_with_retry(machine.get());
-    for (const auto& tool : status.status().tool_table()) {
-      if (tool.tool_no() == 77 && tool.pocket_no() == 43) {
-        tool_moved = true;
-        break;
-      }
-    }
-    if (!tool_moved) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  assert(tool_moved);
-
-  ExecuteCommandRequest load_created_tool;
-  load_created_tool.mutable_mdi()->set_command("T77 M6");
-  (void)execute_completed(machine.get(), std::move(load_created_tool));
+  // Loading a tool makes the spindle entry, tool_table(0), that tool's.
+  ExecuteCommandRequest load_tool;
+  load_tool.mutable_mdi()->set_command("T1 M6");
+  (void)execute_completed(machine.get(), std::move(load_tool));
   const auto loaded_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
   bool tool_loaded = false;
   while (std::chrono::steady_clock::now() < loaded_deadline && !tool_loaded) {
     const auto status = get_status_with_retry(machine.get());
-    tool_loaded = status.status().io().tool().tool_in_spindle() == 77 &&
-                  status.status().tool_table(0).tool_no() == 77;
+    tool_loaded = status.status().io().tool().tool_in_spindle() == 1 &&
+                  status.status().tool_table_size() > 0 &&
+                  status.status().tool_table(0).tool_no() == 1;
     if (!tool_loaded)
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   assert(tool_loaded);
+  ExecuteCommandRequest unload_tool;
+  unload_tool.mutable_mdi()->set_command("T0 M6");
+  (void)execute_completed(machine.get(), std::move(unload_tool));
 
-  ExecuteCommandRequest update_loaded_tool;
-  auto* loaded_tool = update_loaded_tool.mutable_set_tool()->mutable_tool();
-  loaded_tool->set_tool_no(77);
-  loaded_tool->set_diameter(8.8);
-  loaded_tool->set_comment("updated while loaded");
-  (void)execute_completed(machine.get(), std::move(update_loaded_tool));
-  const auto updated_loaded_deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  bool loaded_tool_updated = false;
-  while (std::chrono::steady_clock::now() < updated_loaded_deadline &&
-         !loaded_tool_updated) {
-    const auto status = get_status_with_retry(machine.get());
-    loaded_tool_updated =
-        status.status().io().tool().tool_in_spindle() == 77 &&
-        status.status().tool_table_size() > 0 &&
-        status.status().tool_table(0).tool_no() == 77 &&
-        status.status().tool_table(0).diameter() == 8.8 &&
-        status.status().tool_table(0).comment() == "updated while loaded";
-    if (!loaded_tool_updated)
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  assert(loaded_tool_updated);
-
-  ExecuteCommandRequest unload_created_tool;
-  unload_created_tool.mutable_mdi()->set_command("T0 M6");
-  (void)execute_completed(machine.get(), std::move(unload_created_tool));
+  ExecuteCommandRequest set_tool;
+  set_tool.mutable_set_tool()->mutable_tool()->set_tool_no(1);
+  expect_command_error(machine.get(), set_tool,
+                       grpc::StatusCode::UNIMPLEMENTED);
   ExecuteCommandRequest delete_tool;
-  delete_tool.mutable_delete_tool()->set_tool_no(77);
-  const auto delete_response =
-      execute_completed(machine.get(), std::move(delete_tool));
-  assert(delete_response.command_sequence() != 0);
-  const auto deleted_deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  bool tool_deleted = false;
-  while (std::chrono::steady_clock::now() < deleted_deadline && !tool_deleted) {
-    const auto status = get_status_with_retry(machine.get());
-    tool_deleted = true;
-    for (const auto& tool : status.status().tool_table()) {
-      if (tool.tool_no() == 77) {
-        tool_deleted = false;
-        break;
-      }
-    }
-    if (!tool_deleted)
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-  assert(tool_deleted);
+  delete_tool.mutable_delete_tool()->set_tool_no(1);
+  expect_command_error(machine.get(), delete_tool,
+                       grpc::StatusCode::UNIMPLEMENTED);
 
   verify_command_error_attribution(machine.get());
   verify_abort_handler_errors(machine.get());
@@ -389,18 +281,6 @@ int main(int argc, char** argv) {
   verify_overtaken_mdi_completion(machine.get());
 
   expect_command_error(machine.get(), ExecuteCommandRequest{},
-                       grpc::StatusCode::INVALID_ARGUMENT);
-  ExecuteCommandRequest missing_tool;
-  missing_tool.mutable_set_tool();
-  expect_command_error(machine.get(), missing_tool,
-                       grpc::StatusCode::INVALID_ARGUMENT);
-  ExecuteCommandRequest oversized_tool;
-  auto* oversized = oversized_tool.mutable_set_tool()->mutable_tool();
-  oversized->set_tool_no(88);
-  oversized->set_pocket_no(88);
-  for (int axis = 0; axis < 10; ++axis)
-    oversized->mutable_offset()->add_values(axis);
-  expect_command_error(machine.get(), oversized_tool,
                        grpc::StatusCode::INVALID_ARGUMENT);
 
   grpc::ClientContext clear_position_context;

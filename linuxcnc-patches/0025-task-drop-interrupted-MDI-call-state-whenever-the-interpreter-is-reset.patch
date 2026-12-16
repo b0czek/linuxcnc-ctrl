@@ -37,10 +37,10 @@ MDI works afterwards.
  3 files changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
-index 3ad9855..f378a53 100644
+index 58b9661..50ffece 100644
 --- a/src/emc/task/emctask.cc
 +++ b/src/emc/task/emctask.cc
-@@ -282,6 +282,10 @@ int emcTaskAbort()
+@@ -278,6 +278,10 @@ int emcTaskAbort()
  	}
      }
  
@@ -52,10 +52,10 @@ index 3ad9855..f378a53 100644
  }
  
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index c090402..2834107 100644
+index 3cddeeb..7d57d0b 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -936,7 +936,7 @@ interpret_again:
+@@ -931,7 +931,7 @@ interpret_again:
  		}		// if interp len is less than max
  }
  

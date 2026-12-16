@@ -607,7 +607,7 @@ index 0000000..293e1d0
 +
 +#endif
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 483cad5..2d2696f 100644
+index be6f221..47caeb4 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -65,6 +65,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
@@ -620,7 +620,7 @@ index 483cad5..2d2696f 100644
      case EMC_JOG_INCR_TYPE:
  	((EMC_JOG_INCR *) buffer)->update(cms);
  	break;
-@@ -383,6 +386,8 @@ const char *emc_symbol_lookup(uint32_t type)
+@@ -377,6 +380,8 @@ const char *emc_symbol_lookup(uint32_t type)
  	return "EMC_JOINT_SET_AVAILABILITY";
      case EMC_JOG_CONT_TYPE:
  	return "EMC_JOG_CONT";
@@ -629,7 +629,7 @@ index 483cad5..2d2696f 100644
      case EMC_JOG_INCR_TYPE:
  	return "EMC_JOG_INCR";
      case EMC_JOG_ABS_TYPE:
-@@ -968,6 +973,15 @@ void EMC_STAT::update(CMS * cms)
+@@ -957,6 +962,15 @@ void EMC_STAT::update(CMS * cms)
      cms->update(debug);
  }
  
@@ -646,10 +646,10 @@ index 483cad5..2d2696f 100644
  *	NML/CMS Update function for EMC_JOG_CONT
  */
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index b3dba7a..3fa4d41 100644
+index 15bf882..5d907fb 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -75,6 +75,7 @@ struct PM_CARTESIAN;
+@@ -74,6 +74,7 @@ struct PM_CARTESIAN;
  #define EMC_JOINT_UNHOME_TYPE                         ((NMLTYPE) 135)
  #define EMC_JOG_STOP_TYPE                             ((NMLTYPE) 136)
  #define EMC_JOINT_SET_AVAILABILITY_TYPE               ((NMLTYPE) 137)
@@ -657,7 +657,7 @@ index b3dba7a..3fa4d41 100644
  
  #define EMC_JOINT_STAT_TYPE                          ((NMLTYPE) 198)
  #define EMC_AXIS_STAT_TYPE                           ((NMLTYPE) 199)
-@@ -356,6 +357,7 @@ extern int emcJointOverrideLimits(int joint);
+@@ -353,6 +354,7 @@ extern int emcJointOverrideLimits(int joint);
  extern int emcJointLoadComp(int joint, const char *file, int type);
  extern int emcJogStop(int nr, int jjogmode);
  extern int emcJogCont(int nr, double vel, int jjogmode);
@@ -666,10 +666,10 @@ index b3dba7a..3fa4d41 100644
  extern int emcJogAbs(int nr, double pos, double vel, int jjogmode);
  
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index c4f9417..83f8e24 100644
+index 7fb29b4..a2e6d80 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -367,6 +367,17 @@ class EMC_JOINT_SET_AVAILABILITY:public EMC_JOINT_CMD_MSG {
+@@ -369,6 +369,17 @@ class EMC_JOINT_SET_AVAILABILITY:public EMC_JOINT_CMD_MSG {
      int available;
  };
  
@@ -688,10 +688,10 @@ index c4f9417..83f8e24 100644
    public:
      EMC_JOG_CONT()
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 3f86aad..e92fd03 100644
+index 77c447b..60d73a7 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -1639,6 +1639,7 @@ static int emcTaskPlan(void)
+@@ -1625,6 +1625,7 @@ static int emcTaskPlan(void)
  	    case EMC_JOINT_HOME_TYPE:
  	    case EMC_JOINT_UNHOME_TYPE:
  	    case EMC_JOG_CONT_TYPE:
@@ -699,7 +699,7 @@ index 3f86aad..e92fd03 100644
  	    case EMC_JOG_INCR_TYPE:
  	    case EMC_JOG_ABS_TYPE:
  	    case EMC_JOG_STOP_TYPE:
-@@ -2538,6 +2539,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2475,6 +2476,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
                              jog_stop_msg->jjogmode);
  	break;
  
@@ -825,10 +825,10 @@ index 80b6dca..2368283 100644
  double nextAccel(double t, double targetV, double v, double a, double maxA, double maxJ);
  double sc_distance(double t, double v, double a, double j);
 diff --git a/src/emc/usr_intf/halui.cc b/src/emc/usr_intf/halui.cc
-index 65b890a..d59b478 100644
+index 27978f0..0ee705e 100644
 --- a/src/emc/usr_intf/halui.cc
 +++ b/src/emc/usr_intf/halui.cc
-@@ -241,6 +241,10 @@ static int num_axes = 0; //number of axes, taken from the INI [TRAJ] section
+@@ -240,6 +240,10 @@ static int num_axes = 0; //number of axes, taken from the INI [TRAJ] section
  static int num_joints = 3; //number of joints, taken from the INI [KINS] section
  static int num_spindles = 1; // number of spindles, [TRAJ]SPINDLES
  
@@ -839,7 +839,7 @@ index 65b890a..d59b478 100644
  static double maxFeedOverride=1;
  static double maxMaxVelocity=1;
  static double minSpindleOverride=0.0;
-@@ -754,6 +758,7 @@ int halui_hal_init(void)
+@@ -753,6 +757,7 @@ int halui_hal_init(void)
      CHK(halui_export_pin_IN_real(&(halui_data->jjog_deadband), "halui.joint.jog-deadband"));
  
      CHK(halui_export_pin_IN_real(&(halui_data->ajog_speed), "halui.axis.jog-speed"));
@@ -847,7 +847,7 @@ index 65b890a..d59b478 100644
      CHK(halui_export_pin_IN_real(&(halui_data->ajog_deadband), "halui.axis.jog-deadband"));
  
      for (int n = 0; n < num_mdi_commands; n++) {
-@@ -1305,6 +1310,11 @@ static int iniLoad(const char *filename)
+@@ -1304,6 +1309,11 @@ static int iniLoad(const char *filename)
          num_axes = EMCMOT_MAX_AXIS;
          axis_mask = (1 << EMCMOT_MAX_AXIS) - 1;
      }
@@ -859,7 +859,7 @@ index 65b890a..d59b478 100644
  
      if (auto inival = inifile.findSInt("JOINTS", "KINS")) {
          if (*inival > 0) {
-@@ -1472,6 +1482,10 @@ static void check_hal_changes()
+@@ -1471,6 +1481,10 @@ static void check_hal_changes()
      local_halui_str new_halui_data_mutable;
      copy_hal_data(*halui_data, new_halui_data_mutable);
      const local_halui_str &new_halui_data = new_halui_data_mutable;

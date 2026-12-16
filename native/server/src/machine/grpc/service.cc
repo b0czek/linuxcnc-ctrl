@@ -524,47 +524,13 @@ class MachineServiceImpl final : public MachineService::CallbackService,
       case ExecuteCommandRequest::kLoadToolTable:
         command.kind = NmlCommandKind::LoadToolTable;
         break;
-      case ExecuteCommandRequest::kSetTool: {
-        if (!request->set_tool().has_tool())
-          return Invalid("set_tool.tool is required");
-        command.kind = NmlCommandKind::SetTool;
-        const auto& source = request->set_tool().tool();
-        if (source.offset().values_size() > 9 ||
-            source.wear_offset().values_size() > 9)
-          return Invalid("tool offsets must contain at most 9 axes");
-        command.tool.tool_no = source.tool_no();
-        command.tool.has_pocket_no = source.has_pocket_no();
-        command.tool.pocket_no = source.pocket_no();
-        command.tool.has_offset = source.has_offset();
-        command.tool.has_wear_offset = source.has_wear_offset();
-        command.tool.has_diameter = source.has_diameter();
-        command.tool.diameter = source.diameter();
-        command.tool.has_front_angle = source.has_front_angle();
-        command.tool.front_angle = source.front_angle();
-        command.tool.has_back_angle = source.has_back_angle();
-        command.tool.back_angle = source.back_angle();
-        command.tool.has_orientation = source.has_orientation();
-        command.tool.orientation = source.orientation();
-        command.tool.has_comment = source.has_comment();
-        command.tool.comment = source.comment();
-        command.tool.offset_values =
-            std::min<int>(source.offset().values_size(), 9);
-        for (int index = 0; index < source.offset().values_size() && index < 9;
-             ++index)
-          command.tool.offset.values[static_cast<std::size_t>(index)] =
-              source.offset().values(index);
-        command.tool.wear_offset_values =
-            std::min<int>(source.wear_offset().values_size(), 9);
-        for (int index = 0;
-             index < source.wear_offset().values_size() && index < 9; ++index)
-          command.tool.wear_offset.values[static_cast<std::size_t>(index)] =
-              source.wear_offset().values(index);
-        break;
-      }
+      case ExecuteCommandRequest::kSetTool:
       case ExecuteCommandRequest::kDeleteTool:
-        command.kind = NmlCommandKind::DeleteTool;
-        command.integer = request->delete_tool().tool_no();
-        break;
+        // LinuxCNC has no command that updates or deletes a tool table entry.
+        return {::grpc::StatusCode::UNIMPLEMENTED,
+                "set_tool and delete_tool are not implemented; change tools "
+                "with G10 L1/L10/L11, or edit the tool table file and send "
+                "load_tool_table"};
       case ExecuteCommandRequest::kSetDigitalOutput:
         if (request->set_digital_output().index() < 0 ||
             request->set_digital_output().index() >=

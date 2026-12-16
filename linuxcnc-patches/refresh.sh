@@ -59,6 +59,7 @@ for filename in "${existing_patches[@]}"; do
   [[ -z "${file_by_subject[${subject}]:-}" ]] || \
     fail "Patches ${file_by_subject[${subject}]} and ${filename} share a subject"
   file_by_subject[${subject}]="${filename}"
+  [[ "${filename}" =~ ^[0-9]{4}- ]] || continue
   number=$((10#${filename:0:4}))
   ((number <= highest_number)) || highest_number=${number}
 done
@@ -130,8 +131,10 @@ trap cleanup EXIT
 generated=()
 for index in "${!commits[@]}"; do
   filename="${commit_files[index]}"
+  # A fixed hash length keeps the index lines of an unchanged patch the same
+  # whatever the size of the checkout's object store.
   git -C "${LINUXCNC_DIR}" format-patch --zero-commit --no-signature \
-    --stdout -1 "${commits[index]}" >"${OUTPUT_DIR}/${filename}"
+    --abbrev=7 --stdout -1 "${commits[index]}" >"${OUTPUT_DIR}/${filename}"
   generated+=("${OUTPUT_DIR}/${filename}")
 done
 

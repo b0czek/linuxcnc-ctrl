@@ -94,7 +94,7 @@ index b75a21b..913c5b5 100644
                 forgets the Step. */
              emcmotStatus->stepping = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 453c4ec..d7e8387 100644
+index 74fa707..9755085 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -506,6 +506,7 @@ static int programStartLine = 0;	// which line to run program from
@@ -113,7 +113,7 @@ index 453c4ec..d7e8387 100644
  }
  
  // Variables to handle MDI call interrupts
-@@ -933,6 +935,25 @@ static void emcTaskStepFromStop()
+@@ -930,6 +932,25 @@ static void emcTaskStepFromStop()
      }
  }
  
@@ -139,7 +139,7 @@ index 453c4ec..d7e8387 100644
  static void emcTaskStopClear()
  {
      bool was_active = emcStatus &&
-@@ -1690,13 +1711,7 @@ static int emcTaskPlan(void)
+@@ -1687,13 +1708,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -154,7 +154,7 @@ index 453c4ec..d7e8387 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1769,20 +1784,9 @@ static int emcTaskPlan(void)
+@@ -1766,20 +1781,9 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -176,7 +176,7 @@ index 453c4ec..d7e8387 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -1847,13 +1851,7 @@ static int emcTaskPlan(void)
+@@ -1844,13 +1848,7 @@ static int emcTaskPlan(void)
  		    break;
  
  		case EMC_TASK_PLAN_STEP_TYPE:
@@ -191,7 +191,7 @@ index 453c4ec..d7e8387 100644
  		    break;
  
  		    // otherwise we can't handle it
-@@ -4221,6 +4219,10 @@ int main(int argc, char *argv[])
+@@ -4194,6 +4192,10 @@ int main(int argc, char *argv[])
  	// update subordinate status
  
  	emcMotionUpdate(&emcStatus->motion);

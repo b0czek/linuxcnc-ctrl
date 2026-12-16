@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace recording = linuxcnc::recording;
@@ -25,7 +26,8 @@ struct Session::Impl {
   EmcPose probe_position{};
   CANON_UNITS units = CANON_UNITS_INCHES;
   int axis_mask = 0x7;
-  std::vector<CANON_TOOL_TABLE> tools;
+  // The tool table by tool number. A preview's G10 L1/L10/L11 changes it.
+  std::map<int, CANON_TOOL_TABLE> tools;
   std::size_t max_events = 0;
   std::size_t max_bytes = 0;
   std::size_t recorded_bytes = 0;
@@ -39,8 +41,13 @@ struct Session::Impl {
   double traverse_rate = 0.0;
   double spindle_speed[EMCMOT_MAX_SPINDLES]{};
   CANON_DIRECTION spindle_direction[EMCMOT_MAX_SPINDLES]{};
+  bool random_toolchanger = false;
+  // The last T word, which M6 loads.
   int selected_tool = 0;
-  int tool_slot = 0;
+  // The prepared tool as task reports it: the T word until M6 loads it, -1
+  // when none is prepared.
+  int prepared_tool = -1;
+  int tool_in_spindle = 0;
   bool block_delete = false;
   bool optional_stop = false;
   bool flood = false;
@@ -183,12 +190,19 @@ bool valid_spindle(int spindle) {
 
 }  // namespace
 
-Session::Session(SessionConfig config) : impl(std::make_unique<Impl>()) {
+Session::Session(const SessionConfig& config) : impl(std::make_unique<Impl>()) {
   assert(!active_session && "recording canon Sessions may not overlap");
   active_session = impl.get();
   impl->units = config.units;
   impl->axis_mask = config.axis_mask;
-  impl->tools = std::move(config.tools);
+  // Entries without a tool are skipped. A later entry of the same tool wins,
+  // so a non-random changer's spindle entry, a copy, gives way to the tool's.
+  for (const auto& tool : config.tools)
+    if (tool.toolno != -1) impl->tools[tool.toolno] = tool;
+  impl->random_toolchanger = config.random_toolchanger;
+  impl->tool_in_spindle = config.tool_in_spindle;
+  impl->prepared_tool = config.prepared_tool;
+  impl->selected_tool = std::max(0, config.prepared_tool);
   impl->max_events = config.max_events;
   impl->max_bytes = config.max_bytes;
   impl->max_control_points = config.max_control_points;
@@ -429,21 +443,53 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {
   recording::record(recording::ToolOffset{offset});
 }
 
-void SET_TOOL_TABLE_ENTRY(int, int, const EmcPose&, const EmcPose&, double,
-                          double, double, int) {}
+// As task's tool table takes G10 L1/L10/L11: only for a tool in the table,
+// never for tool 0 on a non-random changer, and a NaN value (orientation:
+// negative) leaves its field as it was.
+void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+                          double frontangle, double backangle,
+                          int orientation) {
+  auto& state = recording::active();
+  if (!state.random_toolchanger && toolno == 0) return;
+  const auto found = state.tools.find(toolno);
+  if (found == state.tools.end()) return;
+  auto& tool = found->second;
+  const std::pair<double*, double> values[] = {
+      {&tool.offset.tran.x, offset.tran.x},
+      {&tool.offset.tran.y, offset.tran.y},
+      {&tool.offset.tran.z, offset.tran.z},
+      {&tool.offset.a, offset.a},
+      {&tool.offset.b, offset.b},
+      {&tool.offset.c, offset.c},
+      {&tool.offset.u, offset.u},
+      {&tool.offset.v, offset.v},
+      {&tool.offset.w, offset.w},
+      {&tool.diameter, diameter},
+      {&tool.frontangle, frontangle},
+      {&tool.backangle, backangle},
+  };
+  for (const auto& [field, value] : values)
+    if (!std::isnan(value)) *field = value;
+  if (orientation >= 0) tool.orientation = orientation;
+}
 
-void SELECT_TOOL(int tool) { recording::active().selected_tool = tool; }
+void SELECT_TOOL(int tool) {
+  auto& state = recording::active();
+  state.selected_tool = tool;
+  state.prepared_tool = tool;
+}
 
 void CHANGE_TOOL() {
   auto& state = recording::active();
-  state.tool_slot = state.selected_tool;
+  state.tool_in_spindle = state.selected_tool;
+  state.prepared_tool = -1;
   recording::record(recording::ToolChange{state.selected_tool});
 }
 
-void CHANGE_TOOL_NUMBER(int number) {
+void CHANGE_TOOL_NUMBER(int toolno) {
   auto& state = recording::active();
-  state.tool_slot = number;
-  recording::record(recording::ToolChange{number});
+  state.tool_in_spindle = toolno;
+  recording::record(recording::ToolChange{toolno});
 }
 
 void RELOAD_TOOLDATA() {}
@@ -597,19 +643,16 @@ double GET_EXTERNAL_TOOL_LENGTH_COFFSET() { return tool_offset.c; }
 double GET_EXTERNAL_TOOL_LENGTH_UOFFSET() { return tool_offset.u; }
 double GET_EXTERNAL_TOOL_LENGTH_VOFFSET() { return tool_offset.v; }
 double GET_EXTERNAL_TOOL_LENGTH_WOFFSET() { return tool_offset.w; }
-int GET_EXTERNAL_TOOL_SLOT() { return recording::active().tool_slot; }
-int GET_EXTERNAL_SELECTED_TOOL_SLOT() {
-  return recording::active().selected_tool;
+int GET_EXTERNAL_TOOL_IN_SPINDLE() {
+  return recording::active().tool_in_spindle;
 }
+int GET_EXTERNAL_SELECTED_TOOL() { return recording::active().prepared_tool; }
 
-CANON_TOOL_TABLE GET_EXTERNAL_TOOL_TABLE(int pocket) {
-  auto& state = recording::active();
-  if (pocket >= 0 && static_cast<std::size_t>(pocket) < state.tools.size())
-    return state.tools[pocket];
-  CANON_TOOL_TABLE result{};
-  result.pocketno = -1;
-  result.toolno = -1;
-  return result;
+CANON_TOOL_TABLE GET_EXTERNAL_TOOL(int toolno) {
+  const auto& tools = recording::active().tools;
+  const auto found = tools.find(toolno);
+  if (found != tools.end()) return found->second;
+  return CANON_TOOL_TABLE_INIT;
 }
 
 int GET_EXTERNAL_TC_FAULT() { return 0; }

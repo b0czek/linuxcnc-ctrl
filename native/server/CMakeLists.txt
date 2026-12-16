@@ -505,6 +505,22 @@ if(LINUXCNC_GRPC_BUILD_TESTS)
         add_executable(linuxcnc-grpc-gcode-parser-integration tests/gcode_parser_integration.cc)
         target_compile_features(linuxcnc-grpc-gcode-parser-integration PRIVATE cxx_std_20)
         target_link_libraries(linuxcnc-grpc-gcode-parser-integration PRIVATE linuxcnc-grpc-domain)
+        # The test writes a tool table to the tool mmap as task does.
+        target_compile_definitions(linuxcnc-grpc-gcode-parser-integration PRIVATE ULAPI)
+        target_include_directories(linuxcnc-grpc-gcode-parser-integration PRIVATE
+            "${LINUXCNC_ROOT}/include"
+            "${LINUXCNC_ROOT}/src"
+            "${LINUXCNC_ROOT}/src/emc"
+            "${LINUXCNC_ROOT}/src/emc/nml_intf"
+            "${LINUXCNC_ROOT}/src/emc/tooldata"
+            "${LINUXCNC_ROOT}/src/libnml/buffer"
+            "${LINUXCNC_ROOT}/src/libnml/cms"
+            "${LINUXCNC_ROOT}/src/libnml/linklist"
+            "${LINUXCNC_ROOT}/src/libnml/nml"
+            "${LINUXCNC_ROOT}/src/libnml/os_intf"
+            "${LINUXCNC_ROOT}/src/libnml/posemath"
+            "${LINUXCNC_ROOT}/src/libnml/rcs"
+            "${LINUXCNC_ROOT}/src/rtapi")
         add_test(NAME linuxcnc-grpc-gcode-parser-integration
             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gcode_parser_integration.sh"
                     "$<TARGET_FILE:linuxcnc-grpc-gcode-parser-integration>")

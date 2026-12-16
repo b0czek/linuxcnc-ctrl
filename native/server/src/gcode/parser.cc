@@ -95,7 +95,7 @@ std::optional<ParseResult> interpret(
     InterpBase& interpreter, const std::string& filepath,
     const ParseOptions& options, std::size_t total_bytes,
     const std::string& startup_code,
-    ::linuxcnc::recording::SessionConfig session_config) {
+    const ::linuxcnc::recording::SessionConfig& session_config) {
   const bool known_start = session_config.known_start;
   ParseContext context;
   context.totalBytes = total_bytes;
@@ -108,7 +108,7 @@ std::optional<ParseResult> interpret(
   // The selected canon backend records every call made by the interpreter,
   // including calls from Python/NGC remaps. Translation and RPC batching stay
   // outside the interpreter/canonical call stack.
-  ::linuxcnc::recording::Session recording_session(std::move(session_config));
+  ::linuxcnc::recording::Session recording_session(session_config);
   beginRecording(recording_session, context);
   bool delivering = false;
   const auto can_retry = [&] { return !known_start && !delivering; };
@@ -291,12 +291,19 @@ ParseResult SerializedRs274Parser::parse_file(const std::string& filepath,
   ::linuxcnc::recording::SessionConfig session_config;
   session_config.units = preview_state.units;
   session_config.axis_mask = preview_state.axis_mask;
-  session_config.tools.assign(CANON_POCKETS_MAX, tooldata_entry_init());
   if (tool_mmap_user() == 0) {
-    for (int pocket = 0; pocket < CANON_POCKETS_MAX; ++pocket) {
-      if (tooldata_get(&session_config.tools[pocket], pocket) != IDX_OK)
-        session_config.tools[pocket] = tooldata_entry_init();
-    }
+    session_config.tools.resize(CANON_POCKETS_MAX);
+    const int count =
+        tooldata_get_all(session_config.tools.data(), CANON_POCKETS_MAX);
+    session_config.tools.resize(static_cast<std::size_t>(std::max(count, 0)));
+    // The spindle's entry, index 0, names the loaded tool. The prepared tool
+    // is not in the tool mmap, so the preview starts with none prepared.
+    session_config.random_toolchanger = tool_mmap_is_random_toolchanger();
+    if (!session_config.tools.empty())
+      session_config.tool_in_spindle = session_config.tools.front().toolno;
+    if (!session_config.random_toolchanger &&
+        session_config.tool_in_spindle < 0)
+      session_config.tool_in_spindle = 0;
   }
 
   if (!interpreter_) interpreter_.reset(makeInterp());
@@ -316,7 +323,7 @@ ParseResult SerializedRs274Parser::parse_file(const std::string& filepath,
     // The program needs a known start position. Preview it from the origin.
     session_config.known_start = true;
     result = interpret(*interpreter_, filepath, options, total_bytes,
-                       preview_state.startup_code, std::move(session_config));
+                       preview_state.startup_code, session_config);
   }
   if (!result)
     throw std::logic_error("a preview from a known start always completes");

@@ -2,12 +2,15 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <string>
 #include <vector>
 
 #include "linuxcnc_grpc/gcode/parser.hpp"
+#include "tooldata.hh"
 
 using linuxcnc::server::gcode::ArcOp;
 using linuxcnc::server::gcode::CutterCompensationChangeOp;
@@ -23,6 +26,7 @@ using linuxcnc::server::gcode::ParseError;
 using linuxcnc::server::gcode::ParseOptions;
 using linuxcnc::server::gcode::PlaneChangeOp;
 using linuxcnc::server::gcode::SerializedRs274Parser;
+using linuxcnc::server::gcode::ToolOffsetOp;
 using linuxcnc::server::gcode::TraverseOp;
 using linuxcnc::server::gcode::UnitsChangeOp;
 
@@ -365,5 +369,38 @@ int main(int argc, char** argv) {
   // operation; cancellation is intentionally checked at the step boundary.
   assert(cancelled_batches >= 1);
   assert(cancelled.operationCount >= 1);
+
+  // The preview starts with the machine's loaded tool: a program that only
+  // applies G43 gets that tool's offset. Task's tool mmap lists the
+  // spindle's entry, a copy of the loaded tool's, first. Kept last, as every
+  // later parse in this process sees this tool table.
+  const auto tool_mmap = std::filesystem::current_path() / "tool.mmap";
+  tool_mmap_set_fname(tool_mmap.c_str());
+  const int created = tool_mmap_creator(nullptr, 0);
+  assert(created == 0);
+  CANON_TOOL_TABLE loaded = CANON_TOOL_TABLE_INIT;
+  loaded.toolno = 1;
+  loaded.pocketno = 1;
+  loaded.offset.tran.z = 5.0;
+  const CANON_TOOL_TABLE table[] = {loaded, loaded};
+  tooldata_put_all(table, 2);
+  const auto loaded_tool_program =
+      std::filesystem::current_path() / "loaded-tool.ngc";
+  std::ofstream(loaded_tool_program) << "G21\nG43\nG0 Z10\nM2\n";
+  std::vector<Operation> loaded_tool_operations;
+  ParseOptions loaded_tool_options;
+  loaded_tool_options.ini_path = argv[1];
+  loaded_tool_options.on_batch = [&](OperationBatch&& batch) {
+    loaded_tool_operations.insert(loaded_tool_operations.end(),
+                                  std::make_move_iterator(batch.begin()),
+                                  std::make_move_iterator(batch.end()));
+  };
+  (void)parser.parse_file(loaded_tool_program.string(), loaded_tool_options);
+  assert(std::any_of(loaded_tool_operations.begin(),
+                     loaded_tool_operations.end(), [](const auto& op) {
+                       const auto* offset = std::get_if<ToolOffsetOp>(&op);
+                       return offset && nearly_equal(offset->offset.z, 5.0);
+                     }));
+  tool_mmap_close();
   return 0;
 }

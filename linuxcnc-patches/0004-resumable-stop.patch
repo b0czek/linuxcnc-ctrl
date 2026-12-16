@@ -90,7 +90,7 @@ under the trapezoidal planner.
  17 files changed, 919 insertions(+), 37 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
-index 25d5762..191bde1 100644
+index f624902..11ed5fe 100644
 --- a/docs/src/config/python-interface.adoc
 +++ b/docs/src/config/python-interface.adoc
 @@ -209,6 +209,20 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
@@ -114,7 +114,7 @@ index 25d5762..191bde1 100644
  *interpreter_errcode*:: '(returns integer)' -
    current RS274NGC interpreter return code. One of
    INTERP_OK, INTERP_EXIT, INTERP_EXECUTE_FINISH, INTERP_ENDFILE,
-@@ -640,6 +654,17 @@ c.tool_offset(toolno, z_offset,  x_offset, diameter, frontangle, backangle, orie
+@@ -657,6 +671,17 @@ c.tool_offset(toolno, z_offset,  x_offset, diameter, frontangle, backangle, orie
  `abort()`::
    send EMC_TASK_ABORT message.
  
@@ -320,7 +320,7 @@ index b98bfc0..d00c6c5 100644
  				/* 1 << (joint-num*2) = ignore neg limit */
  				/* 2 << (joint-num*2) = ignore pos limit */
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index ec54d4e..aa2dc6a 100644
+index d966c7e..a31c10c 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
 @@ -179,6 +179,9 @@ int emcFormat(NMLTYPE type, void *buffer, CMS * cms)
@@ -342,7 +342,7 @@ index ec54d4e..aa2dc6a 100644
      case EMC_TASK_PLAN_CLOSE_TYPE:
  	return "EMC_TASK_PLAN_CLOSE";
      case EMC_TASK_PLAN_END_TYPE:
-@@ -843,6 +848,11 @@ void EMC_TASK_ABORT::update(CMS * cms)
+@@ -844,6 +849,11 @@ void EMC_TASK_ABORT::update(CMS * cms)
      EMC_TASK_CMD_MSG::update(cms);
  }
  
@@ -370,7 +370,7 @@ index ec54d4e..aa2dc6a 100644
      cms->update(homed);
  }
  
-@@ -1388,6 +1400,8 @@ void EMC_TASK_STAT::update(CMS * cms)
+@@ -1390,6 +1402,8 @@ void EMC_TASK_STAT::update(CMS * cms)
      cms->update((int *) &state, 1);
      cms->update((int *) &execState, 1);
      cms->update((int *) &interpState, 1);
@@ -379,7 +379,7 @@ index ec54d4e..aa2dc6a 100644
      cms->update(callLevel);
      // Send only the frames that are in use.  With the program in the main file
      // that is none, instead of EMC_MAX_CALL_STACK empty frames every cycle.
-@@ -1743,6 +1757,7 @@ void EMC_TRAJ_STAT::update(CMS * cms)
+@@ -1745,6 +1759,7 @@ void EMC_TRAJ_STAT::update(CMS * cms)
      cms->update(queueFull);
      cms->update(id);
      cms->update(paused);
@@ -388,7 +388,7 @@ index ec54d4e..aa2dc6a 100644
      cms->update(scale);
      cms->update(rapid_scale);
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index c2f4d1b..b08ea9f 100644
+index 1687db8..b24c8e9 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
 @@ -125,6 +125,7 @@ struct PM_CARTESIAN;
@@ -434,10 +434,10 @@ index c2f4d1b..b08ea9f 100644
  extern int emcSpindleDecrease(int spindle);
  extern int emcSpindleConstant(int spindle);
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index 3d8c617..3993671 100644
+index 875452b..ea67cf6 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -1022,6 +1022,7 @@ class EMC_TRAJ_STAT:public EMC_TRAJ_STAT_MSG {
+@@ -1024,6 +1024,7 @@ class EMC_TRAJ_STAT:public EMC_TRAJ_STAT_MSG {
      bool queueFull;		// non-zero means can't accept another motion
      int id;			// id of the currently executing motion
      bool paused;			// non-zero means motion paused
@@ -445,7 +445,7 @@ index 3d8c617..3993671 100644
      bool single_stepping;    // non-zero means motion stepping single block
      double scale;		// velocity scale factor
      double rapid_scale;		// rapid scale factor
-@@ -1165,6 +1166,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+@@ -1167,6 +1168,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
      double spindle_scale;	// spindle over-ride
      double css_maximum;
      double css_factor;  // CSS Status
@@ -453,7 +453,7 @@ index 3d8c617..3993671 100644
      int state;
      int direction;		// 0 stopped, 1 forward, -1 reverse
      int brake;			// 0 released, 1 engaged
-@@ -1173,6 +1175,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+@@ -1175,6 +1177,7 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
      int orient_state;
      int orient_fault;
      bool spindle_override_enabled;
@@ -461,7 +461,7 @@ index 3d8c617..3993671 100644
      bool homed;
  };
  
-@@ -1225,6 +1228,15 @@ class EMC_TASK_CMD_MSG:public RCS_CMD_MSG {
+@@ -1227,6 +1230,15 @@ class EMC_TASK_CMD_MSG:public RCS_CMD_MSG {
      void update(CMS * cms);
  };
  
@@ -477,7 +477,7 @@ index 3d8c617..3993671 100644
  class EMC_TASK_ABORT:public EMC_TASK_CMD_MSG {
    public:
      EMC_TASK_ABORT()
-@@ -1516,6 +1528,9 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
+@@ -1518,6 +1530,9 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
  
      EMC_TASK_EXEC execState;	// EMC_DONE,WAITING_FOR_MOTION, etc.
      EMC_TASK_INTERP interpState;	// EMC_IDLE,READING,PAUSED,WAITING
@@ -488,7 +488,7 @@ index 3d8c617..3993671 100644
      // subroutine.  Like motionLine, this lags the interpreter, which reads ahead.
      int callLevel;
 diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
-index ed6a962..6010ecb 100644
+index 5161e0c..e89b2f8 100644
 --- a/src/emc/nml_intf/emcops.cc
 +++ b/src/emc/nml_intf/emcops.cc
 @@ -78,6 +78,7 @@ EMC_TRAJ_STAT::EMC_TRAJ_STAT()
@@ -525,7 +525,7 @@ index ed6a962..6010ecb 100644
  {
  }
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index a3b5256..2d7d5c1 100644
+index bafd59a..5fbc38a 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -124,6 +124,42 @@ static int emcTaskEager = 0;
@@ -1127,7 +1127,7 @@ index a3b5256..2d7d5c1 100644
  	retval = emcSpindleOrient(spindle_orient_msg->spindle, spindle_orient_msg->orientation,
  			spindle_orient_msg->mode);
  	break;
-@@ -2191,7 +2669,48 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2190,7 +2668,48 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
  	// task commands
  
@@ -1176,7 +1176,7 @@ index a3b5256..2d7d5c1 100644
  	// abort everything
  	emcTaskAbort();
  	// KLUDGE call motion abort before state restore to make absolutely sure no
-@@ -2215,6 +2734,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2214,6 +2733,12 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	    mode_msg->mode != EMC_TASK_MODE::AUTO) {
  	    emcOperatorError(_("Can't switch mode while mode is AUTO and interpreter is not IDLE"));
  	} else { // we can honour the modeswitch
@@ -1189,7 +1189,7 @@ index a3b5256..2d7d5c1 100644
  	    if (mode_msg->mode == EMC_TASK_MODE::MANUAL &&
  		emcStatus->task.mode != EMC_TASK_MODE::MANUAL) {
  		// leaving auto or mdi mode for manual
-@@ -2259,6 +2784,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2258,6 +2783,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_SET_STATE_TYPE:
  	state_msg = reinterpret_cast<EMC_TASK_SET_STATE *>(cmd);
@@ -1199,7 +1199,7 @@ index a3b5256..2d7d5c1 100644
  	retval = emcTaskSetState(state_msg->state);
  	break;
  
-@@ -2451,12 +2979,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2450,12 +2978,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	break;
  
      case EMC_TASK_PLAN_PAUSE_TYPE:
@@ -1214,7 +1214,7 @@ index a3b5256..2d7d5c1 100644
  	retval = 0;
  	break;
  
-@@ -2484,11 +3008,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2483,11 +3007,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TASK_PLAN_RESUME_TYPE:
  	emcTrajResume();
@@ -1227,7 +1227,7 @@ index a3b5256..2d7d5c1 100644
  	retval = 0;
  	break;
  
-@@ -2701,6 +3222,7 @@ static int emcTaskExecute(void)
+@@ -2700,6 +3221,7 @@ static int emcTaskExecute(void)
  
      switch (emcStatus->task.execState) {
      case EMC_TASK_EXEC::ERROR:
@@ -1235,7 +1235,7 @@ index a3b5256..2d7d5c1 100644
  
  	/*! \todo FIXME-- duplicate code for abort,
  	   also near end of main, when aborting on subordinate errors,
-@@ -2745,8 +3267,7 @@ static int emcTaskExecute(void)
+@@ -2744,8 +3266,7 @@ static int emcTaskExecute(void)
  
      case EMC_TASK_EXEC::DONE:
  	STEPPING_CHECK();
@@ -1245,7 +1245,7 @@ index a3b5256..2d7d5c1 100644
  	    if (NULL == emcTaskCommand) {
  		// need a new command
  		emcTaskCommand = interp_list.get();
-@@ -2767,7 +3288,7 @@ static int emcTaskExecute(void)
+@@ -2766,7 +3287,7 @@ static int emcTaskExecute(void)
  			emcStatus->task.execState = emcTaskCheckPreconditions(emcTaskCommand.get());
  		    }
  		}
@@ -1254,7 +1254,7 @@ index a3b5256..2d7d5c1 100644
  		// have an outstanding command
  		// This is the one emcTaskIssueCommand() call site followed by
  		// emcTaskCheckPostconditions(), i.e. the only one whose commands
-@@ -3040,6 +3561,21 @@ static int emcTaskExecute(void)
+@@ -3039,6 +3560,21 @@ static int emcTaskExecute(void)
  
      case EMC_TASK_EXEC::WAITING_FOR_DELAY:
  	STEPPING_CHECK();
@@ -1276,7 +1276,7 @@ index a3b5256..2d7d5c1 100644
  	// check if delay has passed
  	emcStatus->task.delayLeft = taskExecDelayTimeout - etime();
  	if (etime() >= taskExecDelayTimeout) {
-@@ -3626,6 +4162,7 @@ int main(int argc, char *argv[])
+@@ -3625,6 +4161,7 @@ int main(int argc, char *argv[])
  	prev_traj_enabled = emcStatus->motion.traj.enabled;
  	// synchronize subordinate states
  	if (emcStatus->io.aux.estop) {
@@ -1284,7 +1284,7 @@ index a3b5256..2d7d5c1 100644
  	    if (emcStatus->motion.traj.enabled) {
  		emcTrajDisable();
  		emcTaskAbort();
-@@ -3707,6 +4244,7 @@ int main(int argc, char *argv[])
+@@ -3706,6 +4243,7 @@ int main(int argc, char *argv[])
  	    // 	emcOperatorError("wait for orient complete timed out");
  	    // }
  
@@ -1292,7 +1292,7 @@ index a3b5256..2d7d5c1 100644
              // abort everything
              emcTaskAbort();
              emcIoAbort(EMC_ABORT::MOTION_OR_IO_RCS_ERROR);
-@@ -3742,6 +4280,19 @@ int main(int argc, char *argv[])
+@@ -3741,6 +4279,19 @@ int main(int argc, char *argv[])
  	    emcTaskQueueTaskPlanSynchCmd();
  	}
  
@@ -1312,7 +1312,7 @@ index a3b5256..2d7d5c1 100644
  	// update task-specific status
  	emcTaskUpdate(&emcStatus->task);
  
-@@ -3762,6 +4313,9 @@ int main(int argc, char *argv[])
+@@ -3761,6 +4312,9 @@ int main(int argc, char *argv[])
  	    emcStatus->io.status == RCS_STATUS::ERROR) {
  	    emcStatus->status = RCS_STATUS::ERROR;
  	    emcStatus->task.status = RCS_STATUS::ERROR;
@@ -1647,10 +1647,10 @@ index 0e9ab84..ffe69ad 100644
  
  
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-index d242bd5..9261f61 100644
+index 6a67588..94ecf07 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
 +++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-@@ -1138,6 +1138,8 @@ static PyMemberDef Stat_members[] = {
+@@ -1145,6 +1145,8 @@ static PyMemberDef Stat_members[] = {
      },
      { "exec_state", T_INT, O(task.execState), READONLY, NULL},
      { "interp_state", T_INT, O(task.interpState), READONLY, NULL},
@@ -1659,7 +1659,7 @@ index d242bd5..9261f61 100644
      { "call_level", T_INT, O(task.callLevel), READONLY, NULL},
      { "read_line", T_INT, O(task.readLine), READONLY, NULL},
      { "motion_line", T_INT, O(task.motionLine), READONLY, NULL},
-@@ -2003,6 +2005,13 @@ static PyObject *emcabort(pyCommandChannel *s, PyObject * /*o*/) {
+@@ -2029,6 +2031,13 @@ static PyObject *emcabort(pyCommandChannel *s, PyObject * /*o*/) {
      return Py_None;
  }
  
@@ -1673,7 +1673,7 @@ index d242bd5..9261f61 100644
  static PyObject *override_limits(pyCommandChannel *s, PyObject * /*o*/) {
      EMC_JOINT_OVERRIDE_LIMITS m;
      m.joint = 0; // same number for all
-@@ -2405,6 +2414,7 @@ static PyMethodDef Command_methods[] = {
+@@ -2431,6 +2440,7 @@ static PyMethodDef Command_methods[] = {
      {"brake", (PyCFunction)brake, METH_VARARGS, NULL},
      {"load_tool_table", (PyCFunction)load_tool_table, METH_NOARGS, NULL},
      {"abort", (PyCFunction)emcabort, METH_NOARGS, NULL},
@@ -1681,7 +1681,7 @@ index d242bd5..9261f61 100644
      {"task_plan_synch", (PyCFunction)task_plan_synch, METH_NOARGS, NULL},
      {"override_limits", (PyCFunction)override_limits, METH_NOARGS, NULL},
      {"home", (PyCFunction)home, METH_VARARGS,
-@@ -3383,6 +3393,15 @@ PyMODINIT_FUNC PyInit_linuxcnc(void)
+@@ -3409,6 +3419,15 @@ PyMODINIT_FUNC PyInit_linuxcnc(void)
      PyModule_AddIntConstant(m, "INTERP_PAUSED", (int)EMC_TASK_INTERP::PAUSED);
      PyModule_AddIntConstant(m, "INTERP_WAITING", (int)EMC_TASK_INTERP::WAITING);
  
@@ -1698,10 +1698,10 @@ index d242bd5..9261f61 100644
      PyModule_AddIntConstant(m, "MODE_MANUAL", (int)EMC_TASK_MODE::MANUAL);
      PyModule_AddIntConstant(m, "MODE_AUTO", (int)EMC_TASK_MODE::AUTO);
 diff --git a/src/emc/usr_intf/halui.cc b/src/emc/usr_intf/halui.cc
-index 1d0cb6e..65b890a 100644
+index 87784de..27978f0 100644
 --- a/src/emc/usr_intf/halui.cc
 +++ b/src/emc/usr_intf/halui.cc
-@@ -1077,6 +1077,13 @@ static int sendAbort()
+@@ -1076,6 +1076,13 @@ static int sendAbort()
      return emcCommandSend(task_abort_msg);
  }
  
@@ -1715,7 +1715,7 @@ index 1d0cb6e..65b890a 100644
  
  static void sendJogStop(int ja, int jjogmode)
  {
-@@ -1531,7 +1538,7 @@ static void check_hal_changes()
+@@ -1530,7 +1537,7 @@ static void check_hal_changes()
  	sendProgramStep();
  
      if (check_bit_changed(new_halui_data.program_stop, old_halui_data.program_stop) != 0)
