@@ -28,7 +28,7 @@ DISPLAY = linuxcnc-grpc-display --reflection --workspace-ttl-seconds=3600
 
 The wrapper derives the NML path from LinuxCNC and resolves
 `PROGRAM_PREFIX` relative to the INI when necessary. The configuration mount
-must be writable if LinuxCNC stores its parameter file, tool table, or active
+must be writable if LinuxCNC stores its parameter file, tool database, or active
 programs there. Persistent gRPC workspaces live under
 `/var/lib/linuxcnc-grpc`.
 

@@ -529,8 +529,7 @@ class MachineServiceImpl final : public MachineService::CallbackService,
         // LinuxCNC has no command that updates or deletes a tool table entry.
         return {::grpc::StatusCode::UNIMPLEMENTED,
                 "set_tool and delete_tool are not implemented; change tools "
-                "with G10 L1/L10/L11, or edit the tool table file and send "
-                "load_tool_table"};
+                "with G10 L1/L3/L10/L11"};
       case ExecuteCommandRequest::kSetDigitalOutput:
         if (request->set_digital_output().index() < 0 ||
             request->set_digital_output().index() >=

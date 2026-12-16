@@ -230,14 +230,15 @@ Tool-table lines are limited to 510 characters. A longer line is refused
 instead of being cut, with an operator error, and such a table is never saved
 over. The table is saved by writing a temporary file next to it and renaming
 it over the table, so a failed save leaves the file as it was. A `G10`, M6 or
-M61 whose tool-table save fails is reported and aborts the program.
+M61 whose tool-table save fails is reported and aborts the program. 0032
+replaces the saving: wear is kept in the tool database.
 
 Built on upstream's `ToolTable`: the wear words are parsed in
 `tooldata_parse_line()`, and duplicate tool numbers, file order and the write
 path follow upstream.
 
 Tests: `interp/tool-wear`, `interp/tool-line-length`, `tool-wear-abort`,
-`tool-wear-restart`, `tool-wear-task`, `tool-line-length-save`.
+`tool-wear-restart`, `tool-wear-task`.
 
 ### 0008 — Tapered G76 drive lines and alternating infeed
 
@@ -282,8 +283,8 @@ Tests: `resumable-stop/general`, `resumable-stop/threading`,
 Builds the storage module for the [tool database](../docs/tool-database-design.md)
 as `lib/libtooldatabase.a` and makes SQLite a build dependency. Its sources
 live in [`native/tool-database/`](../native/tool-database) and reach
-`src/emc/tooldata/` through [`sources`](./sources). Nothing uses it yet; task
-still keeps tool data in the tool table file.
+`src/emc/tooldata/` through [`sources`](./sources). Task keeps its tools in
+it from 0032.
 
 Tests: `native/tool-database/tests`, run by `ctest`.
 
@@ -502,3 +503,32 @@ Upstream `tests/motion/spindle-angle-offset` skips the index reset of its
 opening spindle start.
 
 Tests: `spindle-index-reference`.
+
+### 0032 — Keep tools in the tool database
+
+Task keeps its tools in the SQLite database at `[EMCIO]TOOL_DATABASE`
+(0031) and never writes the tool table file.
+
+- The first start, with no database at that path, imports
+  `[EMCIO]TOOL_TABLE` with the usual parser, wear included, or creates an
+  empty database without one. The import takes every line or none: a line
+  it would skip creates no database. `T0` is left out and pocket numbers are
+  not kept, so every tool is off the machine.
+- Each change, `G10 L1/L3/L10/L11`, M6 and M61, is committed before it is
+  published. A `G10` whose commit fails changes nothing, is reported and
+  aborts the program. A tool change the database does not record is
+  reported and fails, and the spindle still holds the tool.
+- `load_tool_table` reads the database again. If it did not open, it tries
+  again as at startup, which imports a file once corrected. A file to load
+  is refused. A refused load fails only that command.
+- A database that cannot be used leaves task with no tools, storing nothing.
+- `[EMCIO]DB_PROGRAM` and `[EMCIO]RANDOM_TOOLCHANGER = 1` stop task at IO
+  initialization. Upstream's random changer tests are skipped; the
+  `abort/*-crazy-move` and `motion/g0` tests run non-random.
+- Without `[EMCIO]TOOL_DATABASE` task reads the tool table file at startup
+  and keeps changes until it stops.
+
+The loaded tool is recorded, not restored: task starts with the spindle
+empty.
+
+Tests: `tool-database`, `tool-wear-restart`, `tool-wear-task`.

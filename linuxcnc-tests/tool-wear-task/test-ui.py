@@ -3,8 +3,8 @@
 
 The tool table gives a front tool (T1) and a back tool (T2) X and Z wear.
 Built-in M6 and M61 apply geometry plus wear; G10 L3 edits stored wear
-without touching the applied offset until G43; the table file keeps the
-W* words and reads back the same. Checked from both sides: interpreter
+without touching the applied offset until G43; the tool database keeps the
+wear and reads it back the same. Checked from both sides: interpreter
 parameters (#5401-#5409 stored geometry, #5430-#5438 stored wear,
 #5081-#5089 applied offset) and the Python status (tool_table, toolinfo,
 tool_offset).
@@ -15,6 +15,7 @@ import linuxcnc_util
 
 import math
 import os
+import sqlite3
 import sys
 import time
 
@@ -25,7 +26,7 @@ e = linuxcnc.error_channel()
 s = linuxcnc.stat()
 l = linuxcnc_util.LinuxCNC(command=c, status=s, error=e)
 
-TOOL_TABLE = "tool.tbl"
+TOOL_DATABASE = "tool.db"
 EPS = 1e-6
 
 
@@ -78,7 +79,7 @@ def check_params(stored_x, stored_z, wear_x, wear_z, applied_x, applied_z):
 
 
 def reload_table():
-    """Reload the table file and wait until task has done it."""
+    """Reload the table from the database and wait until task has done it."""
     c.load_tool_table()
     c.wait_complete(10)
     start = time.time()
@@ -115,26 +116,24 @@ def check_tool(toolno, x, z, wx, wz):
     check("stat.toolinfo(%d) wzoffset" % toolno, info["wzoffset"], wz)
 
 
-def table_line(toolno):
-    with open(TOOL_TABLE) as f:
-        for line in f:
-            if line.split() and line.split()[0] == "T%d" % toolno:
-                return line.strip()
-    fail("T%d missing from %s" % (toolno, TOOL_TABLE))
+COLUMNS = {"X": "offset_x", "Z": "offset_z", "WX": "wear_x", "WZ": "wear_z",
+           "D": "diameter", "Q": "orientation"}
 
 
-def check_table_words(toolno, **words):
-    """The tool's line in the table file, as numbers: a word the file
-    leaves out (zero values may be omitted) counts as zero."""
-    line = table_line(toolno)
-    print("%s: %s" % (TOOL_TABLE, line))
-    values = {}
-    for token in line.split(";")[0].split()[2:]:
-        letters = token.rstrip("+-.0123456789")
-        values[letters] = float(token[len(letters):])
-    for word, expected in words.items():
-        check("%s T%d %s" % (TOOL_TABLE, toolno, word), values.get(word, 0.0),
-              expected)
+def check_stored(toolno, **words):
+    """The tool's row in the tool database, read as another process may:
+    read-only. A word not given is not checked."""
+    db = sqlite3.connect("file:%s?mode=ro" % TOOL_DATABASE, uri=True)
+    try:
+        row = db.execute("SELECT %s FROM tools WHERE tool_no = ?"
+                         % ", ".join(COLUMNS[w] for w in words),
+                         (toolno,)).fetchone()
+    finally:
+        db.close()
+    if row is None:
+        fail("T%d missing from %s" % (toolno, TOOL_DATABASE))
+    for (word, expected), got in zip(words.items(), row):
+        check("%s T%d %s" % (TOOL_DATABASE, toolno, word), got, expected)
 
 
 l.wait_for_linuxcnc_startup()
@@ -159,7 +158,7 @@ print("*** G10 L3 edits stored wear; the applied offset waits for G43")
 mdi("g10 l3 p1 x0.3 z-0.05")
 check_params(5.0, 10.0, 0.3, -0.05, 5.2, 9.9)
 check_tool(1, 5.0, 10.0, 0.3, -0.05)
-check_table_words(1, X=5.0, Z=10.0, WX=0.3, WZ=-0.05)
+check_stored(1, X=5.0, Z=10.0, WX=0.3, WZ=-0.05)
 
 mdi("g43")
 check_params(5.0, 10.0, 0.3, -0.05, 5.3, 9.95)
@@ -215,9 +214,9 @@ mdi("t0 m6")
 l.wait_for_tool_in_spindle(0)
 check_params(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
-print("*** the table file round-trips the W* words")
-check_table_words(1, X=5.0, Z=10.0, WX=0.3, WZ=0.0)
-check_table_words(2, X=-2.5, Z=20.0, WX=0.2, WZ=0.15, Q=2)
+print("*** the tool database round-trips the wear")
+check_stored(1, X=5.0, Z=10.0, WX=0.3, WZ=0.0)
+check_stored(2, X=-2.5, Z=20.0, WX=0.2, WZ=0.15, Q=2)
 reload_table()
 check_tool(1, 5.0, 10.0, 0.3, 0.0)
 check_tool(2, -2.5, 20.0, 0.2, 0.15)
@@ -235,7 +234,7 @@ check_params(5.0, 10.0, 0.3, 0.0, 5.3, 10.0)
 machine_at(1, 1, 25.4 + 5.3, 25.4 + 10.0)
 mdi("g10 l3 p1 x0.01 z-0.002")
 check_tool(1, 5.0, 10.0, 0.254, -0.0508)
-check_table_words(1, X=5.0, Z=10.0, WX=0.254, WZ=-0.0508)
+check_stored(1, X=5.0, Z=10.0, WX=0.254, WZ=-0.0508)
 mdi("g43")
 check_params(5.0, 10.0, 0.254, -0.0508, 5.254, 9.9492)
 machine_at(1, 1, 25.4 + 5.254, 25.4 + 9.9492)
@@ -245,33 +244,10 @@ mdi("t2 m6")
 l.wait_for_tool_in_spindle(2)
 check_params(-2.5, 20.0, 0.2, 0.15, -2.3, 20.15)
 
-print("*** a tool line too long to write is refused, the file kept")
-before = table_line(1)
-# each %+f of 1e100 is over 100 characters: D, X and Z fit in a line,
-# adding WX and WZ does not
-mdi("#1 = [10 ** 100]")
-mdi("g10 l1 p1 x#1 z#1 r#1")
-long_line = table_line(1)
-print("%s: T1 line is %d characters" % (TOOL_TABLE, len(long_line)))
-if long_line == before or len(long_line) > 510:
-    fail("expected a long but valid T1 line, got %d characters" % len(long_line))
-c.mdi("g10 l3 p1 x#1 z#1")
-c.wait_complete(10)
-s.poll()
-if table_line(1) != long_line:
-    fail("T1 line changed although it no longer fits: %s" % table_line(1))
-print("%s: T1 line unchanged" % TOOL_TABLE)
-# what could not be stored is not kept in memory either
-s.poll()
-t1 = [t for t in s.tool_table[1:] if t.id == 1][0]
-check("stat.tool_table T1 wxoffset after the refused save", t1.wxoffset, 0.3)
-check("stat.tool_table T1 wzoffset after the refused save", t1.wzoffset, 0.0)
-check("stat.toolinfo(1) wxoffset after the refused save",
-      s.toolinfo(1)["wxoffset"], 0.3)
-check_table_words(2, X=-2.5, Z=20.0, WX=0.2, WZ=0.15, Q=2)
+check_stored(2, X=-2.5, Z=20.0, WX=0.2, WZ=0.15, Q=2)
 mdi("g10 l1 p1 x5 z10 r0.4")
 mdi("g10 l3 p1 x0.3 z0")
-check_table_words(1, X=5.0, Z=10.0, WX=0.3, WZ=0.0, D=0.8)
+check_stored(1, X=5.0, Z=10.0, WX=0.3, WZ=0.0, D=0.8)
 reload_table()
 check_tool(1, 5.0, 10.0, 0.3, 0.0)
 

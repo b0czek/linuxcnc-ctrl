@@ -1,0 +1,9 @@
+Task keeps tools in [EMCIO]TOOL_DATABASE. The first start imports the tool
+table file into it once (T0 left out, no pockets, wear kept) and the file is
+never written. Every change is committed before it is published: with the
+database locked by another process, a G10 fails and changes nothing. A
+restart reads the database, not the file. load_tool_table reads the
+database again. An import that would lose a line creates
+no database; a load_tool_table that fails again leaves the machine
+running, and one after the file is corrected imports it.
+RANDOM_TOOLCHANGER and DB_PROGRAM stop LinuxCNC at startup.

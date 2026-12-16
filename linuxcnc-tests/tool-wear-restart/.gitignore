@@ -3,3 +3,5 @@ sim.var.bak
 tool.tbl
 run1.ini
 run2.ini
+tool.db
+tool.db-*

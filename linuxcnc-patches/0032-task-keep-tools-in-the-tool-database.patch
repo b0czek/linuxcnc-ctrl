@@ -1,0 +1,1394 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Wed, 16 Dec 2026 14:41:46 +0100
+Subject: [PATCH] task: keep tools in the tool database
+
+Task keeps its tools in the SQLite database at [EMCIO]TOOL_DATABASE,
+through the storage module that 0031 builds, and never writes the tool
+table file.
+
+ToolTable keeps its map and publish(). A store (ToolTableStore) takes
+each change as one transaction: a Change puts any number of entries and
+may set the loaded tool, so several tool changes can later commit
+together. The table commits first and takes the change only once it is
+stored. set_offset() leaves the table as it was when the commit fails;
+load() follows the spindle either way and reports the failure. read()
+only reads a file now: write(), the atomic file replacement and the
+DB_PROGRAM paths are gone.
+
+ToolTableDatabase (tooltable_database.{hh,cc}, built into
+libtooldatabase.a, linked into milltask and rs274) converts between
+CANON_TOOL_TABLE and the module's rows. Without a database at the path
+it imports [EMCIO]TOOL_TABLE once, parsed by ToolTable::read(): every
+line or none, T0 left out, pocket numbers dropped (every tool is off the
+machine). No TOOL_TABLE gives an empty database. A database that cannot
+be used leaves task with no tools and nothing stored.
+
+EMC_TOOL_LOAD_TOOL_TABLE reads the database again; if it is not open it
+tries again as at startup, so a corrected file is imported then. A file
+argument is refused: tools are imported once. A refused load fails its
+own command without aborting.
+
+IO initialization refuses [EMCIO]DB_PROGRAM and RANDOM_TOOLCHANGER. The
+upstream random changer tests get skip files; abort/*-crazy-move and
+motion/g0, which used a random changer for no reason of their own, run
+non-random. Without [EMCIO]TOOL_DATABASE task reads the file at startup
+and keeps changes in memory only, so tool-info/pocket-numbers/nonrandom-table
+now expects the file unchanged after its edits.
+
+The loaded tool is recorded on M6 and M61 but not restored at startup.
+---
+ src/emc/sai/Submakefile                       |   5 +-
+ src/emc/task/Submakefile                      |   4 +-
+ src/emc/task/emctaskmain.cc                   |   8 +-
+ src/emc/task/taskclass.cc                     | 155 ++++++-----
+ src/emc/task/taskclass.hh                     |   7 +-
+ src/emc/tooldata/Submakefile                  |   6 +-
+ src/emc/tooldata/tooltable.cc                 | 242 ++++++------------
+ src/emc/tooldata/tooltable.hh                 |  99 ++++---
+ src/emc/tooldata/tooltable_database.cc        | 197 ++++++++++++++
+ src/emc/tooldata/tooltable_database.hh        |  64 +++++
+ .../on_abort_command-crazy-move/test.ini      |   2 +-
+ tests/abort/stop-button-crazy-move/test.ini   |   2 +-
+ tests/io-startup/random/no-tool-in-P0/skip    |   2 +
+ tests/io-startup/random/tool-in-P0/skip       |   2 +
+ tests/motion/g0/motion-test.ini               |   2 +-
+ tests/t0/random-with-t0/skip                  |   2 +
+ tests/t0/random-without-t0/skip               |   2 +
+ .../pocket-numbers/nonrandom-table/expected   |  16 +-
+ .../pocket-numbers/random-builtin/skip        |   2 +
+ .../pocket-numbers/random-remap/skip          |   2 +
+ tests/tool-info/random-no-startup-tool/skip   |   2 +
+ tests/tool-info/random-with-startup-tool/skip |   2 +
+ tests/toolchanger/reload-tool/random/skip     |   2 +
+ .../toolno-pocket-differ/random/skip          |   2 +
+ 24 files changed, 554 insertions(+), 275 deletions(-)
+ create mode 100644 src/emc/tooldata/tooltable_database.cc
+ create mode 100644 src/emc/tooldata/tooltable_database.hh
+ create mode 100644 tests/io-startup/random/no-tool-in-P0/skip
+ create mode 100644 tests/io-startup/random/tool-in-P0/skip
+ create mode 100644 tests/t0/random-with-t0/skip
+ create mode 100644 tests/t0/random-without-t0/skip
+ create mode 100644 tests/tool-info/pocket-numbers/random-builtin/skip
+ create mode 100644 tests/tool-info/pocket-numbers/random-remap/skip
+ create mode 100644 tests/tool-info/random-no-startup-tool/skip
+ create mode 100644 tests/tool-info/random-with-startup-tool/skip
+ create mode 100644 tests/toolchanger/reload-tool/random/skip
+ create mode 100644 tests/toolchanger/toolno-pocket-differ/random/skip
+
+diff --git a/src/emc/sai/Submakefile b/src/emc/sai/Submakefile
+index 6c1cad7..6c9c477 100644
+--- a/src/emc/sai/Submakefile
++++ b/src/emc/sai/Submakefile
+@@ -5,6 +5,7 @@ SAISRCS := $(addprefix emc/sai/, saicanon.cc driver.cc dummyemcstat.cc) \
+ USERSRCS += $(SAISRCS)
+ 
+ ../bin/rs274: $(call TOOBJS, $(SAISRCS)) ../lib/librs274.so.0 ../lib/liblinuxcnc.a ../lib/libnml.so.0 \
+-	../lib/liblinuxcnchal.so.0 ../lib/liblinuxcncini.so.1 ../lib/libpyplugin.so.0 ../lib/libtooldata.so.0
++	../lib/liblinuxcnchal.so.0 ../lib/liblinuxcncini.so.1 ../lib/libpyplugin.so.0 \
++	../lib/libtooldatabase.a ../lib/libtooldata.so.0
+ 	$(ECHO) Linking $(notdir $@)
+-	$(Q)$(CXX) $(PYTHON_EXTRA_LDFLAGS) -o $@ $^ $(ULFLAGS) $(BOOST_PYTHON_LIB) $(PYTHON_LIBS) $(PYTHON_EXTRA_LIBS) $(READLINE_LIBS) $(LDFLAGS)
++	$(Q)$(CXX) $(PYTHON_EXTRA_LDFLAGS) -o $@ $^ $(ULFLAGS) $(BOOST_PYTHON_LIB) $(PYTHON_LIBS) $(PYTHON_EXTRA_LIBS) $(READLINE_LIBS) $(LDFLAGS) $(SQLITE3_LIBS)
+diff --git a/src/emc/task/Submakefile b/src/emc/task/Submakefile
+index 44ea2ba..2c1b776 100644
+--- a/src/emc/task/Submakefile
++++ b/src/emc/task/Submakefile
+@@ -32,9 +32,9 @@ USERSRCS += $(MILLTASKSRCS)
+ ../bin/milltask: $(call TOOBJS, $(MILLTASKSRCS)) ../lib/librs274.so.0 ../lib/liblinuxcnc.a \
+                  ../lib/libnml.so.0 ../lib/liblinuxcncini.so.1 ../lib/libposemath.so.0 \
+                  ../lib/liblinuxcnchal.so.0 ../lib/libpyplugin.so.0 \
+-                 ../lib/libtooldata.so.0
++                 ../lib/libtooldatabase.a ../lib/libtooldata.so.0
+ 
+ 
+ 	$(ECHO) Linking $(notdir $@)
+-	$(CXX) -o $@ $^ $(LDFLAGS) $(PYTHON_EXTRA_LDFLAGS) $(BOOST_PYTHON_LIB) $(PYTHON_LIBS) $(PYTHON_EXTRA_LIBS) -lfmt
++	$(CXX) -o $@ $^ $(LDFLAGS) $(PYTHON_EXTRA_LDFLAGS) $(BOOST_PYTHON_LIB) $(PYTHON_LIBS) $(PYTHON_EXTRA_LIBS) -lfmt $(SQLITE3_LIBS)
+ TARGETS += ../bin/milltask
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index c63c8a5..c5b4d5b 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -3759,6 +3759,7 @@ static int emcTaskExecute(void)
+ 		// read first: an abort while issuing clears emcTaskCommand
+ 		const int issued_serial =
+ 		    static_cast<RCS_CMD_MSG *>(emcTaskCommand.get())->serial_number;
++		const NMLTYPE issued_type = emcTaskCommand->_type;
+ 		int issue_retval;
+ 		{
+ 		    // A queued command-channel command, such as a tool table
+@@ -3768,7 +3769,12 @@ static int emcTaskExecute(void)
+ 		}
+ 		issuingQueuedCommand = false;
+ 		if (0 != issue_retval) {
+-		    emcStatus->task.execState = EMC_TASK_EXEC::ERROR;
++		    // A refused tool table load changed nothing: it fails its
++		    // own command and the machine carries on. Everything else
++		    // aborts.
++		    emcStatus->task.execState =
++			issued_type == EMC_TOOL_LOAD_TOOL_TABLE_TYPE
++			? EMC_TASK_EXEC::DONE : EMC_TASK_EXEC::ERROR;
+ 		    retval = -1;
+ 		} else {
+ 		    emcStatus->task.execState = emcTaskCheckPostconditions(emcTaskCommand.get());
+diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
+index ac664dd..147ab41 100644
+--- a/src/emc/task/taskclass.cc
++++ b/src/emc/task/taskclass.cc
+@@ -201,16 +201,11 @@ Task::Task(EMC_IO_STAT & emcioStatus_in) :
+         }
+         if (auto t = inifile.findString("TOOL_TABLE", "EMCIO"))
+             tooltable_filename = strdup(t->c_str());
+-
+-        if (auto t = inifile.findString("DB_PROGRAM", "EMCIO")) {
+-            db_mode = tooldb_t::DB_ACTIVE;
+-            strncpy(db_program, t->c_str(), LINELEN - 1);
+-        }
+-
+-        if (tooltable_filename != NULL && db_program[0] != '\0') {
+-            fprintf(stderr,"DB_PROGRAM active: IGNORING tool table file %s\n",
+-                    tooltable_filename);
+-        }
++        if (auto t = inifile.findString("TOOL_DATABASE", "EMCIO"))
++            tool_database_filename = strdup(t->c_str());
++        // refused by emcIoInit()
++        if (inifile.findString("DB_PROGRAM", "EMCIO"))
++            unsupported_db_program = true;
+     }
+ 
+ #ifdef TOOL_NML //{
+@@ -222,35 +217,43 @@ Task::Task(EMC_IO_STAT & emcioStatus_in) :
+ #endif //}
+ 
+     tooldata_init(random_toolchanger);
+-    if (db_mode == tooldb_t::DB_ACTIVE) {
+-        if (0 != tooldata_db_init(db_program, random_toolchanger)) {
+-            rcs_print_error("can't initialize DB_PROGRAM.\n");
+-            db_mode = tooldb_t::DB_NOTUSED;
+-        }
+-    }
+ 
+-    // the storage the table is exported to exists now
++    // the storage the table is exported to exists now; emcIoInit() fills it
+     tools = new ToolTable(random_toolchanger);
+-    tools->use_db(db_mode == tooldb_t::DB_ACTIVE);
++    if (tool_database_filename) {
++        database = new ToolTableDatabase;
++        tools->set_store(database);
++    }
+ 
+     emcioStatus.status = RCS_STATUS::DONE;//TODO??
+     set_prepped(-1);
+-
+-    if (0 != tools->read(tooltable_filename, -1)) {
+-        rcs_print_error("can't load tool table.\n");
+-    }
+-
+-    if (random_toolchanger) {
+-        emcioStatus.tool.toolInSpindle = tools->spindle().toolno;
+-    } else {
+-        emcioStatus.tool.toolInSpindle = 0;
+-    }
++    emcioStatus.tool.toolInSpindle = 0;
+     tools_changed();
+ };
+ 
+ 
+ Task::~Task() {
+     delete tools;
++    delete database;
++}
++
++// Open the tool database, or make it from the tool table file the first
++// time, and read it into the table. -1 if it is not open: the table is then
++// empty and stores nothing.
++int Task::open_tool_database()
++{
++    std::vector<std::string> messages;
++    const ToolTableDatabase::Opened opened =
++        database->open(tool_database_filename, tooltable_filename, *tools,
++                       emcioStatus.tool.toolInSpindle, messages);
++    for (const std::string &message : messages) {
++        if (opened == ToolTableDatabase::Opened::CREATED) {
++            emcOperatorText("%s", message.c_str());
++        } else {
++            emcOperatorError("%s", message.c_str());
++        }
++    }
++    return opened == ToolTableDatabase::Opened::FAILED ? -1 : 0;
+ }
+ 
+ // Call this after anything that may have changed the table. The status
+@@ -340,8 +343,8 @@ static int iniTool(const char *filename)
+ }
+ 
+ // Put tool `toolno` into the spindle; it is in the table. On a non-random
+-// changer tool 0 empties the spindle. -1 if a random changer's tool table
+-// could not be saved: the tools are swapped in memory, as in the changer.
++// changer tool 0 empties the spindle. -1 if the tool database could not
++// record it: the table follows the spindle all the same.
+ int Task::load_tool(int toolno) {
+     CANON_TOOL_TABLE tdata;
+     ToolTable::Where where = tools->locate(toolno, &tdata);
+@@ -349,6 +352,8 @@ int Task::load_tool(int toolno) {
+         UNEXPECTED_MSG; return 0;
+     }
+     int retval = 0;
++    std::string error;
++    ToolTable::Result loaded;
+     if(random_toolchanger) {
+         // swap the tools between the desired pocket and the spindle pocket
+         CANON_TOOL_TABLE tzero = tools->spindle();
+@@ -356,28 +361,25 @@ int Task::load_tool(int toolno) {
+         tooldata_db_notify(SPINDLE_UNLOAD,tzero.toolno,tdata.pocketno,tzero);
+         // pocket-->spindle
+         tooldata_db_notify(SPINDLE_LOAD,tdata.toolno,0,tdata);
+-        tools->load(toolno);
+-        if (0 != tools->write(tooltable_filename)) {
+-            emcOperatorError("tool table %s not saved after the tool change: "
+-                             "it does not show the tools now in the spindle "
+-                             "and in pocket %d",
+-                             tooltable_filename ? tooltable_filename : "(none)",
+-                             tdata.pocketno);
+-            retval = -1;
+-        }
++        loaded = tools->load(toolno, error);
+     } else if(where == ToolTable::SPINDLE) {
+         // on non-random tool-changers tool 0 is "unload the tool from the
+         // spindle"
+-        tools->load(toolno);
++        loaded = tools->load(toolno, error);
+         tdata = tools->spindle();
+         if (tooldata_db_notify(SPINDLE_UNLOAD,0,0,tdata)) { UNEXPECTED_MSG; }
+     } else {
+         // just copy the desired tool to the spindle
+-        tools->load(toolno);
++        loaded = tools->load(toolno, error);
+         // notify tool in spindle:
+         CANON_TOOL_TABLE temp = tools->spindle();
+         if (tooldata_db_notify(SPINDLE_LOAD,temp.toolno,0,temp)) { UNEXPECTED_MSG; }
+     }
++    if (loaded == ToolTable::Result::NOT_STORED) {
++        emcOperatorError("T%d is loaded, but the tool database did not "
++                         "record it: %s", toolno, error.c_str());
++        retval = -1;
++    }
+     tools_changed();
+     return retval;
+ } // load_tool()
+@@ -397,7 +399,22 @@ void Task::reload_tool_number(int toolno) {
+ 
+ int Task::emcIoInit()//EMC_TOOL_INIT
+ {
+-    tools->read(tooltable_filename, emcioStatus.tool.toolInSpindle);
++    if (unsupported_db_program) {
++        rcs_print_error("[EMCIO]DB_PROGRAM is not supported; tools are "
++                        "kept in [EMCIO]TOOL_DATABASE\n");
++        return -1;
++    }
++    if (random_toolchanger) {
++        rcs_print_error("[EMCIO]RANDOM_TOOLCHANGER is not supported; "
++                        "remove it or set it to 0\n");
++        return -1;
++    }
++    if (database) {
++        open_tool_database();
++    } else if (0 != tools->read(tooltable_filename,
++                                emcioStatus.tool.toolInSpindle)) {
++        rcs_print_error("can't load tool table.\n");
++    }
+     reload_tool_number(emcioStatus.tool.toolInSpindle);
+     tools_changed();
+ 
+@@ -595,8 +612,34 @@ int Task::emcToolUnload()//EMC_TOOL_UNLOAD_TYPE
+     return 0;
+ }
+ 
++// With a tool database: read it again, or, if it did not open, try again as
++// at startup, which imports the tool table file if there is no database yet.
++// A file to load is refused: tools are only ever imported once.
+ int Task::emcToolLoadToolTable(const char *file)//EMC_TOOL_LOAD_TOOL_TABLE_TYPE
+ {
++    if (database) {
++        if (strlen(file)) {
++            emcOperatorError("can't load tool table %s: tools are kept in "
++                             "tool database %s; load the tool table without "
++                             "a file to read it again", file,
++                             tool_database_filename);
++            return -1;
++        }
++        int retval = 0;
++        std::string error;
++        if (!database->is_open()) {
++            retval = open_tool_database();
++        } else if (!database->reload(*tools, emcioStatus.tool.toolInSpindle,
++                                     error)) {
++            emcOperatorError("can't read tool database %s: %s; the table in "
++                             "use is kept", tool_database_filename,
++                             error.c_str());
++            retval = -1;
++        }
++        reload_tool_number(emcioStatus.tool.toolInSpindle);
++        tools_changed();
++        return retval;
++    }
+     if(!strlen(file)) file = tooltable_filename;//use filename from ini if none is provided
+     tools->read(file, emcioStatus.tool.toolInSpindle);
+     reload_tool_number(emcioStatus.tool.toolInSpindle);
+@@ -617,26 +660,22 @@ int Task::emcToolSetOffset(int toolno, const EmcPose& offset,
+     // A non-random changer keeps the loaded tool's data in the spindle's
+     // entry too, which is what is in effect. Tool 0 there is no tool.
+     CANON_TOOL_TABLE tdata;
+-    const CANON_TOOL_TABLE previous = tools->get_tool(toolno);
+-    if (!tools->set_offset(toolno, emcioStatus.tool.toolInSpindle, offset,
+-                           wear_offset, diameter, frontangle, backangle,
+-                           orientation, &tdata)) {
++    std::string error;
++    switch (tools->set_offset(toolno, emcioStatus.tool.toolInSpindle, offset,
++                              wear_offset, diameter, frontangle, backangle,
++                              orientation, error, &tdata)) {
++    case ToolTable::Result::DONE:
++        break;
++    case ToolTable::Result::NOT_FOUND:
+         emcOperatorError(gettext("Tool %d not in the tool table"), toolno);
+         return -1;
+-    }
+-    tools_changed();
+-
+-    if (0 != tools->write(tooltable_filename)) {
+-        // what could not be stored is not kept: the table in memory goes
+-        // back to what the file still has
+-        tools->set_offset(toolno, emcioStatus.tool.toolInSpindle,
+-                          previous.offset, previous.wear_offset,
+-                          previous.diameter, previous.frontangle,
+-                          previous.backangle, previous.orientation);
+-        tools_changed();
+-        emcOperatorError("tool %d: offsets not stored, tool table unchanged", toolno);
++    case ToolTable::Result::NOT_STORED:
++        // what could not be stored is not kept
++        emcOperatorError("tool %d: offsets not stored, tool table unchanged: %s",
++                         toolno, error.c_str());
+         return -1;
+     }
++    tools_changed();
+ 
+     if (db_mode == tooldb_t::DB_ACTIVE) {
+         // the tool table file has no tool table entries in db mode,
+diff --git a/src/emc/task/taskclass.hh b/src/emc/task/taskclass.hh
+index 8aca406..7a2f1d1 100644
+--- a/src/emc/task/taskclass.hh
++++ b/src/emc/task/taskclass.hh
+@@ -23,6 +23,7 @@
+ #include <hal.h>
+ #include "tooldata/tooldata.hh"
+ #include "tooldata/tooltable.hh"
++#include "tooldata/tooltable_database.hh"
+ 
+ #define UNEXPECTED_MSG fprintf(stderr,"UNEXPECTED %s %d\n",__FILE__,__LINE__);
+ 
+@@ -89,7 +90,8 @@ public:
+     int comp_id;
+     const char *ini_filename;
+     const char *tooltable_filename {};
+-    char db_program[LINELEN] {};
++    const char *tool_database_filename {};
++    bool unsupported_db_program {false};
+     tooldb_t db_mode {tooldb_t::DB_NOTUSED};
+     int tool_status;
+     int prep_tool {-1};     // tool number being prepared, -1 none
+@@ -97,6 +99,9 @@ public:
+     void set_prepped(int toolno);
+     // The tool table. Other processes read the copy it exports.
+     ToolTable *tools {nullptr};
++    // Where it is kept, with [EMCIO]TOOL_DATABASE.
++    ToolTableDatabase *database {nullptr};
++    int open_tool_database();
+     void tools_changed();
+ };
+ 
+diff --git a/src/emc/tooldata/Submakefile b/src/emc/tooldata/Submakefile
+index dc99cae..c940e07 100644
+--- a/src/emc/tooldata/Submakefile
++++ b/src/emc/tooldata/Submakefile
+@@ -44,8 +44,10 @@ TOOL_WATCH_SRCS = emc/tooldata/tool_watch.cc
+ 	@$(CXX) $(CXXFLAGS) -o $@ $^ $(LDFLAGS) ../lib/liblinuxcnc.a ../lib/libnml.so.0
+ 
+ # Tool data storage (tool_database.cc, added from linuxcnc-ctrl after the
+-# patch series); linked by its users together with $(SQLITE3_LIBS).
+-TOOL_DATABASE_SRCS := emc/tooldata/tool_database.cc
++# patch series) and the tool table kept in it; linked by its users together
++# with $(SQLITE3_LIBS).
++TOOL_DATABASE_SRCS := emc/tooldata/tool_database.cc \
++	emc/tooldata/tooltable_database.cc
+ USERSRCS += $(TOOL_DATABASE_SRCS)
+ $(call TOOBJSDEPS, $(TOOL_DATABASE_SRCS)) : EXTRAFLAGS=$(SQLITE3_CFLAGS)
+ 
+diff --git a/src/emc/tooldata/tooltable.cc b/src/emc/tooldata/tooltable.cc
+index f525399..a7629ba 100644
+--- a/src/emc/tooldata/tooltable.cc
++++ b/src/emc/tooldata/tooltable.cc
+@@ -1,7 +1,7 @@
+ /*
+ ** The tool table, as task keeps it. See tooltable.hh.
+ **
+-** Reading and writing the tool table file incorporates work from
++** Reading the tool table file incorporates work from
+ ** tooldata_common.cc, Copyright 2021 Dewey Garrett <dgarrett@panix.com>.
+ **
+ ** This program is free software; you can redistribute it and/or modify
+@@ -22,11 +22,6 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
+-#include <fcntl.h>
+-#include <limits.h>
+-#include <stdlib.h>
+-#include <unistd.h>
+-#include <sys/stat.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <utility>
+@@ -61,8 +56,9 @@ static bool same_entry(const CANON_TOOL_TABLE &a, const CANON_TOOL_TABLE &b)
+         && strncmp(a.comment, b.comment, CANON_TOOL_COMMENT_SIZE) == 0;
+ }
+ 
+-ToolTable::ToolTable(bool random_toolchanger)
+-    : random(random_toolchanger), spindle_entry(tooldata_entry_init())
++ToolTable::ToolTable(bool random_toolchanger, bool exported)
++    : random(random_toolchanger), exported_table(exported),
++      spindle_entry(tooldata_entry_init())
+ {
+     if (!random) {
+         spindle_entry.pocketno = 0;
+@@ -118,21 +114,22 @@ CANON_TOOL_TABLE ToolTable::spindle() const
+     return tooldata_entry_init();
+ }
+ 
+-bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
++ToolTable::Result ToolTable::set_offset(int toolno, int loaded_toolno,
++                           const EmcPose &offset,
+                            const EmcPose &wear_offset,
+                            double diameter, double frontangle,
+                            double backangle, int orientation,
+-                           CANON_TOOL_TABLE *entry)
++                           std::string &error, CANON_TOOL_TABLE *entry)
+ {
+     // Tool 0 on a non-random changer is no tool. It is found in the spindle,
+     // whose entry is the loaded tool's copy and is not set on its own.
+-    if (!random && toolno == 0) return false;
++    if (!random && toolno == 0) return Result::NOT_FOUND;
+ 
+     auto it = tools.find(toolno);
+-    if (it == tools.end()) return false;
++    if (it == tools.end()) return Result::NOT_FOUND;
+ 
+     // a value that is NaN (orientation: negative) was not given
+-    CANON_TOOL_TABLE &tdata = it->second;
++    CANON_TOOL_TABLE tdata = it->second;
+     const std::pair<double *, double> values[] = {
+         {&tdata.offset.tran.x, offset.tran.x},
+         {&tdata.offset.tran.y, offset.tran.y},
+@@ -160,6 +157,11 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+         if (!std::isnan(value.second)) *value.first = value.second;
+     }
+     if (orientation >= 0) tdata.orientation = orientation;
++
++    ToolTableStore::Change change;
++    change.put.push_back(tdata);
++    if (!commit(change, error)) return Result::NOT_STORED;
++    it->second = tdata;
+     if (entry) *entry = tdata;
+ 
+     // the copy in the spindle is what is in effect
+@@ -173,14 +175,30 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+         spindle_entry.orientation = tdata.orientation;
+     }
+     publish();
+-    return true;
++    return Result::DONE;
+ }
+ 
+-bool ToolTable::load(int toolno)
++ToolTable::Result ToolTable::load(int toolno, std::string &error)
+ {
+     CANON_TOOL_TABLE tdata;
+     Where where = locate(toolno, &tdata);
+-    if (where == NOT_FOUND) return false;
++    if (where == NOT_FOUND) return Result::NOT_FOUND;
++
++    ToolTableStore::Change change;
++    change.loaded_toolno = where == SPINDLE && !random ? 0 : toolno;
++    if (random && where == POCKET) {
++        // the swap: the tool in the spindle goes where the new tool was
++        auto in_spindle = find_pocket(0);
++        if (in_spindle != tools.end()) {
++            CANON_TOOL_TABLE out = in_spindle->second;
++            out.pocketno = tdata.pocketno;
++            change.put.push_back(out);
++        }
++        CANON_TOOL_TABLE in = tdata;
++        in.pocketno = 0;
++        change.put.push_back(in);
++    }
++    const bool stored = commit(change, error);
+ 
+     if (!random) {
+         if (where == SPINDLE) {
+@@ -201,7 +219,7 @@ bool ToolTable::load(int toolno)
+         tools[toolno].pocketno = 0;
+     }
+     publish();
+-    return true;
++    return stored ? Result::DONE : Result::NOT_STORED;
+ }
+ 
+ bool ToolTable::reload(int toolno)
+@@ -221,8 +239,36 @@ void ToolTable::clear()
+     spindle_entry = tooldata_entry_init();
+ }
+ 
+-// A skipped line that the next write() drops from the file: to stderr, and
+-// kept for the operator.
++bool ToolTable::commit(const ToolTableStore::Change &change, std::string &error)
++{
++    return !store || store->commit(change, error);
++}
++
++// Add `entry`, or replace the entry of its tool number.
++void ToolTable::put(const CANON_TOOL_TABLE &entry)
++{
++    if (!tools.count(entry.toolno)) order.push_back(entry.toolno);
++    tools[entry.toolno] = entry;
++}
++
++void ToolTable::replace(const std::vector<CANON_TOOL_TABLE> &entries,
++                        int loaded_toolno)
++{
++    clear();
++    for (const CANON_TOOL_TABLE &entry : entries) put(entry);
++    auto it = tools.find(loaded_toolno);
++    if (!random && it != tools.end()) spindle_entry = it->second;
++    publish();
++}
++
++std::vector<CANON_TOOL_TABLE> ToolTable::entries() const
++{
++    std::vector<CANON_TOOL_TABLE> list;
++    for (int toolno : order) list.push_back(tools.at(toolno));
++    return list;
++}
++
++// A line read() skipped: to stderr, and kept for the operator.
+ void ToolTable::warn(const char *fmt, ...)
+ {
+     char msg[2 * CANON_TOOL_ENTRY_LEN];
+@@ -230,14 +276,15 @@ void ToolTable::warn(const char *fmt, ...)
+     va_start(ap, fmt);
+     vsnprintf(msg, sizeof(msg), fmt, ap);
+     va_end(ap);
++    whole = false;
+     fprintf(stderr, "WARNING: %s", msg);
+     std::string text(msg);
+     text.erase(text.find_last_not_of("\r\n") + 1);
+     warnings.push_back(text);
+ }
+ 
+-// Take one line of a tool table; false if it is not understood. `source` is
+-// the tool table file, NULL for a line of the tool database program.
++// Take one line of tool table file `source`; false if it is not
++// understood.
+ bool ToolTable::add_line(const char *line, const char *source)
+ {
+     CANON_TOOL_TABLE tdata;
+@@ -245,13 +292,12 @@ bool ToolTable::add_line(const char *line, const char *source)
+     int parsed = tooldata_parse_line(line, &tdata, &has_pocket);
+     if (parsed == 0) return true;
+     if (parsed < 0) {
+-        if (source) {
+-            printf("File: %s Unrecognized line skipped:\n    %s", source, line);
+-        }
++        printf("File: %s Unrecognized line skipped:\n    %s", source, line);
++        whole = false;
+         return false;
+     }
+ 
+-    const char *from = source ? source : "tool database";
++    const char *from = source;
+     if (tdata.toolno < 0) {
+         warn("%s: line without a tool number skipped:\n    %s", from, line);
+         return true;
+@@ -290,39 +336,17 @@ bool ToolTable::add_line(const char *line, const char *source)
+     return true;
+ }
+ 
+-void ToolTable::db_reset(void *table)
+-{
+-    static_cast<ToolTable *>(table)->clear();
+-}
+-
+-int ToolTable::db_line(const char *line, void *table)
+-{
+-    return static_cast<ToolTable *>(table)->add_line(line, NULL) ? 0 : -1;
+-}
+-
+-int ToolTable::read_lines(const char *filename, int loaded_toolno)
++int ToolTable::read(const char *filename, int loaded_toolno)
+ {
+-    if (db_active) {
+-        if (tooldata_db_getall(db_reset, db_line, this)) {
+-            fprintf(stderr,
+-              "\ntooldata_load: Failed to load tooldata from database\n\n");
+-            db_active = false;
+-            return -1;
+-        }
+-        // update the single-entry tbl file (typ: db_spindle.tbl)
+-        write(NULL);
+-        return 0;
+-    }
+-
++    whole = true;
+     if (!filename) return -1;
+ 
+     clear();
+-    refused_lines = false;
+-
+     FILE *fp = fopen(filename, "r");
+     if (!fp) {
+         fprintf(stderr, "%s, %d: Failed to open tool table file '%s': %s\n",
+                 __FILE__, __LINE__, filename, strerror(errno));
++        publish();
+         return -1;
+     }
+ 
+@@ -331,8 +355,7 @@ int ToolTable::read_lines(const char *filename, int loaded_toolno)
+     int got;
+     while ((got = tooldata_read_line(fp, line, &lineno)) != 0) {
+         if (got < 0) {
+-            // the tool is not in the table, and its line stays in the file
+-            refused_lines = true;
++            // the tool is not in the table
+             int toolno = -1;
+             bool loaded = sscanf(line, " %*1[Tt]%d", &toolno) == 1
+                 && toolno == loaded_toolno && (random || toolno > 0);
+@@ -342,128 +365,18 @@ int ToolTable::read_lines(const char *filename, int loaded_toolno)
+                          " (tool %d, the loaded tool: it has no offsets now)",
+                          toolno);
+             }
+-            warn("%s line %d: tool line longer than %d characters refused%s. "
+-                 "The tool table is not saved until the line is shortened "
+-                 "and the table reloaded.\n", filename, lineno,
+-                 CANON_TOOL_LINE_MAX, whose);
++            warn("%s line %d: tool line longer than %d characters refused%s.\n",
++                 filename, lineno, CANON_TOOL_LINE_MAX, whose);
+             continue;
+         }
+         add_line(line, filename);
+     }
+     fclose(fp);
+-    return 0;
+-}
+-
+-int ToolTable::read(const char *filename, int loaded_toolno)
+-{
+-    int retval = read_lines(filename, loaded_toolno);
+     // exported once, with the spindle's entry in it: a reader never sees
+     // the spindle empty while the table is reloaded
+     auto it = tools.find(loaded_toolno);
+     if (!random && it != tools.end()) spindle_entry = it->second;
+     publish();
+-    return retval;
+-}
+-
+-int ToolTable::write(const char *filename) const
+-{
+-    if (db_active) {
+-        if (!random) return 0;
+-        filename = DB_SPINDLE_SAVE; // one entry tbl
+-    } else if (!filename) {
+-        // happens without ini entry [EMCIO]TOOL_TABLE
+-        fprintf(stderr, "%s: No filename. Are you missing INI-entry [EMCIO]TOOL_TABLE?\n",
+-                __PRETTY_FUNCTION__);
+-        return -1;
+-    } else if (refused_lines) {
+-        fprintf(stderr, "%s: not saved: lines refused when it was read would "
+-                "be lost; shorten them and reload the tool table\n", filename);
+-        return -1;
+-    }
+-
+-    // as they were read; a random changer's tools by pocket
+-    std::vector<CANON_TOOL_TABLE> lines;
+-    if (db_active) {
+-        lines.push_back(spindle());
+-    } else {
+-        for (int toolno : order) lines.push_back(tools.at(toolno));
+-        if (random) {
+-            std::stable_sort(lines.begin(), lines.end(),
+-                [](const CANON_TOOL_TABLE &a, const CANON_TOOL_TABLE &b) {
+-                    return a.pocketno < b.pocketno;
+-                });
+-        }
+-    }
+-    // every line first: a tool whose line is too long leaves the file as it
+-    // was, rather than written without that tool
+-    std::string table;
+-    for (const CANON_TOOL_TABLE &tdata : lines) {
+-        if (tdata.toolno == -1) continue;
+-        char theline[CANON_TOOL_ENTRY_LEN] = {0};
+-        if (tooldata_format_toolline(tdata.pocketno,
+-                                     1, // ignore_zero_values
+-                                     tdata, theline)) {
+-            return -1;
+-        }
+-        table += theline;
+-    }
+-
+-    return replace_file(filename, table);
+-}
+-
+-// Replace file `filename` with `contents`: written to a temporary file in
+-// the same directory, synced, then renamed over it, so a failure at any step
+-// leaves the file as it was. A symbolic link keeps pointing to the file it
+-// names, which is the one replaced, and the file keeps its mode.
+-int ToolTable::replace_file(const char *filename, const std::string &contents)
+-{
+-    char resolved[PATH_MAX];
+-    // a file that does not exist yet is created where it is named
+-    std::string target = realpath(filename, resolved) ? resolved : filename;
+-    const size_t slash = target.rfind('/');
+-    const std::string dir = slash == std::string::npos ? "." :
+-                            slash == 0 ? "/" : target.substr(0, slash);
+-    std::string temp = target + ".XXXXXX";
+-
+-    int fd = mkstemp(&temp[0]);
+-    if (fd < 0) {
+-        fprintf(stderr, "%s, %d: Failed to create a file next to tool table file '%s': %s\n",
+-                __FILE__, __LINE__, filename, strerror(errno));
+-        return -1;
+-    }
+-    struct stat st;
+-    mode_t mode = 0644;
+-    if (stat(target.c_str(), &st) == 0) mode = st.st_mode & 07777;
+-
+-    bool ok = fchmod(fd, mode) == 0;
+-    const char *data = contents.data();
+-    size_t left = contents.size();
+-    while (ok && left > 0) {
+-        ssize_t n = ::write(fd, data, left);
+-        if (n < 0 && errno == EINTR) continue;
+-        if (n <= 0) { ok = false; break; }
+-        data += n;
+-        left -= (size_t)n;
+-    }
+-    ok = ok && fsync(fd) == 0;
+-    int saved_errno = errno;
+-    if (close(fd) != 0 && ok) { ok = false; saved_errno = errno; }
+-    if (ok && rename(temp.c_str(), target.c_str()) != 0) {
+-        ok = false;
+-        saved_errno = errno;
+-    }
+-    if (!ok) {
+-        unlink(temp.c_str());
+-        fprintf(stderr, "%s, %d: Failed to write tool table file '%s': %s\n",
+-                __FILE__, __LINE__, filename, strerror(saved_errno));
+-        return -1;
+-    }
+-    // the rename itself survives a power loss once the directory is synced
+-    int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
+-    if (dirfd >= 0) {
+-        (void)fsync(dirfd);
+-        close(dirfd);
+-    }
+     return 0;
+ }
+ 
+@@ -471,6 +384,7 @@ int ToolTable::replace_file(const char *filename, const std::string &contents)
+ // reader sees the table before or after a change and nothing in between.
+ void ToolTable::publish()
+ {
++    if (!exported_table) return;
+     const CANON_TOOL_TABLE empty = tooldata_entry_init();
+     std::vector<CANON_TOOL_TABLE> want;
+     if (!random) {
+diff --git a/src/emc/tooldata/tooltable.hh b/src/emc/tooldata/tooltable.hh
+index 758167b..14da8e6 100644
+--- a/src/emc/tooldata/tooltable.hh
++++ b/src/emc/tooldata/tooltable.hh
+@@ -23,6 +23,24 @@
+ #include <vector>
+ #include "tooldata.hh"
+ 
++/*
++** Where a ToolTable keeps its tools while task is not running. A change is
++** committed here before the table takes it.
++*/
++class ToolTableStore {
++public:
++    // One transaction.
++    struct Change {
++        // entries to add, or to replace the entry of the same tool number
++        std::vector<CANON_TOOL_TABLE> put;
++        // the tool in the spindle, 0 for none; -1 leaves it as it is
++        int loaded_toolno {-1};
++    };
++    virtual ~ToolTableStore() = default;
++    // All or nothing: false, with `error` saying why, if nothing was stored.
++    virtual bool commit(const Change &change, std::string &error) = 0;
++};
++
+ /*
+ ** The tools of a machine, looked up by tool number. Task owns the one
+ ** instance; nothing else writes it.
+@@ -37,15 +55,22 @@
+ ** tool it loads. A tool's pocket number says where it is, and pocket 0 is
+ ** the spindle. A pocket holds one tool.
+ **
++** With a store, every change is committed to it first and taken only once
++** it is stored; without one, changes last until task stops.
++**
+ ** Every change is exported to the tooldata storage (the tool mmap), which
+ ** is what other processes read. The export is laid out by index, as that
+ ** storage always was: the spindle's entry at 0, then a non-random changer's
+-** tools in the order the tool table file has them, or a random changer's
+-** tools at their pocket number. Nothing is read back from it.
++** tools in the order they were read, or a random changer's tools at their
++** pocket number. Nothing is read back from it.
+ */
+ class ToolTable {
+ public:
+-    explicit ToolTable(bool random_toolchanger);
++    // A table that is not `exported` only reads a tool table file.
++    explicit ToolTable(bool random_toolchanger, bool exported = true);
++
++    // The store changes are committed to; none by default.
++    void set_store(ToolTableStore *table_store) { store = table_store; }
+ 
+     enum Where {
+         NOT_FOUND,
+@@ -63,58 +88,62 @@ public:
+     // The spindle's entry: the loaded tool's data, toolno 0 or -1 for none.
+     CANON_TOOL_TABLE spindle() const;
+ 
++    enum class Result {
++        DONE,
++        NOT_FOUND,  // the tool is not in the table
++        NOT_STORED,     // the store refused the change; `error` says why
++    };
++
+     // Set the data of tool `toolno`, its geometry and wear offsets and its
+     // shape, also of its copy in the spindle if `loaded_toolno` says it is
+     // the loaded tool. A value that is NaN (an orientation that is
+-    // negative) is left as it is. False if it is not in the table. `entry`
+-    // gets the changed entry.
+-    bool set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+-                    const EmcPose &wear_offset, double diameter, double frontangle, double backangle,
+-                    int orientation, CANON_TOOL_TABLE *entry = nullptr);
++    // negative) is left as it is. Unless DONE the table is unchanged.
++    // `entry` gets the changed entry.
++    Result set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
++                      const EmcPose &wear_offset, double diameter, double frontangle, double backangle,
++                      int orientation, std::string &error,
++                      CANON_TOOL_TABLE *entry = nullptr);
+ 
+     // Put tool `toolno` into the spindle. On a non-random changer tool 0
+-    // empties it. False if the tool is not in the table.
+-    bool load(int toolno);
++    // empties it. The spindle holds it whatever the store does, so the
++    // table takes it also when NOT_STORED.
++    Result load(int toolno, std::string &error);
+ 
+     // Non-random changer: make the spindle's entry a copy of tool
+     // `toolno`'s again, after the table was read. False if the tool is not
+     // in the table; the spindle's entry is left as reading left it.
+     bool reload(int toolno);
+ 
+-    // Read the table from the tool table file, or from the tool database
+-    // program if one is in use. A non-random changer's spindle gets the
+-    // entry of tool `loaded_toolno` again, if it is in the table. Returns 0
+-    // if it was read. A line longer than CANON_TOOL_LINE_MAX characters is
+-    // refused: its tool is not read.
++    // Read the table from tool table file `filename`, which is never
++    // written; for a table without a store. A non-random changer's spindle
++    // gets the entry of tool `loaded_toolno` again, if it is in the table.
++    // Returns 0 if it was read. A line longer than CANON_TOOL_LINE_MAX
++    // characters is refused: its tool is not read.
+     int read(const char *filename, int loaded_toolno);
+-    // Write the tool table file, the tools in the order they were read in,
+-    // a random changer's in the order of their pockets.
+-    // With a tool database program only a random
+-    // changer writes one, DB_SPINDLE_SAVE with the spindle's entry.
+-    // Returns -1, leaving the file as it is, if a tool's line would be
+-    // longer than CANON_TOOL_LINE_MAX characters, or if the file read last
+-    // had a line refused: writing would lose that line. The file is replaced
+-    // whole (a temporary file renamed over it), so a write that fails leaves
+-    // it as it was; a symbolic link to it is kept.
+-    int write(const char *filename) const;
+-
+-    void use_db(bool active) { db_active = active; }
++    // False if the last read() left out a line it could not take.
++    bool read_whole() const { return whole; }
++
++    // The table becomes `entries`, read from the store, which is not
++    // written. The spindle's entry is as for read().
++    void replace(const std::vector<CANON_TOOL_TABLE> &entries, int loaded_toolno);
++
++    // The entries in the order they were read or added.
++    std::vector<CANON_TOOL_TABLE> entries() const;
+ 
+     // Counts the changes to the table.
+     int serial() const { return table_serial; }
+ 
+-    // What read() skipped, for the operator: lines the next write() drops
+-    // from the file, and lines refused as too long, which stop it writing.
+-    // Taking them empties the list.
++    // What read() skipped, for the operator. Taking them empties the list.
+     std::vector<std::string> take_warnings() { return std::move(warnings); }
+ 
+ private:
+     bool random;
+-    bool db_active {false};
++    bool exported_table;
++    ToolTableStore *store {nullptr};
+     std::map<int, CANON_TOOL_TABLE> tools; // by tool number
+     std::vector<int> order; // the tool numbers, in the order they were read
+     std::vector<std::string> warnings;
+-    bool refused_lines {false};
++    bool whole {true};
+     // a non-random changer's spindle entry; a random changer's is the tool
+     // in pocket 0
+     CANON_TOOL_TABLE spindle_entry;
+@@ -122,12 +151,10 @@ private:
+     int table_serial {0};
+ 
+     void clear();
+-    int read_lines(const char *filename, int loaded_toolno);
+-    static int replace_file(const char *filename, const std::string &contents);
++    bool commit(const ToolTableStore::Change &change, std::string &error);
++    void put(const CANON_TOOL_TABLE &entry);
+     bool add_line(const char *line, const char *source);
+     void warn(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+-    static void db_reset(void *table);
+-    static int db_line(const char *line, void *table);
+     std::map<int, CANON_TOOL_TABLE>::iterator find_pocket(int pocketno);
+     void publish();
+ };
+diff --git a/src/emc/tooldata/tooltable_database.cc b/src/emc/tooldata/tooltable_database.cc
+new file mode 100644
+index 0000000..8d97133
+--- /dev/null
++++ b/src/emc/tooldata/tooltable_database.cc
+@@ -0,0 +1,197 @@
++/*
++** The tool table kept in the tool database. See tooltable_database.hh.
++**
++** This program is free software; you can redistribute it and/or modify
++** it under the terms of the GNU General Public License as published by
++** the Free Software Foundation; either version 2 of the License, or
++** (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software
++** Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++*/
++#include <string.h>
++#include <rtapi_string.h>
++#include "tooltable_database.hh"
++
++static void axes_from_pose(const EmcPose &pose, ToolDatabaseAxes &axes)
++{
++    axes = {pose.tran.x, pose.tran.y, pose.tran.z, pose.a, pose.b, pose.c,
++            pose.u, pose.v, pose.w};
++}
++
++static void pose_from_axes(const ToolDatabaseAxes &axes, EmcPose &pose)
++{
++    pose.tran.x = axes.x;
++    pose.tran.y = axes.y;
++    pose.tran.z = axes.z;
++    pose.a = axes.a;
++    pose.b = axes.b;
++    pose.c = axes.c;
++    pose.u = axes.u;
++    pose.v = axes.v;
++    pose.w = axes.w;
++}
++
++CANON_TOOL_TABLE tooltable_entry_from_database(const ToolDatabaseTool &tool)
++{
++    CANON_TOOL_TABLE entry = tooldata_entry_init();
++    entry.toolno = tool.tool_no;
++    entry.pocketno = tool.pocket_no;
++    pose_from_axes(tool.offset, entry.offset);
++    pose_from_axes(tool.wear, entry.wear_offset);
++    entry.diameter = tool.diameter;
++    entry.frontangle = tool.front_angle;
++    entry.backangle = tool.back_angle;
++    entry.orientation = tool.orientation;
++    rtapi_strlcpy(entry.comment, tool.comment.c_str(), sizeof(entry.comment));
++    return entry;
++}
++
++ToolDatabaseTool tooltable_entry_to_database(const CANON_TOOL_TABLE &entry)
++{
++    ToolDatabaseTool tool;
++    tool.tool_no = entry.toolno;
++    tool.pocket_no = entry.pocketno > 0 ? entry.pocketno : 0;
++    axes_from_pose(entry.offset, tool.offset);
++    axes_from_pose(entry.wear_offset, tool.wear);
++    tool.diameter = entry.diameter;
++    tool.front_angle = entry.frontangle;
++    tool.back_angle = entry.backangle;
++    tool.orientation = entry.orientation;
++    tool.comment.assign(entry.comment,
++                        strnlen(entry.comment, sizeof(entry.comment) - 1));
++    return tool;
++}
++
++ToolTableDatabase::Opened ToolTableDatabase::open(
++    const char *path, const char *import_from, ToolTable &table,
++    int loaded_toolno, std::vector<std::string> &messages)
++{
++    db.close();
++    std::string message;
++    Opened opened = Opened::OPENED;
++    switch (db.open(path, message)) {
++    case ToolDatabase::OpenResult::OPENED:
++        break;
++    case ToolDatabase::OpenResult::FALLBACK:
++    case ToolDatabase::OpenResult::RESTORED:
++        messages.push_back(message);
++        break;
++    case ToolDatabase::OpenResult::MISSING:
++        if (!import(path, import_from, messages)) {
++            table.replace({}, loaded_toolno);
++            return Opened::FAILED;
++        }
++        opened = Opened::CREATED;
++        break;
++    case ToolDatabase::OpenResult::REFUSED:
++        messages.push_back(message + "; no tools until it can be used");
++        table.replace({}, loaded_toolno);
++        return Opened::FAILED;
++    }
++    std::vector<CANON_TOOL_TABLE> entries;
++    std::string error;
++    if (!read(entries, error)) {
++        db.close();
++        messages.push_back("tool database " + std::string(path) +
++                           " cannot be read (" + error + "); no tools until it can");
++        table.replace({}, loaded_toolno);
++        return Opened::FAILED;
++    }
++    table.replace(entries, loaded_toolno);
++    return opened;
++}
++
++bool ToolTableDatabase::import(const char *path, const char *import_from,
++                               std::vector<std::string> &messages)
++{
++    const std::string database(path);
++    ToolDatabaseContents initial;
++    if (import_from) {
++        const std::string file(import_from);
++        ToolTable parsed(false, false);
++        if (parsed.read(import_from, -1) != 0) {
++            messages.push_back("tool database " + database + " not created: "
++                               "tool table " + file + " cannot be read; "
++                               "no tools until it is imported");
++            return false;
++        }
++        for (std::string &warning : parsed.take_warnings()) {
++            messages.push_back(std::move(warning));
++        }
++        if (!parsed.read_whole()) {
++            messages.push_back("tool database " + database + " not created: "
++                               "tool table " + file + " has lines that "
++                               "cannot be imported; no tools until they are "
++                               "corrected and the tool table is loaded");
++            return false;
++        }
++        size_t tool_zero = 0;
++        for (const CANON_TOOL_TABLE &entry : parsed.entries()) {
++            if (entry.toolno == 0) {
++                tool_zero++;
++                continue;
++            }
++            ToolDatabaseTool tool = tooltable_entry_to_database(entry);
++            tool.pocket_no = 0;
++            initial.tools.push_back(tool);
++        }
++        std::string error;
++        if (!db.create(database, initial, file, error)) {
++            messages.push_back("tool database " + database + " not created "
++                               "from tool table " + file + ": " + error +
++                               "; no tools until it is imported");
++            return false;
++        }
++        messages.push_back("tool table " + file + " imported into tool "
++                           "database " + database + ": " +
++                           std::to_string(initial.tools.size()) + " tools" +
++                           (tool_zero ? ", T0 left out" : "") +
++                           ", no pockets; the file is not used again");
++        return true;
++    }
++    std::string error;
++    if (!db.create(database, initial, "", error)) {
++        messages.push_back("tool database " + database + " not created: " +
++                           error + "; no tools until it is");
++        return false;
++    }
++    return true;
++}
++
++bool ToolTableDatabase::read(std::vector<CANON_TOOL_TABLE> &entries,
++                             std::string &error)
++{
++    ToolDatabaseContents contents;
++    if (!db.read(contents, error)) return false;
++    entries.clear();
++    for (const ToolDatabaseTool &tool : contents.tools) {
++        entries.push_back(tooltable_entry_from_database(tool));
++    }
++    return true;
++}
++
++bool ToolTableDatabase::reload(ToolTable &table, int loaded_toolno,
++                               std::string &error)
++{
++    std::vector<CANON_TOOL_TABLE> entries;
++    if (!read(entries, error)) return false;
++    table.replace(entries, loaded_toolno);
++    return true;
++}
++
++bool ToolTableDatabase::commit(const Change &change, std::string &error)
++{
++    ToolDatabaseWrite write;
++    for (const CANON_TOOL_TABLE &entry : change.put) {
++        write.put.push_back(tooltable_entry_to_database(entry));
++    }
++    if (change.loaded_toolno >= 0) write.loaded_tool = change.loaded_toolno;
++    return db.write(write, error);
++}
+diff --git a/src/emc/tooldata/tooltable_database.hh b/src/emc/tooldata/tooltable_database.hh
+new file mode 100644
+index 0000000..a89c89c
+--- /dev/null
++++ b/src/emc/tooldata/tooltable_database.hh
+@@ -0,0 +1,64 @@
++/*
++** The tool table kept in the tool database (tool_database.hh), for task.
++**
++** This program is free software; you can redistribute it and/or modify
++** it under the terms of the GNU General Public License as published by
++** the Free Software Foundation; either version 2 of the License, or
++** (at your option) any later version.
++**
++** This program is distributed in the hope that it will be useful,
++** but WITHOUT ANY WARRANTY; without even the implied warranty of
++** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++** GNU General Public License for more details.
++**
++** You should have received a copy of the GNU General Public License
++** along with this program; if not, write to the Free Software
++** Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++*/
++#ifndef TOOLTABLE_DATABASE_HH
++#define TOOLTABLE_DATABASE_HH
++
++#include <string>
++#include <vector>
++#include "tool_database.hh"
++#include "tooltable.hh"
++
++// A database row as a tool table entry, and back. A tool table entry has
++// no pocket below 0; the database has none below 1 (0 is no pocket).
++CANON_TOOL_TABLE tooltable_entry_from_database(const ToolDatabaseTool &tool);
++ToolDatabaseTool tooltable_entry_to_database(const CANON_TOOL_TABLE &entry);
++
++class ToolTableDatabase : public ToolTableStore {
++public:
++    enum class Opened {
++        OPENED,   // the database was there
++        CREATED,  // there was none: it was made from the tool table file
++        FAILED,   // it is not open; nothing is stored until it is
++    };
++
++    // Open the database at `path` and read it into `table`, a non-random
++    // changer's. Where there is no database, one is made from tool table
++    // file `import_from`, or empty if that is NULL, and the file is not
++    // read again. The import takes every line of the file or none, drops
++    // T0 and keeps no pocket numbers: an imported tool is off the machine.
++    // `messages` gets what the operator is told: why it failed, or a
++    // notice about the file in use. On FAILED `table` is empty.
++    Opened open(const char *path, const char *import_from, ToolTable &table,
++                int loaded_toolno, std::vector<std::string> &messages);
++    bool is_open() const { return db.is_open(); }
++
++    // Read the open database into `table` again; false, leaving `table`
++    // as it was, if it cannot be read.
++    bool reload(ToolTable &table, int loaded_toolno, std::string &error);
++
++    bool commit(const Change &change, std::string &error) override;
++
++private:
++    ToolDatabase db;
++
++    bool import(const char *path, const char *import_from,
++                std::vector<std::string> &messages);
++    bool read(std::vector<CANON_TOOL_TABLE> &entries, std::string &error);
++};
++
++#endif
+diff --git a/tests/abort/on_abort_command-crazy-move/test.ini b/tests/abort/on_abort_command-crazy-move/test.ini
+index 335986d..4af03f0 100644
+--- a/tests/abort/on_abort_command-crazy-move/test.ini
++++ b/tests/abort/on_abort_command-crazy-move/test.ini
+@@ -39,7 +39,7 @@ NO_FORCE_HOMING =       1
+ [EMCIO]
+ TOOL_TABLE = simpockets.tbl
+ TOOL_CHANGE_QUILL_UP = 1
+-RANDOM_TOOLCHANGER = 1
++RANDOM_TOOLCHANGER = 0
+ 
+ [AXIS_X]
+ HOME =                          0.000
+diff --git a/tests/abort/stop-button-crazy-move/test.ini b/tests/abort/stop-button-crazy-move/test.ini
+index d7502af..0543ba8 100644
+--- a/tests/abort/stop-button-crazy-move/test.ini
++++ b/tests/abort/stop-button-crazy-move/test.ini
+@@ -36,7 +36,7 @@ NO_FORCE_HOMING =       1
+ [EMCIO]
+ TOOL_TABLE = simpockets.tbl
+ TOOL_CHANGE_QUILL_UP = 1
+-RANDOM_TOOLCHANGER = 1
++RANDOM_TOOLCHANGER = 0
+ 
+ [AXIS_X]
+ HOME =                          0.000
+diff --git a/tests/io-startup/random/no-tool-in-P0/skip b/tests/io-startup/random/no-tool-in-P0/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/io-startup/random/no-tool-in-P0/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/io-startup/random/tool-in-P0/skip b/tests/io-startup/random/tool-in-P0/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/io-startup/random/tool-in-P0/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/motion/g0/motion-test.ini b/tests/motion/g0/motion-test.ini
+index 6100a97..0b9a0a3 100644
+--- a/tests/motion/g0/motion-test.ini
++++ b/tests/motion/g0/motion-test.ini
+@@ -54,7 +54,7 @@ NO_FORCE_HOMING = 1
+ # tool table file
+ TOOL_TABLE =    simpockets.tbl
+ TOOL_CHANGE_POSITION = 0 0 2
+-RANDOM_TOOLCHANGER = 1
++RANDOM_TOOLCHANGER = 0
+ 
+ [KINS]
+ KINEMATICS = trivkins
+diff --git a/tests/t0/random-with-t0/skip b/tests/t0/random-with-t0/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/t0/random-with-t0/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/t0/random-without-t0/skip b/tests/t0/random-without-t0/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/t0/random-without-t0/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/tool-info/pocket-numbers/nonrandom-table/expected b/tests/tool-info/pocket-numbers/nonrandom-table/expected
+index 36936d4..0b2fea9 100644
+--- a/tests/tool-info/pocket-numbers/nonrandom-table/expected
++++ b/tests/tool-info/pocket-numbers/nonrandom-table/expected
+@@ -9,13 +9,17 @@
+     file: T2 P10 Z+2.000000 ;
+ tool_offset(1, z=7, x=0.25)
+     tools: [-1, 10, 1, 2]
+-    file: T10  P3   Z+3.000000
+-    file: T1   P5   X+0.250000 Y+0.500000 Z+7.000000
+-    file: T2   P10  Z+2.000000
++    file: ; not in the order of the tool numbers, and tool 1 twice
++    file: T10 P3 Z+3.000000 ;
++    file: T1 P5 Y+0.500000 Z+1.000000 ;
++    file: T1 P6 Z+9.000000 ;
++    file: T2 P10 Z+2.000000 ;
+ G10 L1 P1 Z5, G43 H1
+     tool_offset.z=5.0000
+     tools: [-1, 10, 1, 2]
+-    file: T10  P3   Z+3.000000
+-    file: T1   P5   X+0.250000 Y+0.500000 Z+5.000000
+-    file: T2   P10  Z+2.000000
++    file: ; not in the order of the tool numbers, and tool 1 twice
++    file: T10 P3 Z+3.000000 ;
++    file: T1 P5 Y+0.500000 Z+1.000000 ;
++    file: T1 P6 Z+9.000000 ;
++    file: T2 P10 Z+2.000000 ;
+ === end
+diff --git a/tests/tool-info/pocket-numbers/random-builtin/skip b/tests/tool-info/pocket-numbers/random-builtin/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-builtin/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/tool-info/pocket-numbers/random-remap/skip b/tests/tool-info/pocket-numbers/random-remap/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/tool-info/pocket-numbers/random-remap/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/tool-info/random-no-startup-tool/skip b/tests/tool-info/random-no-startup-tool/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/tool-info/random-no-startup-tool/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/tool-info/random-with-startup-tool/skip b/tests/tool-info/random-with-startup-tool/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/tool-info/random-with-startup-tool/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/toolchanger/reload-tool/random/skip b/tests/toolchanger/reload-tool/random/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/toolchanger/reload-tool/random/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
+diff --git a/tests/toolchanger/toolno-pocket-differ/random/skip b/tests/toolchanger/toolno-pocket-differ/random/skip
+new file mode 100644
+index 0000000..1c6c44d
+--- /dev/null
++++ b/tests/toolchanger/toolno-pocket-differ/random/skip
+@@ -0,0 +1,2 @@
++Task refuses [EMCIO]RANDOM_TOOLCHANGER at IO initialization (linuxcnc-ctrl
++tool database), so random tool changer configurations do not start.
