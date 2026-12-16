@@ -1,7 +1,8 @@
 # Tool database design
 
 Status: in progress. The storage module is `native/tool-database/`, built
-into LinuxCNC by patch 0031; task keeps its tools in it from patch 0032.
+into LinuxCNC by patch 0031; task keeps its tools in it from patch 0032, and
+clients change them through `ApplyToolChanges` from patch 0033.
 A decision record; each patch specifies its own details.
 
 ## Problem
@@ -82,16 +83,35 @@ off-machine and old pocket values are discarded.
 
 **Whole-data access.** A consistent full read and an all-or-nothing apply of
 many changes, so a client can export and re-import in its own file format.
-Large writes reach task as a staged file named by a small NML command.
+
+**One client write interface.** Clients change tool data only through
+`ApplyToolChanges(expected_generation, changes[])`. Each change is a oneof;
+later kinds (pockets, magazines, renumbering, attributes) are new cases, not
+new RPCs. The server always stages the list in a file under
+`--tool-changes-directory` (written under a temporary name and renamed, removed
+once the command finishes) and sends `EMC_TOOL_APPLY_CHANGES` naming it. Task
+validates the whole list as `G10` would (impossible values only), commits it
+in one transaction and publishes once; any refusal applies nothing and names
+the change. The RPC answers with task's result.
+
+**Generation.** Optimistic concurrency uses upstream's
+`EMC_TOOL_STAT::toolTableSerial`, published as `tool_table_generation`: task
+increments it whenever the exported table changes, from any path, and the
+server reads it before the table, so a client never sees a table older than
+its generation. A stale generation is refused by the server (`ABORTED`) and
+again by task. The serial restarts with task; clients read status again after
+a restart.
 
 ## gRPC additions
 
+- `ApplyToolChanges` with `put_tool` and `delete_tool` (0033); `SetTool` and
+  `DeleteTool` are removed. Status: `tool_table_generation`.
 - Messages: `Magazine`, `Pocket`, `PocketRef`, `ToolLocation`, `Attributes`.
 - `ToolEntry`: magazine, extents, location, attributes revision.
-- Status: magazines (one delta unit), tool data generation.
-- Commands: `set_magazine`, `delete_magazine`, `set_pocket`, `renumber_tool`.
-  `SetTool` and `DeleteTool` are unchanged.
-- `ToolDataService`: `Read`, `Apply`, `GetAttributes`, `SetAttributes`.
+- Status: magazines (one delta unit).
+- `ToolChange` cases: `set_magazine`, `delete_magazine`, `set_pocket`,
+  `renumber_tool`, attributes.
+- A consistent whole-data read.
 
 ## Patch order
 
@@ -103,16 +123,16 @@ database.
 1. Rework 0007 (wear): drop its table-file writing code, with step 3.
 2. New: storage module and version rules (0031, in 0012's former place).
 3. Persist through the database, import, refuse `RANDOM_TOOLCHANGER`,
-   README scope (0032). Tool update and delete commands wait for the
-   client write interface.
-4. Loaded-tool restore setting.
-5. Magazine model, schema version 2.
-6. Magazine status and commands on the wire.
-7. Turret.
-8. Fixed-pocket carousel.
-9. Whole-data read and apply.
-10. Attributes, schema version 3.
-11. Random magazines (later).
+   README scope (0032).
+4. Client write interface: `ApplyToolChanges`, put and delete (0033).
+5. Loaded-tool restore setting.
+6. Magazine model, schema version 2.
+7. Magazine status and changes on the wire.
+8. Turret.
+9. Fixed-pocket carousel.
+10. Whole-data read.
+11. Attributes, schema version 3.
+12. Random magazines (later).
 
 ## Open questions
 

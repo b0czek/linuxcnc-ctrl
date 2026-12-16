@@ -354,6 +354,9 @@ message LinuxCNCStat {
   IoStat io = 5;
   int32 debug = 6;
   repeated ToolEntry tool_table = 7;
+  // Changes whenever tool_table does, from any source. ApplyToolChanges
+  // takes the value the client's edits were made against.
+  int64 tool_table_generation = 8;
 }
 
 // Status deltas are typed and indexed. There is deliberately no property
@@ -470,8 +473,10 @@ message IoStatDelta {
   optional bool estop = 3;
 }
 
+// The whole table and its generation, sent when either changed.
 message ToolTableDelta {
   repeated ToolEntry tools = 1;
+  int64 generation = 2;
 }
 
 message LinuxCNCStatDelta {
@@ -526,6 +531,9 @@ message ExecuteCommandRequest {
   // Was reset_interpreter.
   reserved 5;
   reserved "reset_interpreter";
+  // Were set_tool and delete_tool; tools change through ApplyToolChanges.
+  reserved 44, 45;
+  reserved "set_tool", "delete_tool";
   oneof command {
     SetTaskMode set_task_mode = 2;
     // E-stop and machine off, like abort_task, cancel every command still
@@ -570,10 +578,6 @@ message ExecuteCommandRequest {
     SetMist set_mist = 41;
     SetFlood set_flood = 42;
     EmptyCommand load_tool_table = 43;
-    // set_tool and delete_tool are answered UNIMPLEMENTED: LinuxCNC has no
-    // command that updates or deletes a tool table entry.
-    SetTool set_tool = 44;
-    ToolNumber delete_tool = 45;
     DigitalOutput set_digital_output = 46;
     AnalogOutput set_analog_output = 47;
     SetDebugLevel set_debug_level = 48;
@@ -658,9 +662,34 @@ message SetMist { bool on = 1; }
 
 message SetFlood { bool on = 1; }
 
-message SetTool { ToolEntry tool = 1; }
-
 message ToolNumber { int32 tool_no = 1; }
+
+// Adds a tool, or replaces all of its data. An offset has no values (all
+// zero) or nine, X Y Z A B C U V W.
+message PutTool {
+  int32 tool_no = 1;
+  Position offset = 2;
+  Position wear_offset = 3;
+  double diameter = 4;
+  double front_angle = 5;
+  double back_angle = 6;
+  int32 orientation = 7;
+  string comment = 8;
+}
+
+message ToolChange {
+  oneof change {
+    PutTool put_tool = 1;
+    ToolNumber delete_tool = 2;
+  }
+}
+
+// Changes applied in order, all or none, if the tool table is still at
+// expected_generation (LinuxCNCStat.tool_table_generation).
+message ApplyToolChangesRequest {
+  int64 expected_generation = 1;
+  repeated ToolChange changes = 2;
+}
 
 message DigitalOutput { int32 index = 1; bool value = 2; }
 
@@ -682,6 +711,11 @@ service MachineService {
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   rpc WatchStatus(WatchStatusRequest) returns (stream WatchStatusEvent);
   rpc ExecuteCommand(ExecuteCommandRequest) returns (ExecuteCommandResponse);
+  // Answers once LinuxCNC applied the changes or refused them, as a
+  // completed ExecuteCommand does. ABORTED: the table is no longer at
+  // expected_generation; nothing was sent. LinuxCNC checks it again and
+  // refuses the changes the same way if the table changed meanwhile.
+  rpc ApplyToolChanges(ApplyToolChangesRequest) returns (ExecuteCommandResponse);
   rpc WatchErrors(WatchErrorsRequest) returns (stream LinuxCNCError);
   rpc ConfigurePositionHistory(PositionHistoryConfig) returns (google.protobuf.Empty);
   rpc ClearPositionHistory(google.protobuf.Empty) returns (google.protobuf.Empty);

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -80,6 +81,7 @@ enum class NmlCommandKind {
   SetRapidRate,
   SetJointAvailability,
   SetSpindleAvailability,
+  ApplyToolChanges,
 };
 
 struct NmlPose {
@@ -96,6 +98,14 @@ struct NmlToolEntry {
   double back_angle = 0.0;
   std::int32_t orientation = 0;
   std::string comment;
+};
+
+// One change of an ApplyToolChanges command. A put takes every field of
+// `tool` but pocket_no; a delete only tool_no.
+struct NmlToolChange {
+  enum class Kind { Put, Delete };
+  Kind kind = Kind::Put;
+  NmlToolEntry tool;
 };
 
 struct NmlTaskStatus {
@@ -252,6 +262,9 @@ struct NmlCommand {
   std::string text;
   std::string path;
   NmlPose pose;
+  // ApplyToolChanges: the changes, staged in a file for LinuxCNC; `integer`
+  // is the tool table serial they were made against.
+  std::vector<NmlToolChange> tool_changes;
   // Preparation is restricted to bounded handoff work on the serialized
   // command worker. Completion/failure callbacks finalize external state.
   std::function<void(NmlCommand&)> prepare;
@@ -308,6 +321,7 @@ inline NmlCommandRouting nml_command_routing(const NmlCommand& command) {
       routing.idle_when_overtaken = true;
       break;
     case NmlCommandKind::LoadToolTable:
+    case NmlCommandKind::ApplyToolChanges:
     case NmlCommandKind::SetJointAvailability:
     case NmlCommandKind::SetSpindleAvailability:
       routing.task_queued = true;
@@ -393,6 +407,9 @@ struct NmlStatusSnapshot {
   NmlMotionStatus motion_stat;
   NmlIoStatus io_stat;
   std::vector<NmlToolEntry> tool_table;
+  // LinuxCNC's count of tool table changes, read before tool_table: the
+  // table is never older than the serial.
+  std::int32_t tool_table_serial = 0;
 };
 
 struct NmlPositionSnapshot {
@@ -416,9 +433,11 @@ class NmlAdapter {
   static constexpr std::int32_t kDigitalOutputLimit = 64;
   static constexpr std::int32_t kAnalogOutputLimit = 64;
 
-  explicit NmlAdapter(
-      std::string nml_file, std::size_t command_capacity = 128,
-      std::chrono::milliseconds command_completion_timeout = {});
+  // ApplyToolChanges stages its change lists in `tool_changes_directory`,
+  // which LinuxCNC must be able to read; leftovers there are removed.
+  explicit NmlAdapter(std::string nml_file, std::size_t command_capacity = 128,
+                      std::chrono::milliseconds command_completion_timeout = {},
+                      std::filesystem::path tool_changes_directory = {});
   ~NmlAdapter();
 
   NmlAdapter(const NmlAdapter&) = delete;

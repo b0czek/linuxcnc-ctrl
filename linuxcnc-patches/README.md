@@ -537,3 +537,22 @@ The loaded tool is recorded, not restored: task starts with the spindle
 empty.
 
 Tests: `tool-database`, `tool-wear-restart`, `tool-wear-task`.
+
+### 0033 — Apply a list of tool changes at once
+
+`EMC_TOOL_APPLY_CHANGES` names a file listing tool changes, puts and
+deletes, and the `toolTableSerial` they were made against. With
+`[EMCIO]TOOL_DATABASE` open and the serial unchanged, task applies the whole
+list in one database transaction and exports the table once; otherwise, or
+if any change is refused, nothing changes and the command fails with an
+operator error naming the change. A put sets every field of the tool but its
+pocket and may add a tool; a delete may not remove the loaded tool.
+Impossible values are refused: tool numbers below 1, orientations outside
+0 to 9, numbers that are not finite and comments of 40 bytes or more.
+
+The file format is `src/emc/tooldata/tool_changes.hh`; task only reads the
+file. The command is accepted where `EMC_TOOL_LOAD_TOOL_TABLE` is. The
+native server's `ApplyToolChanges` sends it; G10, M6 and M61 keep their own
+paths.
+
+Tests: `native/server/tests/grpc_live_tools.cc`, run by `ctest`.

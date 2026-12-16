@@ -159,6 +159,7 @@ start_server() {
     "--nml=$root/live.nml" \
     "--workspace-root=$root/workspaces" \
     "--active-program-directory=$root/active" \
+    "--tool-changes-directory=$root/tool-changes" \
     "--workspace-ttl-seconds=3600" \
     "--command-queue-capacity=1" \
     "--gcode-batch-size=8" \

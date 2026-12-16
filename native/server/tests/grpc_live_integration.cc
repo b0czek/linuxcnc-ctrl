@@ -296,14 +296,7 @@ int main(int argc, char** argv) {
   unload_tool.mutable_mdi()->set_command("T0 M6");
   (void)execute_completed(machine.get(), std::move(unload_tool));
 
-  ExecuteCommandRequest set_tool;
-  set_tool.mutable_set_tool()->mutable_tool()->set_tool_no(1);
-  expect_command_error(machine.get(), set_tool,
-                       grpc::StatusCode::UNIMPLEMENTED);
-  ExecuteCommandRequest delete_tool;
-  delete_tool.mutable_delete_tool()->set_tool_no(1);
-  expect_command_error(machine.get(), delete_tool,
-                       grpc::StatusCode::UNIMPLEMENTED);
+  verify_tool_changes(machine.get());
 
   verify_command_error_attribution(machine.get());
   verify_abort_handler_errors(machine.get());

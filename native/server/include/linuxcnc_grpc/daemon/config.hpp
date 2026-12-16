@@ -21,6 +21,9 @@ struct DaemonConfig {
   std::filesystem::path workspace_root = "/var/lib/linuxcnc-grpc/workspaces";
   std::filesystem::path active_program_directory =
       "/var/lib/linuxcnc-grpc/active-program";
+  // Where ApplyToolChanges stages change lists for LinuxCNC to read.
+  std::filesystem::path tool_changes_directory =
+      "/var/lib/linuxcnc-grpc/tool-changes";
   // HAL components the INI's post-GUI HAL files wait for. Empty disables the
   // post-GUI step unless the INI names components (see PostGuiLoader).
   std::vector<std::string> postgui_components;

@@ -53,6 +53,9 @@ void verify_overtaken_mdi_completion(
 void verify_task_queued_command_ordering(
     linuxcnc::v1::MachineService::Stub* machine);
 void verify_priority_admission(linuxcnc::v1::MachineService::Stub* machine);
+// Requires MDI mode with the machine on, no tool loaded and the fixture's
+// tool table; leaves them that way.
+void verify_tool_changes(linuxcnc::v1::MachineService::Stub* machine);
 
 std::string read_file(const std::string& path);
 linuxcnc::v1::UploadWorkspaceResponse upload_program(

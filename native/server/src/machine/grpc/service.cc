@@ -203,7 +203,7 @@ class MachineServiceImpl final : public MachineService::CallbackService,
                               AdmissionCounter& stream_admission,
                               std::shared_ptr<MachineHealthCache> health)
       : nml_(config.nml_file, config.command_queue_capacity,
-             config.command_completion_timeout),
+             config.command_completion_timeout, config.tool_changes_directory),
         filesystem_(1, 16, 4),
         blocking_(blocking),
         stream_admission_(stream_admission),
@@ -524,12 +524,6 @@ class MachineServiceImpl final : public MachineService::CallbackService,
       case ExecuteCommandRequest::kLoadToolTable:
         command.kind = NmlCommandKind::LoadToolTable;
         break;
-      case ExecuteCommandRequest::kSetTool:
-      case ExecuteCommandRequest::kDeleteTool:
-        // LinuxCNC has no command that updates or deletes a tool table entry.
-        return {::grpc::StatusCode::UNIMPLEMENTED,
-                "set_tool and delete_tool are not implemented; change tools "
-                "with G10 L1/L3/L10/L11"};
       case ExecuteCommandRequest::kSetDigitalOutput:
         if (request->set_digital_output().index() < 0 ||
             request->set_digital_output().index() >=
@@ -588,6 +582,88 @@ class MachineServiceImpl final : public MachineService::CallbackService,
     *policy = request->wait_policy() == WAIT_POLICY_ACCEPTED
                   ? CommandWaitPolicy::Accepted
                   : CommandWaitPolicy::Completed;
+    return ::grpc::Status::OK;
+  }
+
+  ::grpc::ServerUnaryReactor* ApplyToolChanges(
+      ::grpc::CallbackServerContext*, const ApplyToolChangesRequest* request,
+      ExecuteCommandResponse* response) override {
+    auto owned_request = std::make_shared<ApplyToolChangesRequest>(*request);
+    return new CommandTaskReactor(
+        callbacks_, response,
+        [this, owned_request = std::move(owned_request)](
+            std::stop_token stop_token, CommandTicket* ticket,
+            CommandWaitPolicy* policy) {
+          return submit_tool_changes(std::move(stop_token), *owned_request,
+                                     ticket, policy);
+        });
+  }
+
+  // LinuxCNC validates the changes and checks the generation again when it
+  // applies them; this only maps the request and refuses a stale one early.
+  ::grpc::Status submit_tool_changes(std::stop_token stop_token,
+                                     const ApplyToolChangesRequest& request,
+                                     CommandTicket* ticket,
+                                     CommandWaitPolicy* policy) {
+    NmlCommand command;
+    command.kind = NmlCommandKind::ApplyToolChanges;
+    for (int index = 0; index < request.changes_size(); ++index) {
+      const auto& change = request.changes(index);
+      const auto name = "change " + std::to_string(index + 1);
+      NmlToolChange value;
+      switch (change.change_case()) {
+        case ToolChange::kPutTool: {
+          const auto& put = change.put_tool();
+          for (const auto* offset : {&put.offset(), &put.wear_offset()}) {
+            if (offset->values_size() != 0 && offset->values_size() != 9)
+              return Invalid(name + ": an offset has no values or nine");
+          }
+          value.tool.tool_no = put.tool_no();
+          std::copy(put.offset().values().begin(), put.offset().values().end(),
+                    value.tool.offset.values.begin());
+          std::copy(put.wear_offset().values().begin(),
+                    put.wear_offset().values().end(),
+                    value.tool.wear_offset.values.begin());
+          value.tool.diameter = put.diameter();
+          value.tool.front_angle = put.front_angle();
+          value.tool.back_angle = put.back_angle();
+          value.tool.orientation = put.orientation();
+          value.tool.comment = put.comment();
+          break;
+        }
+        case ToolChange::kDeleteTool:
+          value.kind = NmlToolChange::Kind::Delete;
+          value.tool.tool_no = change.delete_tool().tool_no();
+          break;
+        default:
+          return Invalid(name + " sets no change");
+      }
+      command.tool_changes.push_back(std::move(value));
+    }
+    const auto status = read_native_status();
+    if (!status) {
+      return {::grpc::StatusCode::UNAVAILABLE,
+              "LinuxCNC NML status channel is unavailable"};
+    }
+    if (request.expected_generation() != status->tool_table_serial) {
+      return {::grpc::StatusCode::ABORTED,
+              "the tool table changed (generation " +
+                  std::to_string(status->tool_table_serial) +
+                  ", the changes were made against " +
+                  std::to_string(request.expected_generation()) +
+                  "); read it again"};
+    }
+    command.integer = status->tool_table_serial;
+    auto submission = nml_.submit(std::move(command), std::move(stop_token));
+    if (submission.status == CommandSubmitStatus::QueueFull) {
+      return {::grpc::StatusCode::RESOURCE_EXHAUSTED, "command queue is full"};
+    }
+    if (submission.status == CommandSubmitStatus::Stopped) {
+      return {::grpc::StatusCode::UNAVAILABLE,
+              "command coordinator is stopped"};
+    }
+    *ticket = std::move(submission.ticket);
+    *policy = CommandWaitPolicy::Completed;
     return ::grpc::Status::OK;
   }
 

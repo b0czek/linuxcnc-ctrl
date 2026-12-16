@@ -217,6 +217,7 @@ void fill_status(const NmlStatusSnapshot& source, LinuxCNCStat* target) {
   io->mutable_coolant()->set_mist(io_source.mist);
   io->mutable_coolant()->set_flood(io_source.flood);
   io->set_estop(io_source.estop);
+  target->set_tool_table_generation(source.tool_table_serial);
   for (const auto& tool : source.tool_table) {
     auto* value = target->add_tool_table();
     value->set_tool_no(tool.tool_no);
@@ -517,10 +518,13 @@ std::optional<LinuxCNCStatDelta> make_status_delta(
   }
 
   if (!repeated_message_equal(previous_wire.tool_table(),
-                              current_wire.tool_table())) {
+                              current_wire.tool_table()) ||
+      previous_wire.tool_table_generation() !=
+          current_wire.tool_table_generation()) {
     auto* table = delta.mutable_tool_table();
     for (const auto& tool : current_wire.tool_table())
       *table->add_tools() = tool;
+    table->set_generation(current_wire.tool_table_generation());
     changed = true;
   }
   if (!changed) return std::nullopt;

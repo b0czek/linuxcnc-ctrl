@@ -87,10 +87,22 @@ HAL is next started; the daemon writes no configuration file.
 ## Tool table
 
 Status reports the tool table as `linuxcnc.stat.tool_table` exports it, wear
-offsets included; find a tool by its number, not its position. LinuxCNC has no
-command that updates or deletes a tool, so `setTool` and `deleteTool` are
-answered `UNIMPLEMENTED`; tools change through `G10 L1/L3/L10/L11`. LinuxCNC
-keeps them in its tool database; `loadToolTable` reads it again.
+offsets included; find a tool by its number, not its position. LinuxCNC keeps
+the tools in its tool database (`[EMCIO]TOOL_DATABASE`); `loadToolTable` reads
+it again.
+
+`ApplyToolChanges` is the one way a client changes tools: a list of puts (add a
+tool or replace all of its data) and deletes, applied in order, all or none.
+`expected_generation` is the `tool_table_generation` the client's edits were
+made against; if the table changed since, the call fails with `ABORTED`, or,
+when it changed after the server checked, with LinuxCNC's error saying so.
+Read status again and retry. The response is that of a completed
+`ExecuteCommand`: a refused list has status `RCS_STATUS_ERROR` and LinuxCNC's
+message, which names the change and why. Without a tool database every list is
+refused. The server stages each list as a file in `--tool-changes-directory`
+(default `/var/lib/linuxcnc-grpc/tool-changes`), which LinuxCNC must be able to
+read, and removes it once LinuxCNC is done. G-code (`G10`, `M6`, `M61`) keeps
+changing tools as before.
 
 ## Protobuf WebSocket data plane
 
