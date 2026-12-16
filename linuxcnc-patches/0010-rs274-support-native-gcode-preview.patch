@@ -24,10 +24,10 @@ keeps upstream's record of the mapping descriptor (8c8e048).
  11 files changed, 160 insertions(+)
 
 diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
-index 663668a..a823ac5 100644
+index e04c9f9..c0debc7 100644
 --- a/src/emc/rs274ngc/interp_convert.cc
 +++ b/src/emc/rs274ngc/interp_convert.cc
-@@ -2528,6 +2528,7 @@ Called by: convert_cutter_compensation
+@@ -2522,6 +2522,7 @@ Called by: convert_cutter_compensation
  
  int Interp::convert_cutter_compensation_off(setup_pointer settings)      //!< pointer to machine settings
  {
@@ -35,7 +35,7 @@ index 663668a..a823ac5 100644
  #ifdef DEBUG_EMC
    enqueue_COMMENT("interpreter: cutter radius compensation off");
  #endif
-@@ -2544,6 +2545,9 @@ int Interp::convert_cutter_compensation_off(setup_pointer settings)      //!< po
+@@ -2538,6 +2539,9 @@ int Interp::convert_cutter_compensation_off(setup_pointer settings)      //!< po
    }
    settings->cutter_comp_side = CUTTER_COMP::OFF;
    settings->cutter_comp_firstmove = true;
@@ -45,7 +45,7 @@ index 663668a..a823ac5 100644
    return INTERP_OK;
  }
  
-@@ -2652,6 +2656,8 @@ int Interp::convert_cutter_compensation_on(CUTTER_COMP side,     //!< side of pa
+@@ -2647,6 +2651,8 @@ int Interp::convert_cutter_compensation_on(CUTTER_COMP side,     //!< side of pa
    settings->cutter_comp_radius = radius;
    settings->cutter_comp_orientation = orientation;
    settings->cutter_comp_side = side;
@@ -55,27 +55,27 @@ index 663668a..a823ac5 100644
  }
  
 diff --git a/src/emc/tooldata/tooldata_mmap.cc b/src/emc/tooldata/tooldata_mmap.cc
-index 7ba07b4..d13d877 100644
+index 2c83b6b..cfa8054 100644
 --- a/src/emc/tooldata/tooldata_mmap.cc
 +++ b/src/emc/tooldata/tooldata_mmap.cc
-@@ -23,6 +23,7 @@
- #include <fcntl.h> // open(2)
- #include <sys/mman.h>
+@@ -26,6 +26,7 @@
+ #include <sys/stat.h> // fstat(2)
  #include <string.h>
+ #include <errno.h>
 +#include <mutex>
- #include "config.h"
  #include <rtapi_mutex.h>
  #include "tooldata.hh"
-@@ -185,6 +186,9 @@ int tool_mmap_creator(EMC_TOOL_STAT const * ptr,int random_toolchanger)
+ 
+@@ -217,6 +218,9 @@ int tool_mmap_creator(EMC_TOOL_STAT const * ptr,int random_toolchanger)
  //typ: milltask, guis (emcmodule,emcsh,...), halui
  int tool_mmap_user()
  {
 +    static std::mutex user_mapping_mutex;
 +    const std::lock_guard<std::mutex> lock(user_mapping_mutex);
 +    if (tool_mmap_base) return 0;
-     int fd = open(tool_mmap_fname(),
-                   TOOL_MMAP_USER_OPEN_FLAGS, TOOL_MMAP_MODE);
- 
+     static bool warned = false;
+     char why[LINELEN] = {};
+     char * fname = tool_mmap_fname();
 diff --git a/tests/ccomp/lathe-comp/expected b/tests/ccomp/lathe-comp/expected
 index bba4efd..5b35a2d 100644
 --- a/tests/ccomp/lathe-comp/expected

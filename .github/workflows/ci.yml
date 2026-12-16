@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           revision="$(< linuxcnc-patches/base-revision)"
-          cache_key="linuxcnc-${RUNNER_OS}-${RUNNER_ARCH}-${revision}-${LINUXCNC_CACHE_VERSION}-${{ hashFiles('linuxcnc-patches/base-revision', 'linuxcnc-patches/series', 'linuxcnc-patches/*.patch', 'linuxcnc-patches/apply.sh', 'linuxcnc-patches/series.sh') }}"
+          cache_key="linuxcnc-${RUNNER_OS}-${RUNNER_ARCH}-${revision}-${LINUXCNC_CACHE_VERSION}-${{ hashFiles('linuxcnc-patches/base-revision', 'linuxcnc-patches/series', 'linuxcnc-patches/*.patch', 'linuxcnc-patches/apply.sh', 'linuxcnc-patches/series.sh', 'linuxcnc-patches/sources', 'native/tool-database/include/**', 'native/tool-database/src/**') }}"
           echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
           echo "cache-key=${cache_key}" >> "${GITHUB_OUTPUT}"
       - name: Restore LinuxCNC build
@@ -96,9 +96,10 @@ jobs:
         run: |
           set -euo pipefail
           "${GITHUB_WORKSPACE}/linuxcnc-patches/apply.sh" --detach "${LINUXCNC_DIR}"
+          # One commit per patch, then one with linuxcnc-patches/sources.
           patch_count="$(find "${GITHUB_WORKSPACE}/linuxcnc-patches" -maxdepth 1 -name '*.patch' | wc -l)"
           commit_count="$(git -C "${LINUXCNC_DIR}" rev-list --count "${LINUXCNC_REF}..HEAD")"
-          test "${commit_count}" -eq "${patch_count}"
+          test "${commit_count}" -eq "$((patch_count + 1))"
           test -z "$(git -C "${LINUXCNC_DIR}" status --porcelain --untracked-files=all)"
       - name: Install LinuxCNC build dependencies
         if: steps.linuxcnc-cache.outputs.cache-hit != 'true'
@@ -151,7 +152,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential ccache cmake libarchive-dev libboost-dev \
             libboost-python-dev libedit2 libfmt9 libgrpc++-dev libgrpc-dev \
-            libmodbus5 libprotobuf-dev libssl-dev libtirpc3t64 libudev1 \
+            libmodbus5 libprotobuf-dev libsqlite3-dev libssl-dev libtirpc3t64 libudev1 \
             libusb-1.0-0 procps protobuf-compiler protobuf-compiler-grpc psmisc \
             python3-cryptography python3-dev
       - name: Restore LinuxCNC build
@@ -224,8 +225,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang-tidy-21 clang-tools-21 cmake \
             libarchive-dev libboost-dev libgrpc++-dev libgrpc-dev \
-            libprotobuf-dev libssl-dev protobuf-compiler protobuf-compiler-grpc \
-            python3-dev
+            libprotobuf-dev libsqlite3-dev libssl-dev protobuf-compiler \
+            protobuf-compiler-grpc python3-dev
       - name: Restore LinuxCNC build
         uses: actions/cache/restore@v4
         with:

@@ -233,6 +233,19 @@ git -C "${GAP}" commit --quiet -m "fixture: later patch"
 [[ "$(tail -n 2 "${GAP_STACK}/series")" == $'0005-fixture-appended-patch.patch\n0007-fixture-later-patch.patch' ]] || \
   fail "a subject starting with brackets lost its filename"
 
+printf 'upstream fix\n' >"${GAP}/upstream-fix.txt"
+git -C "${GAP}" add upstream-fix.txt
+git -C "${GAP}" commit --quiet -m "fixture: upstream fix"
+git -C "${GAP}" format-patch --zero-commit --no-signature --stdout -1 \
+  >"${GAP_STACK}/upstream-fix.patch"
+printf 'upstream-fix.patch\n' >>"${GAP_STACK}/series"
+printf 'own\n' >"${GAP}/own.txt"
+git -C "${GAP}" add own.txt
+git -C "${GAP}" commit --quiet -m "fixture: own patch"
+"${GAP_STACK}/refresh.sh" "${GAP}" >/dev/null
+[[ "$(tail -n 2 "${GAP_STACK}/series")" == $'upstream-fix.patch\n0008-fixture-own-patch.patch' ]] || \
+  fail "an upstream backport lost its name or took a patch number"
+
 cp -R "${GAP_STACK}" "${TEMP_DIR}/gap-stack-before"
 gap_tip="$(git -C "${GAP}" rev-parse HEAD)"
 printf 'again\n' >"${GAP}/again.txt"
@@ -270,6 +283,100 @@ git clone --quiet "${UPSTREAM}" "${GAP_DUPLICATE}"
 git -C "${GAP_DUPLICATE}" checkout --quiet --detach "${base_revision}"
 if "${GAP_STACK}/apply.sh" --detach "${GAP_DUPLICATE}" >/dev/null 2>&1; then
   fail "a duplicated patch number was accepted"
+fi
+
+readonly SOURCES_ROOT="${TEMP_DIR}/sources-root"
+readonly SOURCES_STACK="${SOURCES_ROOT}/linuxcnc-patches"
+readonly SOURCES="${TEMP_DIR}/sources"
+readonly SOURCES_COPY="${TEMP_DIR}/sources-copy"
+readonly SOURCES_SUBJECT="linuxcnc-ctrl: add sources kept outside the patch series"
+mkdir -p "${SOURCES_STACK}" "${SOURCES_ROOT}/native/lib/include"
+cp "${SOURCE_DIR}/apply.sh" "${SOURCE_DIR}/refresh.sh" "${SOURCE_DIR}/series.sh" \
+  "${STACK}/base-revision" "${STACK}/0001-first.patch" "${STACK}/0002-second.patch" \
+  "${SOURCES_STACK}/"
+printf '%s\n' 0001-first.patch 0002-second.patch >"${SOURCES_STACK}/series"
+printf 'int lib;\n' >"${SOURCES_ROOT}/native/lib/lib.cc"
+printf '#pragma once\n' >"${SOURCES_ROOT}/native/lib/include/lib.hh"
+printf '%s\n' '# fixture sources' '' \
+  'native/lib/lib.cc src/lib/lib.cc' \
+  'native/lib/include/lib.hh src/lib/lib.hh' >"${SOURCES_STACK}/sources"
+
+git clone --quiet "${UPSTREAM}" "${SOURCES}"
+git -C "${SOURCES}" checkout --quiet --detach "${base_revision}"
+"${SOURCES_STACK}/apply.sh" "${SOURCES}" >/dev/null || fail "apply with sources failed"
+[[ "$(git -C "${SOURCES}" log -3 --reverse --format=%s)" == \
+  $'fixture: first patch\nfixture: second patch\n'"${SOURCES_SUBJECT}" ]] || \
+  fail "the sources commit does not follow the patches"
+cmp -s "${SOURCES_ROOT}/native/lib/lib.cc" "${SOURCES}/src/lib/lib.cc" && \
+  cmp -s "${SOURCES_ROOT}/native/lib/include/lib.hh" "${SOURCES}/src/lib/lib.hh" || \
+  fail "sources were not copied to their LinuxCNC paths"
+assert_clean "${SOURCES}"
+sources_tip="$(git -C "${SOURCES}" rev-parse HEAD)"
+"${SOURCES_STACK}/apply.sh" "${SOURCES}" >/dev/null
+[[ "$(git -C "${SOURCES}" rev-parse HEAD)" == "${sources_tip}" ]] || \
+  fail "idempotent materialization with sources changed the tip"
+
+git clone --quiet "${UPSTREAM}" "${SOURCES_COPY}"
+git -C "${SOURCES_COPY}" checkout --quiet --detach "${base_revision}"
+"${SOURCES_STACK}/apply.sh" --detach "${SOURCES_COPY}" >/dev/null
+[[ "$(git -C "${SOURCES_COPY}" rev-parse HEAD)" == "${sources_tip}" ]] || \
+  fail "the sources commit is not deterministic"
+
+git -C "${SOURCES}" config user.name "Patch Stack Test"
+git -C "${SOURCES}" config user.email "patch-stack-test@example.invalid"
+printf 'third\n' >"${SOURCES}/third.txt"
+git -C "${SOURCES}" add third.txt
+git -C "${SOURCES}" commit --quiet -m "fixture: third patch"
+"${SOURCES_STACK}/refresh.sh" "${SOURCES}" >/dev/null || \
+  fail "refresh with a sources commit failed"
+[[ "$(<"${SOURCES_STACK}/series")" == $'0001-first.patch\n0002-second.patch\n0003-fixture-third-patch.patch' ]] || \
+  fail "refresh exported the sources commit as a patch"
+! grep -q 'src/lib' "${SOURCES_STACK}"/*.patch || \
+  fail "a patch carries the sources"
+[[ "$(git -C "${SOURCES}" log -1 --format=%s)" == "${SOURCES_SUBJECT}" ]] || \
+  fail "refresh did not move the sources commit after the patches"
+assert_clean "${SOURCES}"
+sources_tip="$(git -C "${SOURCES}" rev-parse HEAD)"
+"${SOURCES_STACK}/apply.sh" "${SOURCES}" >/dev/null
+[[ "$(git -C "${SOURCES}" rev-parse HEAD)" == "${sources_tip}" ]] || \
+  fail "refresh did not normalize the branch to the replayed commits and sources"
+
+printf 'int lib = 1;\n' >"${SOURCES}/src/lib/lib.cc"
+git -C "${SOURCES}" commit --quiet -am "fixture: edit a copy"
+cp -R "${SOURCES_STACK}" "${TEMP_DIR}/sources-stack-before"
+if "${SOURCES_STACK}/refresh.sh" "${SOURCES}" >/dev/null 2>&1; then
+  fail "refresh accepted a patch that changes a listed source"
+fi
+diff -r "${TEMP_DIR}/sources-stack-before" "${SOURCES_STACK}" >/dev/null || \
+  fail "a refused refresh changed patch files"
+git -C "${SOURCES}" reset --quiet --hard "${sources_tip}"
+
+printf 'int lib = 2;\n' >"${SOURCES_ROOT}/native/lib/lib.cc"
+if "${SOURCES_STACK}/apply.sh" "${SOURCES}" >/dev/null 2>&1; then
+  fail "a stack with changed sources was accepted without --rebuild"
+fi
+if "${SOURCES_STACK}/refresh.sh" "${SOURCES}" >/dev/null 2>&1; then
+  fail "refresh accepted copies that differ from the sources"
+fi
+"${SOURCES_STACK}/apply.sh" --rebuild "${SOURCES}" >/dev/null
+cmp -s "${SOURCES_ROOT}/native/lib/lib.cc" "${SOURCES}/src/lib/lib.cc" || \
+  fail "rebuild did not take the changed sources"
+assert_clean "${SOURCES}"
+
+printf 'int lib = 3;\n' >"${SOURCES_ROOT}/native/lib/lib.cc"
+git -C "${SOURCES}" reset --quiet --hard HEAD^
+"${SOURCES_STACK}/refresh.sh" "${SOURCES}" >/dev/null || \
+  fail "refresh without a sources commit failed"
+[[ "$(git -C "${SOURCES}" log -1 --format=%s)" == "${SOURCES_SUBJECT}" ]] && \
+  cmp -s "${SOURCES_ROOT}/native/lib/lib.cc" "${SOURCES}/src/lib/lib.cc" || \
+  fail "refresh did not add the current sources"
+assert_clean "${SOURCES}"
+
+git clone --quiet "${UPSTREAM}" "${TEMP_DIR}/clash"
+git -C "${TEMP_DIR}/clash" checkout --quiet --detach "${base_revision}"
+printf '%s\n' 'native/lib/lib.cc first.txt' >"${SOURCES_STACK}/sources"
+if "${SOURCES_STACK}/apply.sh" --detach "${TEMP_DIR}/clash" >/dev/null 2>&1; then
+  fail "a source that replaces a file of the patches was accepted"
 fi
 
 echo "patch-stack tests passed"

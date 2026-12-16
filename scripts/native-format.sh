@@ -39,7 +39,8 @@ done < <(
     'native/server/*.hpp' 'native/server/**/*.hpp' \
     'native/server/*.h' 'native/server/**/*.h' \
     'native/transport/*.cc' 'native/transport/**/*.cc' \
-    'native/transport/*.hpp' 'native/transport/**/*.hpp'
+    'native/transport/*.hpp' 'native/transport/**/*.hpp' \
+    'native/tool-database/**/*.cc' 'native/tool-database/**/*.hh'
 )
 
 if ((${#NATIVE_FILES[@]} == 0)); then

@@ -17,6 +17,7 @@ on:
       - "linuxcnc-patches/apply.sh"
       - "linuxcnc-patches/series"
       - "linuxcnc-patches/series.sh"
+      - "linuxcnc-patches/sources"
       - "native/**"
       - "proto/**"
 

@@ -213,6 +213,7 @@ void fill_status(const NmlStatusSnapshot& source, LinuxCNCStat* target) {
   io->mutable_tool()->set_pocket_prepped(io_source.pocket_prepped);
   io->mutable_tool()->set_tool_in_spindle(io_source.tool_in_spindle);
   io->mutable_tool()->set_tool_from_pocket(io_source.tool_from_pocket);
+  io->mutable_tool()->set_tool_prepped(io_source.tool_prepped);
   io->mutable_coolant()->set_mist(io_source.mist);
   io->mutable_coolant()->set_flood(io_source.flood);
   io->set_estop(io_source.estop);

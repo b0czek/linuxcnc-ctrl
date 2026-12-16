@@ -28,6 +28,9 @@ validation into the ordinary edit-build-test loop.
   checkout. Use an isolated worktree when unrelated edits prevent finalization.
 - `apply.sh` and `refresh.sh` cleanliness, linear-history, replay, ordering,
   backup, and deterministic-ID checks are guarantees, not optional ceremony.
+- Files listed in `linuxcnc-patches/sources` reach the tree through one
+  commit that `apply.sh` adds after the patches. Change them in this
+  repository, never in a patch or in the LinuxCNC checkout.
 - LinuxCNC tests must work with its userspace simulator under ordinary POSIX
   scheduling. Do not require hard real-time privileges or timing.
 - New tests for a patch go in this repository's `linuxcnc-tests/`, laid out

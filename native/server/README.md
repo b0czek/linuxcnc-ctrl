@@ -10,10 +10,11 @@ With `LINUXCNC_GRPC_BUILD_WIRE=ON`, `linuxcnc-grpc-server` is a real listener:
 it registers the generated `linuxcnc.v1` Machine, INI, Program, HAL, and Scope
 services, enables standard gRPC health, optionally enables reflection, and
 supports plaintext/TLS/mTLS credentials. The NML adapter mechanically maps all
-command oneof cases, including spindle indices, tool offsets/wear, operator
-messages, and immutable-workspace program opens. It publishes the complete
-status surface extracted from the pinned LinuxCNC status structures and emits
-typed task, trajectory, joint/axis/spindle, I/O, and tool-table deltas. Live
+command oneof cases except the [tool edits](#tool-table), including spindle
+indices, operator messages, and immutable-workspace program opens. It publishes
+the complete status surface extracted from the pinned LinuxCNC status
+structures and emits typed task, trajectory, joint/axis/spindle, I/O, and
+tool-table deltas. Live
 CTest validation launches an isolated pinned-LinuxCNC simulation and exercises
 real status, accepted/completed commands, sparse replay, MDI-backed packed
 position deltas, workspace upload and rs274 parsing, exact 64-bit HAL values,
@@ -83,13 +84,13 @@ HAL is next started; the daemon writes no configuration file.
 - The machine's state is not checked: commands run even while a program does.
   Changing the wiring of a moving machine is the client's responsibility.
 
-## Tool table mutation support
+## Tool table
 
-`setTool` and `deleteTool` use LinuxCNC-owned transactional NML commands. They
-support file-backed nonrandom tables and LinuxCNC's native random toolchanger
-model. For random changers, pockets are ATC-addressable machine positions.
-The pinned patched LinuxCNC rejects `[EMCIO]DB_PROGRAM` during IO
-initialization; managed tool data must use a file-backed `[EMCIO]TOOL_TABLE`.
+Status reports the tool table as `linuxcnc.stat.tool_table` exports it, wear
+offsets included; find a tool by its number, not its position. LinuxCNC has no
+command that updates or deletes a tool, so `setTool` and `deleteTool` are
+answered `UNIMPLEMENTED`; tools change through `G10 L1/L3/L10/L11` or by
+editing the tool table file and sending `loadToolTable`.
 
 ## Protobuf WebSocket data plane
 

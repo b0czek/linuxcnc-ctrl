@@ -144,10 +144,10 @@ index f8f9d01..6f196b6 100644
  [NOTE]
  The spindle speed override is held for the whole G76 cycle at the value in
 diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
-index ab502ad..6d051a2 100644
+index c419817..090377f 100644
 --- a/src/emc/rs274ngc/interp_convert.cc
 +++ b/src/emc/rs274ngc/interp_convert.cc
-@@ -5944,7 +5944,8 @@ int Interp::issue_straight_index(int axis, int jnum, double target, int lineno,
+@@ -5852,7 +5852,8 @@ int Interp::issue_straight_index(int axis, int jnum, double target, int lineno,
  static void
  threading_pass(setup_pointer settings, block_pointer block,
  	       int boring, double safe_x, double depth, double end_depth,
@@ -157,7 +157,7 @@ index ab502ad..6d051a2 100644
  	       int entry_taper, int exit_taper, double taper_pitch,
  	       double pitch, double full_threadheight, double target_z) {
      STRAIGHT_TRAVERSE(block->line_number, boring?
-@@ -5970,24 +5971,171 @@ threading_pass(setup_pointer settings, block_pointer block,
+@@ -5878,24 +5879,171 @@ threading_pass(setup_pointer settings, block_pointer block,
  
      if(taper_dist && exit_taper) {
  	STRAIGHT_FEED(block->line_number, boring? safe_x + depth: safe_x - depth,  //over
@@ -333,7 +333,7 @@ index ab502ad..6d051a2 100644
  int Interp::convert_threading_cycle(block_pointer block,
  				    setup_pointer settings,
  				    double end_x, double end_y, double end_z) {
-@@ -5995,6 +6143,8 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5903,6 +6051,8 @@ int Interp::convert_threading_cycle(block_pointer block,
  
      CHKS((settings->cutter_comp_side != CUTTER_COMP::OFF),
           (_("Cannot use G76 threading cycle with cutter radius compensation on")));
@@ -342,7 +342,7 @@ index ab502ad..6d051a2 100644
  
      CHKS((block->i_number == 0),
          (_("In G76, I must not be 0")));
-@@ -6034,7 +6184,17 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5942,7 +6092,17 @@ int Interp::convert_threading_cycle(block_pointer block,
      double compound_angle = block->q_number;
      if(compound_angle == -1) compound_angle = 0;
      compound_angle *= M_PIl/180.0;
@@ -361,7 +361,7 @@ index ab502ad..6d051a2 100644
  
      int spring_cuts = block->h_flag ? block->h_number: 0;
  
-@@ -6046,7 +6206,8 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5954,7 +6114,8 @@ int Interp::convert_threading_cycle(block_pointer block,
      double taper_pitch = taper_dist > 0.0?
  	pitch * hypot(taper_dist, full_threadheight)/taper_dist: pitch;
  
@@ -371,7 +371,7 @@ index ab502ad..6d051a2 100644
  
      int taper_flags = block->l_number;
      if(taper_flags < 0) taper_flags = 0;
-@@ -6057,44 +6218,86 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -5965,44 +6126,86 @@ int Interp::convert_threading_cycle(block_pointer block,
      double depth, zoff;
      int pass = 1;
  
@@ -499,10 +499,10 @@ index 4ec4f7a..e08e4a6 100644
      block->g_modes[n] = -1;
    }
 diff --git a/src/emc/rs274ngc/interp_internal.hh b/src/emc/rs274ngc/interp_internal.hh
-index 6f90dbe..210b4db 100644
+index 69c417d..a6ae003 100644
 --- a/src/emc/rs274ngc/interp_internal.hh
 +++ b/src/emc/rs274ngc/interp_internal.hh
-@@ -287,6 +287,7 @@ enum GCodes
+@@ -286,6 +286,7 @@ enum GCodes
      G_73 = 730,
      G_74 = 740,
      G_76 = 760,
@@ -510,7 +510,7 @@ index 6f90dbe..210b4db 100644
      G_80 = 800,
      G_81 = 810,
      G_82 = 820,
-@@ -488,6 +489,7 @@ struct block_struct
+@@ -487,6 +488,7 @@ struct block_struct
    bool b_flag{};
    bool c_flag{};
    bool d_flag{};
@@ -535,7 +535,7 @@ index 6e58d16..b397cc0 100644
    CHKS((mode == -1), NCE_UNKNOWN_G_CODE_USED);
    if ((value == G_80) && (block->g_modes[mode] != -1));
 diff --git a/src/emc/rs274ngc/rs274ngc_interp.hh b/src/emc/rs274ngc/rs274ngc_interp.hh
-index e834041..2fb074a 100644
+index 525cfb6..1045ed7 100644
 --- a/src/emc/rs274ngc/rs274ngc_interp.hh
 +++ b/src/emc/rs274ngc/rs274ngc_interp.hh
 @@ -21,6 +21,8 @@
@@ -547,7 +547,7 @@ index e834041..2fb074a 100644
  class Interp : public InterpBase {
  
  public:
-@@ -363,6 +365,8 @@ public:
+@@ -370,6 +372,8 @@ public:
                              double u_end, double v_end, double w_end);
   int convert_threading_cycle(block_pointer block, setup_pointer settings,
                               double end_x, double end_y, double end_z);

@@ -275,7 +275,7 @@ check_table_words(1, X=5.0, Z=10.0, WX=0.3, WZ=0.0, D=0.8)
 reload_table()
 check_tool(1, 5.0, 10.0, 0.3, 0.0)
 
-print("*** tool entries out of range are empty, wear included")
+print("*** tools not in the table are empty, wear included")
 mdi("m7")
 expected = "toolno -1 wear %r" % ([0.0] * 9,)
 seen = 0

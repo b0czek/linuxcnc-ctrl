@@ -1,0 +1,4 @@
+# Files of this repository that apply.sh copies into the LinuxCNC tree after
+# the series, as one commit: <repository file> <LinuxCNC path>
+native/tool-database/include/tool_database.hh src/emc/tooldata/tool_database.hh
+native/tool-database/src/tool_database.cc src/emc/tooldata/tool_database.cc

@@ -16,7 +16,15 @@ struct SessionConfig {
   // Configured axes, bit 0 = X through bit 8 = W, as task derives them from
   // [TRAJ]COORDINATES. The interpreter rejects words for any other axis.
   int axis_mask = 0x7;
+  // Tool table entries as linuxcnc.stat.tool_table lists them; tools are
+  // looked up by number.
   std::vector<CANON_TOOL_TABLE> tools;
+  bool random_toolchanger = false;
+  // The machine's tool in the spindle: 0 on a non-random changer and -1 on a
+  // random one when there is none.
+  int tool_in_spindle = 0;
+  // The tool the changer has prepared, -1 when none is or it is not known.
+  int prepared_tool = -1;
   std::size_t max_events = 100000;
   std::size_t max_bytes = std::size_t{8} * 1024U * 1024U;
   std::size_t max_control_points = 10000;
@@ -141,7 +149,7 @@ class Session {
  public:
   struct Impl;
 
-  explicit Session(SessionConfig config = {});
+  explicit Session(const SessionConfig& config = {});
   ~Session();
 
   Session(const Session&) = delete;

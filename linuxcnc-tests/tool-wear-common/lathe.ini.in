@@ -1,4 +1,4 @@
-# A metric lathe shared by the tool wear and tool table tests.
+# A metric lathe shared by the tool wear tests.
 # make-ini.sh writes each test's copy.
 
 [EMC]

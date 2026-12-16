@@ -28,10 +28,10 @@ synch(), and clear it in convert_stop() alongside the return to G97.
  2 files changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
-index 35e9d50..450922e 100644
+index 67f7063..dca31d3 100644
 --- a/src/emc/rs274ngc/interp_convert.cc
 +++ b/src/emc/rs274ngc/interp_convert.cc
-@@ -5533,8 +5533,10 @@ int Interp::convert_stop(block_pointer block,    //!< pointer to a block of RS27
+@@ -5472,8 +5472,10 @@ int Interp::convert_stop(block_pointer block,    //!< pointer to a block of RS27
          settings->spindle_turning[s] = CANON_STOPPED;
  
          settings->speed_override[s] = true;
@@ -44,7 +44,7 @@ index 35e9d50..450922e 100644
  
  /*8*/ settings->motion_mode = G_1;
 diff --git a/src/emc/rs274ngc/rs274ngc_pre.cc b/src/emc/rs274ngc/rs274ngc_pre.cc
-index f594b4d..ac70436 100644
+index cce5fa8..f9ebcf4 100644
 --- a/src/emc/rs274ngc/rs274ngc_pre.cc
 +++ b/src/emc/rs274ngc/rs274ngc_pre.cc
 @@ -1232,7 +1232,10 @@ int Interp::init()
@@ -59,7 +59,7 @@ index f594b4d..ac70436 100644
  //_setup.speed_override set in Interp::synch
  //_setup.spindle_turning set in Interp::synch
  //_setup.stack does not need initialization
-@@ -2137,8 +2140,10 @@ int Interp::synch()
+@@ -2130,8 +2133,10 @@ int Interp::synch()
  	  _setup.speed[s] = GET_EXTERNAL_SPEED(s);
  	  _setup.spindle_turning[s] = GET_EXTERNAL_SPINDLE(s);
  	  _setup.speed_override[s] = GET_EXTERNAL_SPINDLE_OVERRIDE_ENABLE(s);

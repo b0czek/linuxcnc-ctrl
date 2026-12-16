@@ -1,6 +1,7 @@
 #include "linuxcnc_grpc/linuxcnc/nml_adapter.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -41,20 +42,6 @@ namespace linuxcnc::server {
 
 #ifdef LINUXCNC_GRPC_HAS_NML
 namespace {
-EmcPose to_emc_pose(const NmlPose& pose) {
-  EmcPose result{};
-  result.tran.x = pose.values[0];
-  result.tran.y = pose.values[1];
-  result.tran.z = pose.values[2];
-  result.a = pose.values[3];
-  result.b = pose.values[4];
-  result.c = pose.values[5];
-  result.u = pose.values[6];
-  result.v = pose.values[7];
-  result.w = pose.values[8];
-  return result;
-}
-
 NmlPose from_emc_pose(const EmcPose& pose) {
   NmlPose result;
   result.values = {pose.tran.x, pose.tran.y, pose.tran.z, pose.a, pose.b,
@@ -480,22 +467,21 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   motion.analog_output.assign(std::begin(status->motion.analog_output),
                               std::end(status->motion.analog_output));
   snapshot->io_stat.pocket_prepped = status->io.tool.pocketPrepped;
+  snapshot->io_stat.tool_prepped = status->io.tool.toolPrepped;
   snapshot->io_stat.tool_in_spindle = status->io.tool.toolInSpindle;
   snapshot->io_stat.tool_from_pocket = status->io.tool.toolFromPocket;
   snapshot->io_stat.mist = status->io.coolant.mist;
   snapshot->io_stat.flood = status->io.coolant.flood;
   snapshot->io_stat.estop = status->io.aux.estop;
   snapshot->tool_table.clear();
+  // The table as linuxcnc.stat.tool_table exports it, copied whole.
   if (tool_mmap_user() == 0) {
-    CANON_TOOL_TABLE table[CANON_POCKETS_MAX];
-    int last = 0;
-    if (tooldata_snapshot(table, &last) == 0) {
-      last = std::min(CANON_POCKETS_MAX - 1, last);
-      for (int index = 0; index <= last; ++index) {
-        NmlToolEntry value;
-        fill_tool(table[index], &value);
-        snapshot->tool_table.push_back(std::move(value));
-      }
+    std::array<CANON_TOOL_TABLE, CANON_POCKETS_MAX> table{};
+    const int count = tooldata_get_all(table.data(), CANON_POCKETS_MAX);
+    for (int index = 0; index < count; ++index) {
+      NmlToolEntry value;
+      fill_tool(table.at(static_cast<std::size_t>(index)), &value);
+      snapshot->tool_table.push_back(std::move(value));
     }
   }
   // LinuxCNC writes the errors of a task cycle before the status of that
@@ -834,59 +820,6 @@ CommandSubmission NmlAdapter::submit(
             case NmlCommandKind::LoadToolTable: {
               auto value = std::make_unique<EMC_TOOL_LOAD_TOOL_TABLE>();
               value->file[0] = '\0';
-              message = std::move(value);
-              break;
-            }
-            case NmlCommandKind::SetTool: {
-              auto value = std::make_unique<EMC_TOOL_UPDATE>();
-              value->toolno = command.tool.tool_no;
-              if (command.tool.has_pocket_no) {
-                value->fields |= EMC_TOOL_UPDATE_POCKET;
-                value->pocket = command.tool.pocket_no;
-              }
-              if (command.tool.has_offset) {
-                value->fields |= EMC_TOOL_UPDATE_OFFSET;
-                value->offset_axes =
-                    command.tool.offset_values == 9
-                        ? 0x1ff
-                        : (1 << command.tool.offset_values) - 1;
-              }
-              if (command.tool.has_wear_offset) {
-                value->fields |= EMC_TOOL_UPDATE_WEAR_OFFSET;
-                value->wear_offset_axes =
-                    command.tool.wear_offset_values == 9
-                        ? 0x1ff
-                        : (1 << command.tool.wear_offset_values) - 1;
-              }
-              value->offset = to_emc_pose(command.tool.offset);
-              value->wear_offset = to_emc_pose(command.tool.wear_offset);
-              if (command.tool.has_diameter) {
-                value->fields |= EMC_TOOL_UPDATE_DIAMETER;
-                value->diameter = command.tool.diameter;
-              }
-              if (command.tool.has_front_angle) {
-                value->fields |= EMC_TOOL_UPDATE_FRONTANGLE;
-                value->frontangle = command.tool.front_angle;
-              }
-              if (command.tool.has_back_angle) {
-                value->fields |= EMC_TOOL_UPDATE_BACKANGLE;
-                value->backangle = command.tool.back_angle;
-              }
-              if (command.tool.has_orientation) {
-                value->fields |= EMC_TOOL_UPDATE_ORIENTATION;
-                value->orientation = command.tool.orientation;
-              }
-              if (command.tool.has_comment) {
-                value->fields |= EMC_TOOL_UPDATE_COMMENT;
-                std::strncpy(value->comment, command.tool.comment.c_str(),
-                             sizeof(value->comment) - 1);
-              }
-              message = std::move(value);
-              break;
-            }
-            case NmlCommandKind::DeleteTool: {
-              auto value = std::make_unique<EMC_TOOL_DELETE>();
-              value->toolno = command.integer;
               message = std::move(value);
               break;
             }

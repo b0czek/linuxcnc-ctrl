@@ -71,8 +71,6 @@ enum class NmlCommandKind {
   SetMist,
   SetFlood,
   LoadToolTable,
-  SetTool,
-  DeleteTool,
   SetDigitalOutput,
   SetAnalogOutput,
   SetDebugLevel,
@@ -93,21 +91,11 @@ struct NmlToolEntry {
   std::int32_t pocket_no = 0;
   NmlPose offset;
   NmlPose wear_offset;
-  std::size_t offset_values = 0;
-  std::size_t wear_offset_values = 0;
   double diameter = 0.0;
   double front_angle = 0.0;
   double back_angle = 0.0;
   std::int32_t orientation = 0;
   std::string comment;
-  bool has_pocket_no = false;
-  bool has_offset = false;
-  bool has_wear_offset = false;
-  bool has_diameter = false;
-  bool has_front_angle = false;
-  bool has_back_angle = false;
-  bool has_orientation = false;
-  bool has_comment = false;
 };
 
 struct NmlTaskStatus {
@@ -248,6 +236,7 @@ struct NmlIoStatus {
   std::int32_t pocket_prepped = 0;
   std::int32_t tool_in_spindle = 0;
   std::int32_t tool_from_pocket = 0;
+  std::int32_t tool_prepped = 0;
   bool mist = false;
   bool flood = false;
   bool estop = false;
@@ -263,8 +252,6 @@ struct NmlCommand {
   std::string text;
   std::string path;
   NmlPose pose;
-  NmlPose wear_pose;
-  NmlToolEntry tool;
   // Preparation is restricted to bounded handoff work on the serialized
   // command worker. Completion/failure callbacks finalize external state.
   std::function<void(NmlCommand&)> prepare;
@@ -321,8 +308,6 @@ inline NmlCommandRouting nml_command_routing(const NmlCommand& command) {
       routing.idle_when_overtaken = true;
       break;
     case NmlCommandKind::LoadToolTable:
-    case NmlCommandKind::SetTool:
-    case NmlCommandKind::DeleteTool:
     case NmlCommandKind::SetJointAvailability:
     case NmlCommandKind::SetSpindleAvailability:
       routing.task_queued = true;

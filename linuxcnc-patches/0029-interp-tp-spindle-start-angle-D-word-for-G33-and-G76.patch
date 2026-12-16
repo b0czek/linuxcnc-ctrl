@@ -191,7 +191,7 @@ index c807138..6546878 100644
  'G76' uses a fixed compound-infeed direction, with the side selected by the
  sign of 'Q'. 'G76.1' takes the same words and alternates roughing passes across
 diff --git a/docs/src/gcode/overview.adoc b/docs/src/gcode/overview.adoc
-index 777efc6..9f81e3d 100644
+index 8011a67..fa7f033 100644
 --- a/docs/src/gcode/overview.adoc
 +++ b/docs/src/gcode/overview.adoc
 @@ -116,7 +116,8 @@ The table includes N and O for completeness, even though, as defined above, line
@@ -230,7 +230,7 @@ index 172ce6d..0f5b27c 100644
  	double jerk;			/* jerk for traj */
      double ini_maxjerk;
 diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
-index da250ca..de64365 100644
+index a5ffeaf..4fce272 100644
 --- a/src/emc/nml_intf/canon.hh
 +++ b/src/emc/nml_intf/canon.hh
 @@ -444,7 +444,7 @@ extern void STOP_CUTTER_RADIUS_COMPENSATION();
@@ -243,10 +243,10 @@ index da250ca..de64365 100644
  
  
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 91b6c59..4b94355 100644
+index fee4fa5..4bce93e 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
-@@ -1220,6 +1220,7 @@ void EMC_TRAJ_SET_SPINDLESYNC::update(CMS * cms)
+@@ -1186,6 +1186,7 @@ void EMC_TRAJ_SET_SPINDLESYNC::update(CMS * cms)
      EMC_TRAJ_CMD_MSG::update(cms);
      cms->update(feed_per_revolution);
      cms->update(velocity_mode);
@@ -255,10 +255,10 @@ index 91b6c59..4b94355 100644
  
  /*
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index d5bb990..572d699 100644
+index b33e855..d77ae68 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -428,7 +428,7 @@ extern int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center, c
+@@ -425,7 +425,7 @@ extern int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center, c
          normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
          double vlimit_scale);
  extern int emcTrajSetTermCond(int cond, double tolerance);
@@ -268,10 +268,10 @@ index d5bb990..572d699 100644
  extern int emcTrajSetHome(const EmcPose& home);
  extern int emcTrajClearProbeTrippedFlag();
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index 3b782c3..f20d29a 100644
+index 8486fce..ed832be 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -858,7 +858,8 @@ class EMC_TRAJ_SET_SPINDLESYNC:public EMC_TRAJ_CMD_MSG {
+@@ -860,7 +860,8 @@ class EMC_TRAJ_SET_SPINDLESYNC:public EMC_TRAJ_CMD_MSG {
        : EMC_TRAJ_CMD_MSG(EMC_TRAJ_SET_SPINDLESYNC_TYPE, sizeof(EMC_TRAJ_SET_SPINDLESYNC)),
          spindle(0),
          feed_per_revolution(0.0),
@@ -281,7 +281,7 @@ index 3b782c3..f20d29a 100644
      {};
  
      // Sub-class update() calls base-class update()
-@@ -868,6 +869,7 @@ class EMC_TRAJ_SET_SPINDLESYNC:public EMC_TRAJ_CMD_MSG {
+@@ -870,6 +871,7 @@ class EMC_TRAJ_SET_SPINDLESYNC:public EMC_TRAJ_CMD_MSG {
      int spindle;
      double feed_per_revolution;
      bool velocity_mode;
@@ -290,7 +290,7 @@ index 3b782c3..f20d29a 100644
  
  class EMC_TRAJ_SET_OFFSET:public EMC_TRAJ_CMD_MSG {
 diff --git a/src/emc/rs274ngc/canonmodule.cc b/src/emc/rs274ngc/canonmodule.cc
-index 002be0c..66138b4 100644
+index f9eacaa..6358643 100644
 --- a/src/emc/rs274ngc/canonmodule.cc
 +++ b/src/emc/rs274ngc/canonmodule.cc
 @@ -18,6 +18,7 @@
@@ -316,10 +316,10 @@ index 002be0c..66138b4 100644
      def("START_SPINDLE_COUNTERCLOCKWISE",&START_SPINDLE_COUNTERCLOCKWISE);
      def("STOP_CUTTER_RADIUS_COMPENSATION",&STOP_CUTTER_RADIUS_COMPENSATION);
 diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
-index 699bf0d..471cc75 100644
+index 66844b0..069ea72 100644
 --- a/src/emc/rs274ngc/gcodemodule.cc
 +++ b/src/emc/rs274ngc/gcodemodule.cc
-@@ -622,7 +622,7 @@ void START_CUTTER_RADIUS_COMPENSATION(int /*direction*/) {}
+@@ -656,7 +656,7 @@ void START_CUTTER_RADIUS_COMPENSATION(int /*direction*/) {}
  void STOP_CUTTER_RADIUS_COMPENSATION(int /*direction*/) {}
  void START_SPEED_FEED_SYNCH() {}
  // G33/G33.1/G76 pitch: inches advanced per spindle revolution.
@@ -345,10 +345,10 @@ index 219a007..7aaeaa2 100644
  
    if (block->dollar_flag) {
 diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
-index 354433e..b300323 100644
+index d202685..5b022b4 100644
 --- a/src/emc/rs274ngc/interp_convert.cc
 +++ b/src/emc/rs274ngc/interp_convert.cc
-@@ -5834,7 +5834,10 @@ int Interp::convert_straight(int move,   //!< either G_0 or G_1
+@@ -5742,7 +5742,10 @@ int Interp::convert_straight(int move,   //!< either G_0 or G_1
      CHP(check_spindle_sync_feed(settings, block->k_number, "G33", delta,
                                  min_abs_over_range(settings->current_x, end_x)));
      suspend_speed_override(settings);
@@ -360,7 +360,7 @@ index 354433e..b300323 100644
      STRAIGHT_FEED(block->line_number, end_x, end_y, end_z, AA_end, BB_end, CC_end, u_end, v_end, w_end);
      STOP_SPEED_FEED_SYNCH();
      restore_speed_override(settings);
-@@ -5967,7 +5970,8 @@ threading_pass(setup_pointer settings, block_pointer block,
+@@ -5875,7 +5878,8 @@ threading_pass(setup_pointer settings, block_pointer block,
  	       double start_y, double start_z, double zoff, double end_zoff,
  	       double taper_dist,
  	       int entry_taper, int exit_taper, double taper_pitch,
@@ -370,7 +370,7 @@ index 354433e..b300323 100644
      FINISH_G76_APPROACH();
      STRAIGHT_TRAVERSE(block->line_number, boring?
  		      safe_x + depth - end_depth:
-@@ -5976,20 +5980,20 @@ threading_pass(setup_pointer settings, block_pointer block,
+@@ -5884,20 +5888,20 @@ threading_pass(setup_pointer settings, block_pointer block,
      if(taper_dist && entry_taper) {
  	START_G76_CUT();
  	DISABLE_FEED_OVERRIDE();
@@ -394,7 +394,7 @@ index 354433e..b300323 100644
      }
  
      if(taper_dist && exit_taper) {
-@@ -6084,7 +6088,8 @@ tapered_pass(int boring, double start_x, double start_z,
+@@ -5992,7 +5996,8 @@ tapered_pass(int boring, double start_x, double start_z,
  // Make one threading pass along a tapered XZ drive line.
  static void
  tapered_threading_pass(setup_pointer settings, block_pointer block,
@@ -404,7 +404,7 @@ index 354433e..b300323 100644
      FINISH_G76_APPROACH();
      STRAIGHT_TRAVERSE(block->line_number, g.back_x,
  		      start_y, g.pass_start_z, AABBCC); // back
-@@ -6092,18 +6097,18 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
+@@ -6000,18 +6005,18 @@ tapered_threading_pass(setup_pointer settings, block_pointer block,
      if(g.entry) {
  	START_G76_CUT();
  	DISABLE_FEED_OVERRIDE();
@@ -426,7 +426,7 @@ index 354433e..b300323 100644
      }
  
      if(g.exit) {
-@@ -6245,6 +6250,9 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -6153,6 +6158,9 @@ int Interp::convert_threading_cycle(block_pointer block,
      int entry_taper = taper_flags & 1;
      int exit_taper = taper_flags & 2;
  
@@ -436,7 +436,7 @@ index 354433e..b300323 100644
      double depth, zoff;
      int pass = 1;
  
-@@ -6325,12 +6333,13 @@ int Interp::convert_threading_cycle(block_pointer block,
+@@ -6233,12 +6241,13 @@ int Interp::convert_threading_cycle(block_pointer block,
  	if(i == 0)
  	    lock_speed_override(settings);
  	if(tapered_drive_line) {
@@ -453,12 +453,12 @@ index 354433e..b300323 100644
      }
      restore_speed_override(settings);
 diff --git a/src/emc/sai/saicanon.cc b/src/emc/sai/saicanon.cc
-index a45ebab..5123d50 100644
+index 962fd5b..71c60ea 100644
 --- a/src/emc/sai/saicanon.cc
 +++ b/src/emc/sai/saicanon.cc
-@@ -751,8 +751,15 @@ int GET_EXTERNAL_AXIS_MASK() {return _sai._axis_mask;}
+@@ -726,8 +726,15 @@ int GET_EXTERNAL_AXIS_MASK() {return _sai._axis_mask;}
  double GET_EXTERNAL_ANGLE_UNITS() {return 1.0;}
- int GET_EXTERNAL_SELECTED_TOOL_SLOT() { return 0; }
+ int GET_EXTERNAL_SELECTED_TOOL() { return _sai._selected_tool; }
  int GET_EXTERNAL_SPINDLE_OVERRIDE_ENABLE(int /*spindle*/) {return so_enable;}
 -void START_SPEED_FEED_SYNCH(int /*spindle*/, double sync, bool vel)
 -{PRINT("START_SPEED_FEED_SYNC(%f,%d)\n", sync, vel);}
@@ -475,10 +475,10 @@ index a45ebab..5123d50 100644
  
  int GET_EXTERNAL_DIGITAL_INPUT(int /*index*/, int def) { return def; }
 diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
-index 2276d89..69401af 100644
+index 58a227d..00db662 100644
 --- a/src/emc/task/emccanon.cc
 +++ b/src/emc/task/emccanon.cc
-@@ -1404,13 +1404,14 @@ void STOP_CUTTER_RADIUS_COMPENSATION()
+@@ -1405,13 +1405,14 @@ void STOP_CUTTER_RADIUS_COMPENSATION()
  
  
  
@@ -495,10 +495,10 @@ index 2276d89..69401af 100644
      canon.spindle[spindle].synched = 1;
  }
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 2834107..f445d0c 100644
+index e192d53..f4b685c 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -2884,7 +2884,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2835,7 +2835,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  
      case EMC_TRAJ_SET_SPINDLESYNC_TYPE:
          emcTrajSetSpindlesyncMsg = reinterpret_cast<EMC_TRAJ_SET_SPINDLESYNC *>(cmd);
@@ -792,7 +792,7 @@ index aa10274..cd9a282 100644
  
  /**
 diff --git a/tests/interp/compile/use-rs274.cc b/tests/interp/compile/use-rs274.cc
-index 6afd929..f253fbb 100644
+index 99491e6..fac7a00 100644
 --- a/tests/interp/compile/use-rs274.cc
 +++ b/tests/interp/compile/use-rs274.cc
 @@ -86,7 +86,7 @@ void SET_NAIVECAM_TOLERANCE(double tolerance) {}

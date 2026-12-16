@@ -1,3 +1,4 @@
+upstream-tool-table-rework.patch
 0001-export-spindle-speed-feedback.patch
 0002-expose-interpreter-coordinate-data-in-status.patch
 0003-preserve-g96-g97-across-task-mode-switches.patch
@@ -9,7 +10,7 @@
 0009-threading-stop-clear-and-pass-stepping.patch
 0010-rs274-support-native-gcode-preview.patch
 0011-motion-arm-single-step-during-active-execution.patch
-0012-emc-own-transactional-tool-CRUD-in-task.patch
+0031-tooldata-add-an-SQLite-tool-database-storage-module.patch
 0013-rs274ngc-add-composable-executor-stdglue.patch
 0014-fix-spindle-publish-modal-CSS-maximum-in-status.patch
 0015-rs274ngc-pass-spindle-selectors-to-remaps.patch

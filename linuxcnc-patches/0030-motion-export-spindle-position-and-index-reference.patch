@@ -59,10 +59,10 @@ encoder component counts in 32 bits and wraps on very long runs.
  15 files changed, 136 insertions(+), 4 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
-index f02e07b..a9a64e6 100644
+index d2f709f..ac273b5 100644
 --- a/docs/src/config/python-interface.adoc
 +++ b/docs/src/config/python-interface.adoc
-@@ -547,7 +547,14 @@ the joint dictionary entry above.
+@@ -566,7 +566,14 @@ the joint dictionary entry above.
  *enabled*:: '(returns integer)' -
    value of the spindle enabled flag.
  
@@ -78,7 +78,7 @@ index f02e07b..a9a64e6 100644
  
  *increasing*:: '(returns integer)' - unclear.
  
-@@ -558,6 +565,9 @@ the joint dictionary entry above.
+@@ -577,6 +584,9 @@ the joint dictionary entry above.
  *override*:: '(returns float)' -
    spindle speed override scale.
  
@@ -293,10 +293,10 @@ index 0f5b27c..820cbd4 100644
  	int at_speed;
  	/* Resumable Stop's at-speed wait (see process_inputs()). */
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 4b94355..46df5b5 100644
+index 4bce93e..2aa7acb 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
-@@ -1126,6 +1126,7 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
+@@ -1092,6 +1092,7 @@ void EMC_SPINDLE_STAT::update(CMS * cms)
      cms->update(available);
      cms->update(availability_state);
      cms->update(availability_fault);
@@ -305,10 +305,10 @@ index 4b94355..46df5b5 100644
  
  /*
 diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
-index 572d699..61506c3 100644
+index d77ae68..5d12f77 100644
 --- a/src/emc/nml_intf/emc.hh
 +++ b/src/emc/nml_intf/emc.hh
-@@ -510,6 +510,7 @@ extern int emcSpindleSetAvailabilityConfig(int spindle, int controlled,
+@@ -504,6 +504,7 @@ extern int emcSpindleSetAvailabilityConfig(int spindle, int controlled,
                                             int initial_available,
                                             double timeout);
  extern int emcSpindleSetAvailability(int spindle, int available);
@@ -317,10 +317,10 @@ index 572d699..61506c3 100644
  // implementation functions for EMC_COOLANT types
  
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index f20d29a..dbed3ac 100644
+index ed832be..73f7270 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -1212,10 +1212,11 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
+@@ -1214,10 +1214,11 @@ class EMC_SPINDLE_STAT:public EMC_SPINDLE_STAT_MSG {
      int orient_fault;
      bool spindle_override_enabled;
      bool at_speed;
@@ -334,7 +334,7 @@ index f20d29a..dbed3ac 100644
  
  class EMC_MOTION_STAT:public EMC_MOTION_STAT_MSG {
 diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
-index b109c91..2ae84b0 100644
+index 86422a2..e4390cd 100644
 --- a/src/emc/nml_intf/emcops.cc
 +++ b/src/emc/nml_intf/emcops.cc
 @@ -224,7 +224,8 @@ EMC_SPINDLE_STAT::EMC_SPINDLE_STAT()
@@ -348,10 +348,10 @@ index b109c91..2ae84b0 100644
  }
  
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index f445d0c..16185d8 100644
+index f4b685c..c63c8a5 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -4813,6 +4813,16 @@ int main(int argc, char *argv[])
+@@ -4744,6 +4744,16 @@ int main(int argc, char *argv[])
  	    	}
  	    }
  	}
@@ -403,10 +403,10 @@ index 4c24ffd..4e04b26 100644
  {
      if (spindle < 0 || spindle >= EMCMOT_MAX_SPINDLES) return -1;
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-index 25b240e..f0e5ebd 100644
+index 1aa153c..eb4f2e4 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
 +++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-@@ -1474,6 +1474,7 @@ static PyObject *Stat_spindle_one(pyStatChannel *s, int spindleno) {
+@@ -1488,6 +1488,7 @@ static PyObject *Stat_spindle_one(pyStatChannel *s, int spindleno) {
      F(available);
      F(availability_state);
      F(availability_fault);

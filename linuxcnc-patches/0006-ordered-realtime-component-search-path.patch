@@ -84,7 +84,7 @@ index 027e3b3..ef68216 100644
  # The HALCMD variable must be split because it may contain options.
  # shellcheck disable=SC2086
 diff --git a/src/configure.ac b/src/configure.ac
-index 901de31..c7039b9 100644
+index 5ba138a..93a8a32 100644
 --- a/src/configure.ac
 +++ b/src/configure.ac
 @@ -685,6 +685,26 @@ AC_SUBST([TOOL_NML])

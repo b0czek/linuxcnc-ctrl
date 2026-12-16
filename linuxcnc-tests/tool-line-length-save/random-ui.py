@@ -59,19 +59,8 @@ if table() != before:
     fail("the table file was rewritten:\n" + table())
 print("tool.tbl unchanged, T3's line kept")
 
-print("*** a reload is refused while pocket 0 does not show the spindle tool")
+print("*** with T3's line shortened and the table reloaded, changes are saved")
 short_t3 = "T3 P3 Z+2.000000 ;shortened\n"
-with open("tool.tbl", "w") as f:
-    f.write("T2 P0 Z+1.000000\nT1 P1 Z+10.000000\n" + short_t3)
-c.load_tool_table()
-c.wait_complete()
-wait_error("pocket 0")
-s.poll()
-if s.tool_in_spindle != 1 or s.tool_table[0].id != 1:
-    fail("reload changed the spindle: status T%d, pocket 0 T%d"
-         % (s.tool_in_spindle, s.tool_table[0].id))
-
-print("*** with the file matching the machine, the reload and changes work")
 with open("tool.tbl", "w") as f:
     f.write("T1 P0 Z+10.000000\nT2 P1 Z+1.000000\n" + short_t3)
 c.load_tool_table()

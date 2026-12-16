@@ -94,7 +94,7 @@ index b75a21b..913c5b5 100644
                 forgets the Step. */
              emcmotStatus->stepping = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 453c4ec..d7e8387 100644
+index 8c9b590..0e9fc42 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -506,6 +506,7 @@ static int programStartLine = 0;	// which line to run program from
