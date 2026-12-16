@@ -11,7 +11,7 @@ Subject: [PATCH] fix(spindle): publish modal CSS maximum in status
  4 files changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
-index 9cbbd4c..4427c4a 100644
+index 57a9070..4024697 100644
 --- a/src/emc/task/emccanon.cc
 +++ b/src/emc/task/emccanon.cc
 @@ -2869,7 +2869,9 @@ void SPINDLE_RETRACT_TRAVERSE()
@@ -26,10 +26,10 @@ index 9cbbd4c..4427c4a 100644
  
  template <class MSG=EMC_SPINDLE_ON>
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 63efdc5..59d89cb 100644
+index e36e3c0..cfe38f4 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -1167,7 +1167,7 @@ static void emcTaskStopProgress()
+@@ -1170,7 +1170,7 @@ static void emcTaskStopProgress()
          bool spindle_output_active = false;
          for (int s = 0; s < emcStatus->motion.traj.spindles; ++s) {
              const auto &status = emcStatus->motion.spindle[s];
@@ -52,10 +52,10 @@ index 34a0b98..6ecd6a4 100644
  		stat[s].feedback = emcmotStatus.spindle_status[s].spindleSpeedIn * 60.0;
  		stat[s].brake = emcmotStatus.spindle_status[s].brake;
 diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-index 0d98f00..9233c4a 100644
+index a186eda..be3c8f8 100644
 --- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
 +++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
-@@ -1468,6 +1468,7 @@ static PyObject *Stat_spindle_one(pyStatChannel *s, int spindleno) {
+@@ -1477,6 +1477,7 @@ static PyObject *Stat_spindle_one(pyStatChannel *s, int spindleno) {
      F2("override_enabled", spindle_override_enabled);
      F(speed);
      F(feedback);

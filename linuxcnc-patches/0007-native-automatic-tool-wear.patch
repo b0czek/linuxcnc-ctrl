@@ -1,0 +1,3042 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Fri, 14 Aug 2026 18:32:49 +0200
+Subject: [PATCH] native automatic tool wear
+
+Every tool has a nine-axis wear offset next to its geometry offset,
+stored in the tool table file as WX-WW. G10 L3 sets wear per axis. G43,
+G43 H, G43.2 H and G43.4 apply geometry plus wear, and a built-in M6 or
+M61 applies the new tool's geometry plus wear itself (G49 for no tool),
+replacing upstream's RETAIN_G43. An offset command in the same block runs
+after it. #5401-#5409 hold the loaded tool's stored geometry, #5430-#5438
+its stored wear, and #5081-#5089 the applied offset.
+
+The offset changes together with the tool. Canon attaches an offset
+commanded right behind a tool change (the automatic one, or G43/G49 in
+the same block) to that EMC_TOOL_LOAD or EMC_TOOL_SET_NUMBER, and task
+applies it to motion and to stat.tool_offset in the cycle the tool takes
+effect; an aborted change drops it. CHANGE_TOOL_NUMBER flushes buffered
+motion first. Abort, E-stop and the error paths that clear the
+interpreter list reset canon's offset from task status, and
+Interp::synch() reads the interpreter's offset back from canon, so an
+abort never leaves one tool's offset applied with another tool loaded.
+M61 under cutter radius compensation is refused before anything changes,
+as M6 is.
+
+A tool line may hold at most 510 characters before its newline. A longer
+line is refused when the table is read, never cut, and reported to the
+operator, naming the loaded tool if the line is its; a table read with
+refused lines is not written over until it is read again without them. A
+tool whose line would be too long to write leaves the file as it was. A
+G10 whose write fails is not kept in memory and fails with an operator
+error; a random changer's tool change whose write fails is reported and
+fails, with the tools swapped in memory as they are in the changer.
+
+Python: wxoffset-wwoffset in stat.tool_table entries (after pocketno) and
+in toolinfo(), wear_offset on the interpreter's tool object, and the
+same fields on rs274.interpret.Tool. The gcode module reads wear from an
+entry that has the fields and takes it in set_tool_table_entry(), and
+each parse starts without a tool offset.
+
+Built on upstream's ToolTable (tooltable.{hh,cc}). Differences from the
+patch on the index-based tool table:
+
+- Wear words are parsed in tooldata_parse_line() only, which the task's
+  table and rs274's standalone reader both use. The 510-character check
+  on reading is tooldata_read_line(), used by both readers.
+- EMC_TOOL_SET_OFFSET.wear_offset follows upstream's convention for the
+  other fields: an axis left NaN keeps what the table has, so a sender
+  that sets no wear leaves it alone. ToolTable::set_offset() takes it and
+  updates the spindle's copy of the loaded tool too.
+- ToolTable::write() formats every line first, and refuses while lines
+  refused on read would be lost. It writes a temporary file next to the
+  table, syncs it and renames it over the table (resolved through a
+  symbolic link, keeping the link and the file's mode), so a write that
+  fails leaves the table as it was. Upstream's
+  semantics stay: of duplicate tool numbers the first is used, and lines
+  read() skipped for other reasons are dropped on the next write, with a
+  warning.
+- Lookups are by tool number, so the automatic offset uses the tool
+  convert_tool_change() or M61 left in the spindle.
+---
+ configs/sim/gmoccapy/gmoccapy_tool_sensor.ini |   1 -
+ docs/src/config/ini-config.adoc               |   4 -
+ docs/src/config/python-interface.adoc         |  10 +-
+ docs/src/gcode/g-code.adoc                    |  69 +++++++--
+ docs/src/gcode/m-code.adoc                    |  13 +-
+ docs/src/gcode/overview.adoc                  |  15 +-
+ docs/src/gcode/tool-compensation.adoc         |  35 ++++-
+ lib/python/rs274/interpret.py                 |  11 +-
+ src/emc/ini/linuxcnc_check_ini.py             |   1 -
+ src/emc/ini/update_ini.py                     |   1 -
+ src/emc/nml_intf/canon.hh                     |  13 +-
+ src/emc/nml_intf/emc.cc                       |   6 +
+ src/emc/nml_intf/emc.hh                       |  10 +-
+ src/emc/nml_intf/emc_nml.hh                   |  21 ++-
+ src/emc/nml_intf/emctool.h                    |  12 +-
+ src/emc/nml_intf/interpl.cc                   |  10 ++
+ src/emc/nml_intf/interpl.hh                   |   3 +
+ src/emc/rs274ngc/gcodemodule.cc               |  28 +++-
+ src/emc/rs274ngc/interp_array.cc              |   1 +
+ src/emc/rs274ngc/interp_check.cc              |   4 +-
+ src/emc/rs274ngc/interp_convert.cc            | 144 +++++++++++-------
+ src/emc/rs274ngc/interp_internal.hh           |   2 -
+ src/emc/rs274ngc/interp_parameter_def.hh      |  10 ++
+ src/emc/rs274ngc/pyemctypes.cc                |   2 +
+ src/emc/rs274ngc/rs274ngc_interp.hh           |   1 +
+ src/emc/rs274ngc/rs274ngc_pre.cc              |  34 ++++-
+ src/emc/sai/driver.cc                         |  10 +-
+ src/emc/sai/saicanon.cc                       |   4 +-
+ src/emc/task/emccanon.cc                      |  48 +++++-
+ src/emc/task/emctask.cc                       |   4 +
+ src/emc/task/emctaskmain.cc                   |  32 +++-
+ src/emc/task/taskclass.cc                     |  98 +++++++++---
+ src/emc/task/taskclass.hh                     |   5 +-
+ src/emc/tooldata/tooldata.hh                  |  15 +-
+ src/emc/tooldata/tooldata_common.cc           | 126 +++++++++++----
+ src/emc/tooldata/tooltable.cc                 | 132 ++++++++++++++--
+ src/emc/tooldata/tooltable.hh                 |  28 ++--
+ src/emc/usr_intf/axis/extensions/emcmodule.cc |  29 +++-
+ tests/ccomp/lathe-comp/expected               |   4 +
+ tests/ccomp/mill-g90g91g92/expected           |   1 +
+ tests/ccomp/mill-line-arc-entry/expected      |   1 +
+ tests/gcode-renderer/test_renderer.py         |  82 ++++++++++
+ tests/interp/cam-nisley/expected              |   1 +
+ tests/interp/compile/use-rs274.cc             |   3 +-
+ tests/interp/g10/g10-l1-l10/expected          |   4 +
+ tests/interp/g10/g10-l11/expected             |  10 +-
+ tests/interp/g72-facing/expected              |   1 +
+ tests/interp/g72-missing-iteration/expected   |   1 +
+ tests/interp/g76/expected                     |   1 +
+ .../preview-tools/nonrandom-loaded/expected   |   3 +
+ tests/interp/preview-tools/nonrandom/expected |   3 +
+ tests/interp/preview-tools/random/expected    |   3 +
+ tests/remap/introspect/expected               |  25 +--
+ tests/remap/oword-pycall/expected             |  23 +--
+ tests/t0/nonrandom/expected-gcode-output      |   4 +-
+ tests/t0/random-with-t0/expected-gcode-output |   2 +-
+ .../random-without-t0/expected-gcode-output   |   2 +-
+ tests/tlo/test-ui.py                          |   6 +-
+ tests/toolchanger/m61/test-ui.py              |  27 +++-
+ .../nonrandom/expected-gcode-output           |  12 +-
+ .../random/expected-gcode-output              |  12 +-
+ 61 files changed, 972 insertions(+), 251 deletions(-)
+
+diff --git a/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini b/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini
+index 37daf10..bbcdfc2 100644
+--- a/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini
++++ b/configs/sim/gmoccapy/gmoccapy_tool_sensor.ini
+@@ -61,7 +61,6 @@ SUBROUTINE_PATH = macros
+ 
+ # optional features - a bit mask to selectively turn on experimental/dubious features
+ # see 
+-# RETAIN_G43           0x00000001
+ # OWORD_N_ARGS         0x00000002
+ # INI_VARS             0x00000004
+ # HAL_PIN_VARS         0x00000008
+diff --git a/docs/src/config/ini-config.adoc b/docs/src/config/ini-config.adoc
+index a99a87e..2d7a99e 100644
+--- a/docs/src/config/ini-config.adoc
++++ b/docs/src/config/ini-config.adoc
+@@ -626,9 +626,6 @@ The maximum number of `USER_M_PATH` directories is defined at compile time (typ:
+   Allows G-code programs to read the values of HAL pins using the format #<_hal[HAL item]>.
+   Variable access is read-only.
+   See <<sec:overview-parameters,G-code Parameters>> for more details and an important caveat.
+-* `RETAIN_G43 = 0` (Default: 0) +
+-  When set, you can  turn on G43 after loading the first tool, and then not worry about it through the program.
+-  When you finally unload the last tool, G43 mode is canceled.
+ * `OWORD_NARGS = 0` (Default: 0) +
+   If this feature is enabled then a called subroutine can determine the number of actual positional parameters passed by inspecting the +#<n_args>+ parameter.
+ * `NO_DOWNCASE_OWORD = 0` (Default: 0) +
+@@ -652,7 +649,6 @@ The above six options were controlled by the `FEATURES` bitmask in versions of L
+ This INI tag will no longer work. +
+ For reference:
+ ----
+-FEATURES & 0x1  -> RETAIN_G43
+ FEATURES & 0x2  -> OWORD_NARGS
+ FEATURES & 0x4  -> INI_VARS
+ FEATURES & 0x8  -> HAL_PIN_VARS
+diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
+index 11ed5fe..58e8d69 100644
+--- a/docs/src/config/python-interface.adoc
++++ b/docs/src/config/python-interface.adoc
+@@ -391,8 +391,11 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+ *tool_table*:: '(returns tuple of tool_results)' -
+   list of tool entries. Each entry is a sequence of the following fields:
+   id, xoffset, yoffset, zoffset, aoffset, boffset, coffset, uoffset, voffset,
+-  woffset, diameter, frontangle, backangle, orientation, pocketno. The id,
+-  orientation and pocketno are integers and the rest are floats. Find a tool
++  woffset, diameter, frontangle, backangle, orientation, pocketno, wxoffset,
++  wyoffset, wzoffset, waoffset, wboffset, wcoffset, wuoffset, wvoffset,
++  wwoffset. The x..w offsets are the geometry offsets and the wx..ww ones
++  the wear offsets. The id, orientation and pocketno are integers and the
++  rest are floats. Find a tool
+   by its id; the order of the entries has no meaning. The pocketno is the
+   tool's pocket number from the tool table; the tool in the spindle has
+   pocketno 0 on a random changer. For the tool in the spindle use
+@@ -416,7 +419,8 @@ else:
+   _toolno_ must be greater than zero and less than or equal to the highest tool number in use.
+   Dictionary items include all tooldata items:
+   'toolno', 'pocketno', 'diameter','frontangle','backangle','orientation',
+-  'xoffset','yoffset', ...  'woffset', 'comment'. +
++  'xoffset','yoffset', ...  'woffset', 'wxoffset','wyoffset', ...
++  'wwoffset', 'comment'. +
+   As an example, the following script
+ [source,python]
+ ----
+diff --git a/docs/src/gcode/g-code.adoc b/docs/src/gcode/g-code.adoc
+index 8162e52..f8f9d01 100644
+--- a/docs/src/gcode/g-code.adoc
++++ b/docs/src/gcode/g-code.adoc
+@@ -66,6 +66,7 @@ as the 'L number', and so on for any other letter.
+ |<<gcode:g8,G8>>                   |Radius Mode (lathe)
+ |<<gcode:g10-l0,G10 L0>>           |Reload Tool Table Data
+ |<<gcode:g10-l1,G10 L1>>           |Set Tool Table Entry
++|<<gcode:g10-l3,G10 L3>>           |Set Tool Wear Offset
+ |<<gcode:g10-l10,G10 L10>>         |Set Tool Table, Calculated, Workpiece
+ |<<gcode:g10-l11,G10 L11>>         |Set Tool Table, Calculated, Fixture
+ |<<gcode:g10-l2,G10 L2>>           |Coordinate System Origin Setting
+@@ -705,7 +706,7 @@ current tool loaded in spindle.
+ 
+ [NOTE]
+ 
+-When using G10 L0, tool parameters (#5401-#5413) will be
++When using G10 L0, tool parameters (#5401-#5413 and #5430-#5438) will be
+ updated immediately and any altered tool diameters will be
+ used for subsequent G41,42 cutter radius compensation
+ commands. Existing G43 tool length compensation values will
+@@ -748,6 +749,29 @@ It is an error if:
+ For more information on cutter orientation used by the 'Q' word,
+ see the <<sec:lathe-tool-orientation,Lathe Tool Orientation>> diagram.
+ 
++[[gcode:g10-l3]]
++== G10 L3 Set Tool Wear Offset(((G10 L3 Tool Wear Offset)))
++
++[source,ngc]
++----
++G10 L3 P- axes
++----
++
++G10 L3 replaces the supplied absolute wear values for an existing nonzero
++tool. Omitted axes remain unchanged and an explicit zero clears that wear
++axis. Values use ordinary program-unit conversion; X also follows G7/G8
++diameter/radius interpretation. R, I, J, and Q are not allowed.
++
++[source,ngc]
++----
++G10 L3 P7 X0.050 Z-0.010
++----
++
++The tool table is persisted and the stored wear parameters '5430-5438'
++are refreshed when P is the loaded tool, but an active motion offset
++(and so '5081-5089') is not changed until G43 is executed or the tool is
++changed again.
++
+ [[gcode:g10-l2]]
+ == G10 L2 Set Coordinate System(((G10 L2 Coordinate System)))
+ 
+@@ -857,6 +881,14 @@ the given axes will become the given values. The axes that are not
+ specified in the G10 L10 command will not be changed. This could be
+ useful with a probe move as described in the <<gcode:g38,G38>> section.
+ 
++G10 L10 (and G10 L11) set the geometry offset only, computed from the
++position without the applied tool offset; the tool's stored wear
++(<<gcode:g10-l3,G10 L3>>) is left as it is and is not taken into account.
++With non-zero wear, the next G43 applies geometry plus wear, so the
++touched-off axis then reads the given value minus that wear. Clear the
++wear first (for example `G10 L3 P1 X0 Z0`) if the touch-off should hold
++exactly.
++
+ .G10 L10 Example
+ [source,ngc]
+ ----
+@@ -1607,12 +1639,19 @@ G43 <H->
+ 
+ 'G43' without an H word uses the currently loaded tool from the last 'T__n__ M6'.
+ 
+-'G43 H__n__' uses the offset for tool _n_.
++'G43 H__n__' uses the sum of the geometry and wear offsets for tool _n_
++on all nine axes. Repeating G43 replaces the active value and is idempotent.
++
++The tool length compensation values actually applied to motion, geometry
++plus wear, are stored in the numbered parameters '5081-5089'.
+ 
+-The tool length compensation values actually applied to motion are stored
+-in the numbered parameters '5081-5089'.  The numbered parameters
+-'5401-5409' instead hold the loaded tool's stored offset, refreshed on tool
+-change ('M6') and 'G10 L1'/'L10'/'L11'.
++When LinuxCNC starts with a tool already in the spindle (a random
++toolchanger keeps it across a restart), that tool's offset is not
++applied: '5401-5409' and '5430-5438' hold its stored geometry and wear,
++but '5081-5089' are 0 until 'G43', 'M6' or 'M61'.  The numbered
++parameters '5401-5409' instead hold the loaded tool's stored geometry
++offset and '5430-5438' its stored wear, refreshed on tool change ('M6',
++'M61') and 'G10 L1'/'L3'/'L10'/'L11'.
+ 
+ [NOTE]
+ 'G43 H0' is a little special.  Its behavior is different on random
+@@ -1678,7 +1717,7 @@ G43.2 H- or axes-
+ 
+ * 'H' - tool number
+ 
+-* 'G43.2 H__n__' - applies an additional simultaneous tool offset to subsequent motions by adding the offset(s) of tool _n_.
++* 'G43.2 H__n__' - applies an additional simultaneous tool offset to subsequent motions by adding the geometry plus wear offset(s) of tool _n_.
+ 
+ * 'G43.2 axes' - applies an additional simultaneous tool offset to subsequent motions by adding the value(s) of any axis words.
+ 
+@@ -1702,10 +1741,8 @@ G43.2 X0.01 Z0.02 (also add 0.01 to the x tool offset and 0.02 to the z tool off
+ M2 (end program)
+ ----
+ 
+-You can sum together an arbitrary number of offsets by calling G43.2
+-more times.  There are no built-in assumptions about which numbers are
+-geometry offsets and which are wear offsets, or that you should have
+-only one of each.
++You can sum together an arbitrary number of independent offsets by calling
++G43.2 more times.
+ 
+ Like the other G43 commands, G43.2 does not cause any motion. The next
+ time a compensated axis is moved, that axis's endpoint is the compensated location.
+@@ -1737,8 +1774,10 @@ offset and switches back to identity kinematics, as long as the offset
+ in effect is still 'G43.4''s and no 'G12.1' or 'G13.1' has selected a
+ kinematics since.
+ 
+-The H word, the offset itself and the parameters it lands in are
+-'G43''s. Which kinematics is the working one is declared by the module
++The H word, the offset itself (geometry plus wear) and the parameters it
++lands in are 'G43''s. While the offset in effect is 'G43.4''s, the
++automatic activation of a built-in 'M6' or 'M61' re-applies it as
++'G43.4', so a later 'G49' still undoes the switch. Which kinematics is the working one is declared by the module
+ (KINSTYPE_PRIMARY, see the <<cha:switchable-kinematics,Switchable
+ Kinematics>> chapter), the number is not the answer; a module that
+ declares none rejects 'G43.4' at read time.
+@@ -1763,7 +1802,9 @@ It is an error if:
+ [[gcode:g49]]
+ == G49 Cancel Tool Length Compensation(((G49 Cancel Tool Length Offset)))
+ 
+-* 'G49' - cancels tool length compensation
++* 'G49' - cancels the complete active tool length compensation without
++  changing stored geometry or wear. It remains cancelled until G43 or a
++  subsequent built-in tool change.
+ 
+ 'G49' also switches a switchable kinematics module back to its identity
+ kinematics when it cancels a 'G43.4', undoing the switch that made. It
+diff --git a/docs/src/gcode/m-code.adoc b/docs/src/gcode/m-code.adoc
+index afa69cc..e74ef24 100644
+--- a/docs/src/gcode/m-code.adoc
++++ b/docs/src/gcode/m-code.adoc
+@@ -178,6 +178,7 @@ When the tool change is complete:
+ * If configured in the INI file some axis positions may move when a M6
+   is issued. See the <<sub:ini:sec:emcio,EMCIO section>> for more
+   information on tool change options.
++* The selected tool's geometry plus wear offset is activated automatically.
+ * No other changes will be made. For example, coolant will continue to
+   flow during the tool change unless it has been turned off by an 'M9'.
+ 
+@@ -185,9 +186,9 @@ When the tool change is complete:
+ The 'T-' word is an integer number designating the tool pocket number in
+ the carousel (not its index).
+ 
+-[WARNING]
+-The tool length offset is not changed by 'M6', use '<<gcode:g43,G43>>' after the
+-'M6' to change the tool length offset.
++An explicit tool-offset command in the same block is applied afterward, so
++`M6 G49` completes with compensation cancelled. A remapped M6 that bypasses
++the built-in tool-change path is responsible for its own compensation.
+ 
+ The tool change may include axis motion.
+ It is OK (but not useful) to program a change to the tool already in the spindle.
+@@ -420,13 +421,13 @@ cutters and wire spark eroders but it is not limited to such applications.
+   currently in the spindle you can set that tool number without
+   doing a tool change.
+ 
+-[WARNING]
+-The tool length offset is not changed by 'M61', use '<<gcode:g43,G43>>' after
+-the 'M61' to change the tool length offset.
++The built-in M61 activates the resulting tool's geometry plus wear offset.
++An explicit command in the same block, such as `M61 Q7 G49`, takes precedence.
+ 
+ It is an error if:
+ 
+ * Q- is not 0 or greater
++* Cutter radius compensation is on, as for 'M6'; this includes 'M61 Q0'
+ 
+ [[mcode:m62-m65]]
+ == M62 - M65 Digital Output Control
+diff --git a/docs/src/gcode/overview.adoc b/docs/src/gcode/overview.adoc
+index 13ea9c5..8011a67 100644
+--- a/docs/src/gcode/overview.adoc
++++ b/docs/src/gcode/overview.adoc
+@@ -306,9 +306,11 @@ example '##2'  means the value of the parameter whose index is the
+   failed to close.  Used with G38.3 and G38.5. Volatile.
+ * '5081-5089' - Tool length offset currently applied to motion for X, Y,
+   Z, A, B, C, U, V & W, in the current program units.  Set by
+-  `G43`/`G43.1`/`G43.2`, and 0 when `G49` is in effect.  These report the
++  `G43`/`G43.1`/`G43.2`/`G43.4` and by the automatic activation of a
++  built-in `M6` or `M61`, and 0 when `G49` is in effect.  A tool offset
++  taken from the tool table is its geometry plus wear.  These report the
+   offset actually in effect, which differs from the loaded tool's stored
+-  offset in '5401-5409'. Volatile.
++  geometry in '5401-5409' and wear in '5430-5438'. Volatile.
+ * '5161-5169' - "G28" Home for X, Y, Z, A, B, C, U, V & W. Persistent.
+ * '5181-5189' - "G30" Home for X, Y, Z, A, B, C, U, V & W. Persistent.
+ * '5210' - 1 if "G52" or "G92" offset is currently applied, 0
+@@ -340,15 +342,18 @@ example '##2'  means the value of the parameter whose index is the
+   Persistent.
+ * '5399' - Result of M66 - Check or wait for input. Volatile.
+ * '5400' - Tool Number. Volatile.
+-* '5401-5409' - The loaded tool's stored offset for X, Y, Z, A, B, C, U, V
+-  & W. Refreshed from the tool table on tool change (`M6`), at startup, and
+-  by `G10 L1`/`L10`/`L11`. These are not affected by `G43`/`G43.1`/`G43.2`
++* '5401-5409' - The loaded tool's stored (geometry) offset for X, Y, Z, A,
++  B, C, U, V & W, without wear. Refreshed from the tool table on tool
++  change (`M6`, `M61`), at startup, and by `G10 L1`/`L3`/`L10`/`L11`. These are not affected by `G43`/`G43.1`/`G43.2`
+   or `G49`; for the offset actually applied to motion see '5081-5089'.
+   Volatile.
+ * '5410' - Tool Diameter. Volatile.
+ * '5411' - Tool Front Angle. Volatile.
+ * '5412' - Tool Back Angle. Volatile.
+ * '5413' - Tool Orientation. Volatile.
++* '5430-5438' - Stored wear offset for the loaded tool for X, Y, Z, A, B,
++  C, U, V & W. Refreshed like '5401-5409', and like them not affected by
++  `G43`-family codes or `G49`. Volatile.
+ * '5420-5428' - Current relative position in the active coordinate system
+   including all offsets and in the current program units for
+   X, Y, Z, A, B, C, U, V & W, volatile.
+diff --git a/docs/src/gcode/tool-compensation.adoc b/docs/src/gcode/tool-compensation.adoc
+index 36ab522..026a773 100644
+--- a/docs/src/gcode/tool-compensation.adoc
++++ b/docs/src/gcode/tool-compensation.adoc
+@@ -46,7 +46,7 @@ The 'Tool Table' is a text file that contains information about each tool.
+ The file is located in the same directory as your configuration and is called 'tool.tbl' by default.
+ A file name may be specified with the INI file [EMCIO]TOOL_TABLE setting.
+ The tools might be in a tool changer or just changed manually.
+-The file can be edited with a text editor or be updated using G10 L1.
++The file can be edited with a text editor or be updated using G10 L1 or G10 L3.
+ See the <<sec:lathe-tool-table,Lathe Tool Table>> section for an example of the lathe tool table format.
+ The maximum pocket number is 1000.
+ 
+@@ -72,6 +72,7 @@ In general, the tool table line format is:
+ - T - tool number (tool numbers must be unique)
+ - P - pocket number, 1-1000 (pocket numbers must be unique, Pocket 0 represents the spindle)
+ - X..W - tool offset on specified axis - floating-point
++- WX, WY, WZ, WA, WB, WC, WU, WV, WW - wear offset on the specified axis - floating-point
+ - D - tool diameter - floating-point, absolute value
+ - I - front angle (lathe only) - floating-point
+ - J - back angle (lathe only) - floating-point
+@@ -93,17 +94,38 @@ On a nonrandom toolchanger several tools may share a pocket number.
+ 
+ A line without a 'P' entry is a tool in pocket 0, which on a random toolchanger is the spindle.
+ 
+-LinuxCNC writes the file itself when a tool's data changes (G10 L1/L10/L11, a touch off)
++LinuxCNC writes the file itself when a tool's data changes (G10 L1/L3/L10/L11, a touch off)
+ and, on a random toolchanger, at every tool change.
+ A nonrandom toolchanger's tools are written in the order the file had them, a random toolchanger's in the order of their pockets.
+ Only the tool lines are written: lines that were skipped and lines that hold only a comment are no longer in the file afterwards.
+ 
++A line may be at most 510 characters long, not counting its newline (a
++carriage return before it counts as a character); a longer line is refused
++with an error and its tool is not loaded. While a table loaded with refused
++lines is in use, LinuxCNC refuses to save it, since that would delete those
++lines: shorten them and reload the table. A tool whose line would be too
++long to write is refused the same way. A refused save keeps the file as it
++was, and the change that needed it is not kept either; a refused save at a
++random toolchanger's tool change is reported and fails the change, with the
++tools swapped in memory as they are in the changer.
++
+ The units used for the length, diameter, etc., are in machine units.
+ 
++Wear offsets are stored independently from geometry offsets. Missing wear
++fields mean zero. For example:
++
++[source]
++----
++T7 P7 X+12.000000 Z+40.000000 WX+0.025000 WZ-0.010000
++----
++
++When G43 is active, LinuxCNC applies the sum of the geometry and wear
++offsets for every axis.
++
+ You will probably want to keep the tool entries in ascending order, especially if you are going to be using a randomizing tool changer.
+ Although the tool table does allow for tool numbers in any order.
+ 
+-One line may contain as many as 16 entries, but will likely contain much fewer.
++One line may contain as many as 25 entries, but will likely contain much fewer.
+ The entry for T (tool number) is required, and P (pocket number) should be given.
+ The last entry (a remark or comment, preceded by a semicolon) is optional.
+ It makes reading easier if the entries are arranged in columns, as shown in the table,
+@@ -131,6 +153,11 @@ This number will be used if tool length offsets are being used and this tool is
+ These numbers can be positive, zero, or negative, and are in fact completely optional.
+ Although you will probably want to make at least one entry here, otherwise there would be little point in making an entry in the tool table to begin with.
+ 
++Wear Offset Numbers (optional)::
++The `W`-prefixed axis columns (`WX` through `WW`) contain stored wear
++corrections. They can be positive, negative, or zero and are added to the
++corresponding geometry offsets by G43.
++
+ In a typical mill, you probably want an entry for Z (tool length offset).
+ In a typical lathe, you probably want an entry for X (X tool offset) and Z (Z tool offset).
+ In a typical mill using cutter diameter compensation (cutter comp), you probably also want to add an entry for D (cutter diameter).
+@@ -234,7 +261,7 @@ so you can use P for any bookkeeping number you want.
+ When using `[EMCIO]RANDOM_TOOLCHANGER = 0` (the default),
+ the 'P' pocket number is a parameter of the tooldata that is retrieved from the tooldata source (`[EMCIO]TOOL_TABLE` or `[EMCIO]DB_PROGRAM`).
+ In many applications it is fixed but it may be changed by edits to the `[EMCIO]TOOL_TABLE` or programmatically when the `[EMCIO]DB_PROGRAM` is used.
+-LinuxCNC pushes updates to the data source (`[EMCIO]TOOL_TABLE` or `[EMCIO]DB_PROGRAM`) for G-codes G10L1, G10L10, G10L11, M61.
++LinuxCNC pushes updates to the data source (`[EMCIO]TOOL_TABLE` or `[EMCIO]DB_PROGRAM`) for G-codes G10L1, G10L3, G10L10, G10L11, M61.
+ LinuxCNC can pull tooldata updates from the data source by UI (user-interface) commands (Python example: `linuxcnc.command().load_tool_table()`) or by the G-code: `G10L0`.
+ 
+ .Random Location Tool Changers
+diff --git a/lib/python/rs274/interpret.py b/lib/python/rs274/interpret.py
+index 7ca0443..66e3f3d 100644
+--- a/lib/python/rs274/interpret.py
++++ b/lib/python/rs274/interpret.py
+@@ -131,12 +131,15 @@ class PrintCanon:
+         print("arc_feed %.4g %.4g  %.4g %.4g %.4g  %.4g  %.4g %.4g %.4g" % args)
+ 
+ # What a canon's get_tool() answers: a tool table entry, its fields named as
+-# in a linuxcnc.stat.tool_table entry, which will do as well. Offsets are in
+-# machine units. Tool() is a tool that is not in the table.
++# in a linuxcnc.stat.tool_table entry, which will do as well. Offsets
++# (geometry, then wear) are in machine units. Tool() is a tool that is not in
++# the table.
+ Tool = collections.namedtuple("Tool",
+     "id xoffset yoffset zoffset aoffset boffset coffset uoffset voffset "
+-    "woffset diameter frontangle backangle orientation pocketno",
+-    defaults=(-1,) + (0.0,) * 12 + (0, -1))
++    "woffset diameter frontangle backangle orientation pocketno "
++    "wxoffset wyoffset wzoffset waoffset wboffset wcoffset wuoffset "
++    "wvoffset wwoffset",
++    defaults=(-1,) + (0.0,) * 12 + (0, -1) + (0.0,) * 9)
+ 
+ class StatMixin:
+     """The preview's machine state, from a linuxcnc.stat.
+diff --git a/src/emc/ini/linuxcnc_check_ini.py b/src/emc/ini/linuxcnc_check_ini.py
+index 79acb0b..d780715 100755
+--- a/src/emc/ini/linuxcnc_check_ini.py
++++ b/src/emc/ini/linuxcnc_check_ini.py
+@@ -231,7 +231,6 @@ def check_bools():
+                 ("EMCIO", "RANDOM_TOOLCHANGER"),
+                 ("RS274NGC", "INI_VARS"),
+                 ("RS274NGC", "HAL_PIN_VARS"),
+-                ("RS274NGC", "RETAIN_G43"),
+                 ("RS274NGC", "OWORD_NARGS"),
+                 ("RS274NGC", "NO_DOWNCASE_OWORD"),
+                 ("RS274NGC", "OWORD_WARN_ONLY"),
+diff --git a/src/emc/ini/update_ini.py b/src/emc/ini/update_ini.py
+index 5ddc9ec..f6e34a1 100755
+--- a/src/emc/ini/update_ini.py
++++ b/src/emc/ini/update_ini.py
+@@ -223,7 +223,6 @@ if version == "$Revision$" or version < "1.0":
+         if features != None:
+             features = int(features)
+             section = re.sub("FEATURES.*?\n", "", section)
+-            section += ("RETAIN_G43 = %s\n"   % ("1" if features & 0x1 else "0"))
+             section += ("INI_VARS = %s\n"     % ("1" if features & 0x4 else "0"))
+             section += ("HAL_PIN_VARS = %s\n" % ("1" if features & 0x8 else "0"))
+             if features & 0x2: section  += ("OWORD_NARGS = 1\n" )
+diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
+index 5e2652c..f6c77aa 100644
+--- a/src/emc/nml_intf/canon.hh
++++ b/src/emc/nml_intf/canon.hh
+@@ -261,6 +261,11 @@ extern void CANON_UPDATE_END_POINT(double x, double y, double z,
+ /* Called from emctask to update the canon position during skipping through
+    programs started with start-from-line > 0. */
+ 
++extern void CANON_RESYNC_TOOL_OFFSET();
++/* Called from emctask on abort: queued commands are discarded, so canon's
++   tool offset, which USE_TOOL_LENGTH_OFFSET sets at read-ahead time, goes
++   back to the offset motion was actually given. */
++
+ extern void USE_LENGTH_UNITS(CANON_UNITS u);
+ 
+ /* Use the specified units for length. Conceptually, the units must
+@@ -663,9 +668,11 @@ extern void USE_SPINDLE_FORCE();
+ extern void USE_NO_SPINDLE_FORCE();
+ 
+ /* Tool Functions */
+-/* Set the tool table entry of tool toolno. If that tool is the one in the
+-   spindle, the spindle's copy is updated too. */
+-extern void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
++/* Set the tool table entry of tool toolno: its geometry and wear offsets
++   and its shape. If that tool is the one in the spindle, the spindle's copy
++   is updated too. */
++extern void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset,
++                                 const EmcPose& wear_offset, double diameter,
+                                  double frontangle, double backangle, int orientation);
+ extern void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset);
+ 
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index a31c10c..0d8960a 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -776,6 +776,8 @@ void EMC_COOLANT_CMD_MSG::update(CMS * /*cms*/)
+ void EMC_TOOL_LOAD::update(CMS * cms)
+ {
+     EMC_TOOL_CMD_MSG::update(cms);
++    cms->update(apply_offset);
++    EmcPose_update(cms, &offset);
+ }
+ 
+ /*
+@@ -999,6 +1001,7 @@ void EMC_TOOL_SET_OFFSET::update(CMS * cms)
+     EMC_TOOL_CMD_MSG::update(cms);
+     cms->update(toolno);
+     EmcPose_update(cms, &offset);
++    EmcPose_update(cms, &wear_offset);
+     cms->update(diameter);
+     cms->update(frontangle);
+     cms->update(backangle);
+@@ -1016,6 +1019,8 @@ void EMC_TOOL_SET_NUMBER::update(CMS * cms)
+ {
+     EMC_TOOL_CMD_MSG::update(cms);
+     cms->update(tool);
++    cms->update(apply_offset);
++    EmcPose_update(cms, &offset);
+ }
+ 
+ /*
+@@ -1245,6 +1250,7 @@ void CANON_TOOL_TABLE_update(CMS * cms, CANON_TOOL_TABLE * x)
+     cms->update(x->toolno);
+     cms->update(x->pocketno);
+     EmcPose_update(cms, &x->offset);
++    EmcPose_update(cms, &x->wear_offset);
+     cms->update(x->diameter);
+     cms->update(x->frontangle);
+     cms->update(x->backangle);
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index b24c8e9..5e46491 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -437,9 +437,17 @@ extern int emcToolPrepare(int tool);
+ extern int emcToolLoad();
+ extern int emcToolUnload();
+ extern int emcToolLoadToolTable(const char *file);
+-extern int emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
++extern int emcToolSetOffset(int toolno, const EmcPose& offset,
++                            const EmcPose& wear_offset, double diameter,
+                             double frontangle, double backangle, int orientation);
+ extern int emcToolSetNumber(int toolno);
++// a built-in M6's tool offset: applied when the following emcToolLoad()
++// completes the change, dropped if the change is aborted
++extern void emcToolSetChangeOffset(bool apply, const EmcPose& offset);
++// apply a tool offset now: to motion and to emcStatus->task.toolOffset
++extern int emcToolApplyOffset(const EmcPose& offset);
++// how the IO side applies a completed change's offset (milltask)
++extern void emcToolRegisterApplyOffset(int (*fn)(const EmcPose&));
+ 
+ // implementation functions for EMC_AUX types
+ 
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index ea67cf6..715c234 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -1632,13 +1632,22 @@ class EMC_TOOL_PREPARE:public EMC_TOOL_CMD_MSG {
+ class EMC_TOOL_LOAD:public EMC_TOOL_CMD_MSG {
+   public:
+     EMC_TOOL_LOAD()
+-      : EMC_TOOL_CMD_MSG(EMC_TOOL_LOAD_TYPE, sizeof(EMC_TOOL_LOAD))
++      : EMC_TOOL_CMD_MSG(EMC_TOOL_LOAD_TYPE, sizeof(EMC_TOOL_LOAD)),
++        apply_offset(false),
++        offset{}
+     {};
+ 
+     // For internal NML/CMS use only.
+     // Sub-class update() calls base-class update()
+     // cppcheck-suppress duplInheritedMember
+     void update(CMS * cms);
++
++    // tool length offset (external units) that takes effect together with
++    // the tool, when the change completes: set by canon when the offset
++    // is commanded right behind the change (built-in M6, or G43/G49 in the
++    // same block)
++    bool apply_offset;
++    EmcPose offset;
+ };
+ 
+ class EMC_TOOL_UNLOAD:public EMC_TOOL_CMD_MSG {
+@@ -1674,6 +1683,7 @@ class EMC_TOOL_SET_OFFSET:public EMC_TOOL_CMD_MSG {
+       : EMC_TOOL_CMD_MSG(EMC_TOOL_SET_OFFSET_TYPE, sizeof(EMC_TOOL_SET_OFFSET)),
+         toolno(0),
+         offset{{NAN, NAN, NAN}, NAN, NAN, NAN, NAN, NAN, NAN},
++        wear_offset{{NAN, NAN, NAN}, NAN, NAN, NAN, NAN, NAN, NAN},
+         diameter(NAN),
+         frontangle(NAN),
+         backangle(NAN),
+@@ -1689,6 +1699,7 @@ class EMC_TOOL_SET_OFFSET:public EMC_TOOL_CMD_MSG {
+     // A sender sets what it has: a value left as constructed (NaN,
+     // orientation -1) keeps what the tool table has.
+     EmcPose offset;
++    EmcPose wear_offset;
+     double diameter;
+     double frontangle;
+     double backangle;
+@@ -1699,7 +1710,9 @@ class EMC_TOOL_SET_NUMBER:public EMC_TOOL_CMD_MSG {
+   public:
+     EMC_TOOL_SET_NUMBER()
+       : EMC_TOOL_CMD_MSG(EMC_TOOL_SET_NUMBER_TYPE, sizeof(EMC_TOOL_SET_NUMBER)),
+-        tool(0)
++        tool(0),
++        apply_offset(false),
++        offset{}
+     {};
+ 
+     // For internal NML/CMS use only.
+@@ -1708,6 +1721,10 @@ class EMC_TOOL_SET_NUMBER:public EMC_TOOL_CMD_MSG {
+     void update(CMS * cms);
+ 
+     int tool; // tool number of the tool now in the spindle (M61 Q)
++    // tool length offset taking effect together with the tool number (as
++    // EMC_TOOL_LOAD)
++    bool apply_offset;
++    EmcPose offset;
+ };
+ 
+ // EMC_TOOL status base class
+diff --git a/src/emc/nml_intf/emctool.h b/src/emc/nml_intf/emctool.h
+index 3935368..ea18394 100644
+--- a/src/emc/nml_intf/emctool.h
++++ b/src/emc/nml_intf/emctool.h
+@@ -23,13 +23,18 @@
+ ** toolno:   no restrictions          (0: notool)
+ */
+ #define CANON_POCKETS_MAX 1001	// max size of carousel handled
+-#define CANON_TOOL_ENTRY_LEN 256	// how long each file line can be
++#define CANON_TOOL_ENTRY_LEN 512	// how long each file line can be
++// A tool line holds at most this many characters before its newline, so the
++// line, its newline and the terminating NUL fit CANON_TOOL_ENTRY_LEN. Longer
++// lines are refused, never cut.
++#define CANON_TOOL_LINE_MAX (CANON_TOOL_ENTRY_LEN - 2)
+ #define CANON_TOOL_COMMENT_SIZE 40 // max comment string (include trailing null)
+ 
+ struct CANON_TOOL_TABLE {
+     int toolno;
+     int pocketno;
+     EmcPose offset;
++    EmcPose wear_offset;
+     double diameter;
+     double frontangle;
+     double backangle;
+@@ -37,8 +42,9 @@ struct CANON_TOOL_TABLE {
+     char comment[CANON_TOOL_COMMENT_SIZE];
+ };
+ 
+-/* default state of an entry: no tool, no pocket, zero geometry */
++/* default state of an entry: no tool, no pocket, zero geometry and wear */
+ #define CANON_TOOL_TABLE_INIT \
+-    { -1, -1, { { 0, 0, 0 }, 0, 0, 0, 0, 0, 0 }, 0, 0, 0, 0, { 0 } }
++    { -1, -1, { { 0, 0, 0 }, 0, 0, 0, 0, 0, 0 }, \
++      { { 0, 0, 0 }, 0, 0, 0, 0, 0, 0 }, 0, 0, 0, 0, { 0 } }
+ 
+ #endif
+diff --git a/src/emc/nml_intf/interpl.cc b/src/emc/nml_intf/interpl.cc
+index 80fd26f..2385cec 100644
+--- a/src/emc/nml_intf/interpl.cc
++++ b/src/emc/nml_intf/interpl.cc
+@@ -109,6 +109,16 @@ void NML_INTERP_LIST::print()
+     rcs_print("\n");
+ }
+ 
++NMLmsg *NML_INTERP_LIST::back(int skip_type)
++{
++    for (auto i = linked_list.rbegin(); i != linked_list.rend(); ++i) {
++        if (i->command->_type != skip_type) {
++            return i->command.get();
++        }
++    }
++    return nullptr;
++}
++
+ int NML_INTERP_LIST::len()
+ {
+     return ((int)linked_list.size());
+diff --git a/src/emc/nml_intf/interpl.hh b/src/emc/nml_intf/interpl.hh
+index b5ef165..e68f0f1 100644
+--- a/src/emc/nml_intf/interpl.hh
++++ b/src/emc/nml_intf/interpl.hh
+@@ -41,6 +41,9 @@ public:
+     void clear();
+     void print();
+     int len();
++    // the most recently appended command still on the list whose type is
++    // not skip_type, or nullptr
++    NMLmsg *back(int skip_type);
+ 
+ private:
+     std::deque<NML_INTERP_LIST_NODE> linked_list;
+diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
+index 8a99a07..6ee4501 100644
+--- a/src/emc/rs274ngc/gcodemodule.cc
++++ b/src/emc/rs274ngc/gcodemodule.cc
+@@ -613,10 +613,11 @@ void COMMENT(const char *comment) {
+     parse_state.canon->comment(comment);
+ }
+ 
+-// G10 L1/L10/L11: a canon that answers get_tool() from its own table may
++// G10 L1/L3/L10/L11: a canon that answers get_tool() from its own table may
+ // take the change with set_tool_table_entry(), so later lookups see it.
+ // Machine units, as get_tool() answers.
+-void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
++void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset,
++                          const EmcPose& wear_offset, double diameter,
+                           double frontangle, double backangle, int orientation) {
+     maybe_new_line();
+     if(parse_state.interp_error) return;
+@@ -630,6 +631,12 @@ void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+                 py::arg("coffset") = offset.c,
+                 py::arg("uoffset") = offset.u, py::arg("voffset") = offset.v,
+                 py::arg("woffset") = offset.w,
++                py::arg("wxoffset") = wear_offset.tran.x, py::arg("wyoffset") = wear_offset.tran.y,
++                py::arg("wzoffset") = wear_offset.tran.z,
++                py::arg("waoffset") = wear_offset.a, py::arg("wboffset") = wear_offset.b,
++                py::arg("wcoffset") = wear_offset.c,
++                py::arg("wuoffset") = wear_offset.u, py::arg("wvoffset") = wear_offset.v,
++                py::arg("wwoffset") = wear_offset.w,
+                 py::arg("diameter") = diameter, py::arg("frontangle") = frontangle,
+                 py::arg("backangle") = backangle, py::arg("orientation") = orientation);
+     });
+@@ -788,7 +795,8 @@ CANON_UNITS GET_EXTERNAL_LENGTH_UNIT_TYPE() { return CANON_UNITS_INCHES; }
+ // The canon's get_tool(toolno) answers with a tool table entry whose fields
+ // are read by name, those of a linuxcnc.stat.tool_table entry (and of
+ // rs274.interpret.Tool): id is the tool number, -1 if the tool is not in the
+-// canon's table. The offsets are in machine units.
++// canon's table. The offsets are in machine units. An entry without the
++// wear fields (wxoffset .. wwoffset) has no wear.
+ CANON_TOOL_TABLE GET_EXTERNAL_TOOL(int toolno) {
+     CANON_TOOL_TABLE tdata = CANON_TOOL_TABLE_INIT;
+     if(toolno < 0) return tdata;
+@@ -816,6 +824,17 @@ CANON_TOOL_TABLE GET_EXTERNAL_TOOL(int toolno) {
+         got.frontangle     = py::cast<double>(t.attr("frontangle"));
+         got.backangle      = py::cast<double>(t.attr("backangle"));
+         got.orientation    = py::cast<int>(t.attr("orientation"));
++        if(py::hasattr(t, "wxoffset")) {
++            got.wear_offset.tran.x = py::cast<double>(t.attr("wxoffset"));
++            got.wear_offset.tran.y = py::cast<double>(t.attr("wyoffset"));
++            got.wear_offset.tran.z = py::cast<double>(t.attr("wzoffset"));
++            got.wear_offset.a      = py::cast<double>(t.attr("waoffset"));
++            got.wear_offset.b      = py::cast<double>(t.attr("wboffset"));
++            got.wear_offset.c      = py::cast<double>(t.attr("wcoffset"));
++            got.wear_offset.u      = py::cast<double>(t.attr("wuoffset"));
++            got.wear_offset.v      = py::cast<double>(t.attr("wvoffset"));
++            got.wear_offset.w      = py::cast<double>(t.attr("wwoffset"));
++        }
+         tdata = got;
+     });
+     return tdata;
+@@ -1039,6 +1058,9 @@ static py::object parse_file(const char *f, py::handle canon,
+     parse_state.last_sequence_number = -1;
+ 
+     parse_state.pos = {};
++    // the interpreter takes its applied tool offset from here when init()
++    // synchronises it: a parse starts with none, not the previous parse's
++    parse_state.tool_offset = {};
+ 
+     // A canon without get_tool_in_spindle(), or one answering None, starts
+     // with no tool.
+diff --git a/src/emc/rs274ngc/interp_array.cc b/src/emc/rs274ngc/interp_array.cc
+index 6eb4e1c..a900d33 100644
+--- a/src/emc/rs274ngc/interp_array.cc
++++ b/src/emc/rs274ngc/interp_array.cc
+@@ -244,6 +244,7 @@ const int Interp::readonly_parameters[] = {
+  5412, // tool backangle
+  5413, // tool orientation
+  5420, 5421, 5422, 5423, 5424, 5425, 5426, 5427, 5428, // current X Y ... W
++ 5430, 5431, 5432, 5433, 5434, 5435, 5436, 5437, 5438, // loaded tool wear X Y ... W
+ };
+ const int Interp::n_readonly_parameters = sizeof(readonly_parameters) / sizeof(int);
+ 
+diff --git a/src/emc/rs274ngc/interp_check.cc b/src/emc/rs274ngc/interp_check.cc
+index fc5ae57..c65a3b2 100644
+--- a/src/emc/rs274ngc/interp_check.cc
++++ b/src/emc/rs274ngc/interp_check.cc
+@@ -89,10 +89,10 @@ int Interp::check_g_codes(block_pointer block,   //!< pointer to a block to be c
+     CHKS((mode1 == G_2 || mode1 == G_3), _("G4 not allowed with G2 or G3 because they both use P"));
+   } else if (mode0 == G_10) {
+     (block->p_number >= 0) ? p_int = (int) (block->p_number +0.5) :p_int = (int) (block->p_number -0.5);
+-    CHKS((block->l_number != 0 && block->l_number != 2 && block->l_number != 1 && block->l_number != 20 && block->l_number != 10 && block->l_number != 11), _("Line with G10 does not have L0, L1, L10, L11, L2, or L20"));
++    CHKS((block->l_number != 0 && block->l_number != 2 && block->l_number != 1 && block->l_number != 3 && block->l_number != 20 && block->l_number != 10 && block->l_number != 11), _("Line with G10 does not have L0, L1, L3, L10, L11, L2, or L20"));
+     CHKS((((block->p_number + 0.0001) - p_int) > 0.0002),  _("P value not an integer with G10"));
+     CHKS((((block->l_number == 2 || block->l_number == 20) && ((p_int < 0) || (p_int > 9)))), _("P value out of range (0-9) with G10 L%d"), block->l_number);
+-    CHKS((((block->l_number == 1 || block->l_number == 10 || block->l_number == 11) && p_int < 1)), _("P value out of range with G10 L%d"), block->l_number);
++    CHKS((((block->l_number == 1 || block->l_number == 3 || block->l_number == 10 || block->l_number == 11) && p_int < 1)), _("P value out of range with G10 L%d"), block->l_number);
+   } else if (mode0 == G_28) {
+   } else if (mode0 == G_30) {
+   } else if (mode0 == G_5_3) {
+diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
+index dca31d3..c419817 100644
+--- a/src/emc/rs274ngc/interp_convert.cc
++++ b/src/emc/rs274ngc/interp_convert.cc
+@@ -4127,6 +4127,7 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+       SET_AUX_OUTPUT_VALUE(round_to_int(block->e_number), block->q_number);
+   }
+ 
++  bool builtin_tool_change = false;
+   if ((block->m_modes[6] != -1)  && ONCE_M(6)){
+       int toolno;
+       bool remapped_in_block = STEP_REMAPPED_IN_BLOCK(block, STEP_M_6);
+@@ -4143,6 +4144,7 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+ 	      // the 'recursion case'; record the fact
+ 	      CONTROLLING_BLOCK(*settings).builtin_used = !remapped_in_block;
+ 	      CHP(convert_tool_change(settings));
++	      builtin_tool_change = true;
+ 	  }
+       	  break;
+ 
+@@ -4155,6 +4157,10 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+ 	      toolno = round_to_int(block->q_number);
+ 	      // now also accept M61 Q0 - unload tool
+ 	      CHKS((toolno < 0), (_("Need non-negative Q-word to specify tool number with M61")));
++	      // M61 applies the new tool's offset like M6, so it is refused
++	      // under cutter compensation like M6, before anything changes
++	      CHKS((settings->cutter_comp_side != CUTTER_COMP::OFF),
++	           (_("Cannot change tools with cutter radius compensation on")));
+ 
+ 	      // make sure selected tool exists
+ 	      CANON_TOOL_TABLE tool;
+@@ -4164,6 +4170,7 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+ 	      settings->toolchange_flag = true;
+ 	      CHANGE_TOOL_NUMBER(toolno);
+ 	      set_tool_parameters();
++	      builtin_tool_change = true;
+ 	  }
+ 	  break;
+ 
+@@ -4175,22 +4182,16 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+       }
+   }
+ 
+-  if (FEATURE(RETAIN_G43)) {
+-
+-      if (((settings->active_g_codes[9] == G_43) ||
+-           (settings->active_g_codes[9] == G_43_4)) && ONCE(STEP_RETAIN_G43)) {
+-        if(tool_loaded(settings->current_tool)) {
+-            struct block_struct g43;
+-            init_block(&g43);
+-            block->g_modes[gees[settings->active_g_codes[9]]] = settings->active_g_codes[9];
+-            CHP(convert_tool_length_offset(settings->active_g_codes[9], &g43, settings));
+-        } else {
+-            struct block_struct g49;
+-            init_block(&g49);
+-            block->g_modes[gees[G_49]] = G_49;
+-            CHP(convert_tool_length_offset(G_49, &g49, settings));
+-        }
+-    }
++  if (builtin_tool_change) {
++      // The new tool's geometry plus wear takes effect with it; no tool
++      // cancels the offset. Re-applied as G43.4 while the offset in effect
++      // is still G43.4's, so a later G49 still undoes its kinematics
++      // switch. An offset command in the same block runs after this.
++      struct block_struct automatic_tlo;
++      init_block(&automatic_tlo);
++      const int tlo_code = !tool_loaded(settings->current_tool) ? G_49 :
++                           settings->kins_by_g43_4 ? G_43_4 : G_43;
++      CHP(convert_tool_length_offset(tlo_code, &automatic_tlo, settings));
+   }
+ 
+  if (is_user_defined_m_code(block, settings, 7) && ONCE_M(7)) {
+@@ -4459,7 +4460,7 @@ int Interp::convert_modal_0(int code,    						//!< G-code, must be from group 0
+ {
+ 
+   if (code == G_10) {
+-      if(block->l_number == 1 || block->l_number == 10 || block->l_number == 11)
++      if(block->l_number == 1 || block->l_number == 3 || block->l_number == 10 || block->l_number == 11)
+           CHP(convert_setup_tool(block, settings));
+       else if (block->l_number == 0) {
+           int tno = settings->current_tool;
+@@ -4720,6 +4721,7 @@ int Interp::convert_retract_mode(int g_code,     //!< g_code being executed (mus
+ }
+ 
+ // G10 L1  P[tool number] R[radius] X[x offset] Z[z offset] Q[orientation]
++// G10 L3  P[tool number] X[x wear] Z[z wear]
+ // G10 L10 P[tool number] R[radius] X[x offset] Z[z offset] Q[orientation]
+ 
+ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+@@ -4727,7 +4729,8 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+     CANON_TOOL_TABLE tool;
+     int q;
+     double tx, ty, tz, ta, tb, tc, tu, tv, tw;
+-    int direct = block->l_number == 1;
++    const bool direct = block->l_number == 1;
++    const bool wear = block->l_number == 3;
+ 
+     is_near_int(&toolno, block->p_number);
+ 
+@@ -4740,9 +4743,31 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+            block->u_flag || block->v_flag || block->w_flag ||
+            block->r_flag || block->q_flag || block->i_flag ||
+            block->j_flag),
+-         _("G10 L1 without offsets has no effect"));
++         _("G10 tool update without offsets has no effect"));
++
++    CHKS((wear && (block->r_flag || block->i_flag || block->j_flag || block->q_flag)),
++         _("G10 L3 does not allow R, I, J, or Q words"));
+ 
+-    if(direct) {
++    if (wear) {
++        if(block->x_flag)
++            tool.wear_offset.tran.x = PROGRAM_TO_USER_LEN(block->x_number);
++        if(block->y_flag)
++            tool.wear_offset.tran.y = PROGRAM_TO_USER_LEN(block->y_number);
++        if(block->z_flag)
++            tool.wear_offset.tran.z = PROGRAM_TO_USER_LEN(block->z_number);
++        if(block->a_flag)
++            tool.wear_offset.a = PROGRAM_TO_USER_AX(AXIS_A, block->a_number);
++        if(block->b_flag)
++            tool.wear_offset.b = PROGRAM_TO_USER_AX(AXIS_B, block->b_number);
++        if(block->c_flag)
++            tool.wear_offset.c = PROGRAM_TO_USER_AX(AXIS_C, block->c_number);
++        if(block->u_flag)
++            tool.wear_offset.u = PROGRAM_TO_USER_AX(AXIS_U, block->u_number);
++        if(block->v_flag)
++            tool.wear_offset.v = PROGRAM_TO_USER_AX(AXIS_V, block->v_number);
++        if(block->w_flag)
++            tool.wear_offset.w = PROGRAM_TO_USER_AX(AXIS_W, block->w_number);
++    } else if(direct) {
+         if(block->x_flag)
+             tool.offset.tran.x = PROGRAM_TO_USER_LEN(block->x_number);
+         if(block->y_flag)
+@@ -4842,10 +4867,10 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+             tool.offset.w = PROGRAM_TO_USER_AX(AXIS_W, tw - block->w_number);
+     }
+ 
+-    if(block->r_flag) tool.diameter = PROGRAM_TO_USER_LEN(block->r_number) * 2.;
+-    if(block->i_flag) tool.frontangle = block->i_number;
+-    if(block->j_flag) tool.backangle = block->j_number;
+-    if(block->q_number != -1.0) {
++    if(!wear && block->r_flag) tool.diameter = PROGRAM_TO_USER_LEN(block->r_number) * 2.;
++    if(!wear && block->i_flag) tool.frontangle = block->i_number;
++    if(!wear && block->j_flag) tool.backangle = block->j_number;
++    if(!wear && block->q_number != -1.0) {
+         CHKS((!is_near_int(&q, block->q_number)), _("Q number in G10 is not an integer"));
+         CHKS((q > 9), _("Invalid tool orientation"));
+         tool.orientation = q;
+@@ -4853,6 +4878,7 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+ 
+     SET_TOOL_TABLE_ENTRY(tool.toolno,
+                          tool.offset,
++                         tool.wear_offset,
+                          tool.diameter,
+                          tool.frontangle,
+                          tool.backangle,
+@@ -6377,11 +6403,9 @@ This implements the "Next tool in T word" approach to tool selection.
+ The tool is selected when the T word is read (and the carousel may
+ move at that time) but is changed when M6 is read.
+ 
+-Note that if a different tool is put into the spindle, the current_z
+-location setting will be incorrect. It is assumed the program will
+-contain an appropriate USE_TOOL_LENGTH_OFFSET (G43) command before any
+-subsequent motion.  It is also assumed that the program will restart the
+-spindle and make new entry moves if necessary.
++After this built-in path returns, convert_m applies the resulting tool's
++stored geometry plus wear offset. It is assumed that the program will
++restart the spindle and make new entry moves if necessary.
+ 
+ */
+ 
+@@ -6587,15 +6611,15 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+     } else {
+         tool = loaded_tool();
+     }
+-    tool_offset.tran.x = USER_TO_PROGRAM_LEN(tool.offset.tran.x);
+-    tool_offset.tran.y = USER_TO_PROGRAM_LEN(tool.offset.tran.y);
+-    tool_offset.tran.z = USER_TO_PROGRAM_LEN(tool.offset.tran.z);
+-    tool_offset.a = USER_TO_PROGRAM_AX(AXIS_A, tool.offset.a);
+-    tool_offset.b = USER_TO_PROGRAM_AX(AXIS_B, tool.offset.b);
+-    tool_offset.c = USER_TO_PROGRAM_AX(AXIS_C, tool.offset.c);
+-    tool_offset.u = USER_TO_PROGRAM_AX(AXIS_U, tool.offset.u);
+-    tool_offset.v = USER_TO_PROGRAM_AX(AXIS_V, tool.offset.v);
+-    tool_offset.w = USER_TO_PROGRAM_AX(AXIS_W, tool.offset.w);
++    tool_offset.tran.x = USER_TO_PROGRAM_LEN(tool.offset.tran.x + tool.wear_offset.tran.x);
++    tool_offset.tran.y = USER_TO_PROGRAM_LEN(tool.offset.tran.y + tool.wear_offset.tran.y);
++    tool_offset.tran.z = USER_TO_PROGRAM_LEN(tool.offset.tran.z + tool.wear_offset.tran.z);
++    tool_offset.a = USER_TO_PROGRAM_AX(AXIS_A, tool.offset.a + tool.wear_offset.a);
++    tool_offset.b = USER_TO_PROGRAM_AX(AXIS_B, tool.offset.b + tool.wear_offset.b);
++    tool_offset.c = USER_TO_PROGRAM_AX(AXIS_C, tool.offset.c + tool.wear_offset.c);
++    tool_offset.u = USER_TO_PROGRAM_AX(AXIS_U, tool.offset.u + tool.wear_offset.u);
++    tool_offset.v = USER_TO_PROGRAM_AX(AXIS_V, tool.offset.v + tool.wear_offset.v);
++    tool_offset.w = USER_TO_PROGRAM_AX(AXIS_W, tool.offset.w + tool.wear_offset.w);
+     settings->g43_with_zero_offset =
+       !(tool_offset.tran.x || tool_offset.tran.y || tool_offset.tran.z ||
+         tool_offset.a || tool_offset.b || tool_offset.c ||
+@@ -6622,15 +6646,15 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+     if (block->h_flag){
+         CANON_TOOL_TABLE tool;
+         CHP((find_tool(settings, block->h_number, &tool)));
+-        tool_offset.tran.x += USER_TO_PROGRAM_LEN(tool.offset.tran.x);
+-        tool_offset.tran.y += USER_TO_PROGRAM_LEN(tool.offset.tran.y);
+-        tool_offset.tran.z += USER_TO_PROGRAM_LEN(tool.offset.tran.z);
+-        tool_offset.a += USER_TO_PROGRAM_AX(AXIS_A, tool.offset.a);
+-        tool_offset.b += USER_TO_PROGRAM_AX(AXIS_B, tool.offset.b);
+-        tool_offset.c += USER_TO_PROGRAM_AX(AXIS_C, tool.offset.c);
+-        tool_offset.u += USER_TO_PROGRAM_AX(AXIS_U, tool.offset.u);
+-        tool_offset.v += USER_TO_PROGRAM_AX(AXIS_V, tool.offset.v);
+-        tool_offset.w += USER_TO_PROGRAM_AX(AXIS_W, tool.offset.w);
++        tool_offset.tran.x += USER_TO_PROGRAM_LEN(tool.offset.tran.x + tool.wear_offset.tran.x);
++        tool_offset.tran.y += USER_TO_PROGRAM_LEN(tool.offset.tran.y + tool.wear_offset.tran.y);
++        tool_offset.tran.z += USER_TO_PROGRAM_LEN(tool.offset.tran.z + tool.wear_offset.tran.z);
++        tool_offset.a += USER_TO_PROGRAM_AX(AXIS_A, tool.offset.a + tool.wear_offset.a);
++        tool_offset.b += USER_TO_PROGRAM_AX(AXIS_B, tool.offset.b + tool.wear_offset.b);
++        tool_offset.c += USER_TO_PROGRAM_AX(AXIS_C, tool.offset.c + tool.wear_offset.c);
++        tool_offset.u += USER_TO_PROGRAM_AX(AXIS_U, tool.offset.u + tool.wear_offset.u);
++        tool_offset.v += USER_TO_PROGRAM_AX(AXIS_V, tool.offset.v + tool.wear_offset.v);
++        tool_offset.w += USER_TO_PROGRAM_AX(AXIS_W, tool.offset.w + tool.wear_offset.w);
+     } else {
+         if(block->x_flag) tool_offset.tran.x += block->x_number;
+         if(block->y_flag) tool_offset.tran.y += block->y_number;
+@@ -6674,15 +6698,7 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+   // G10 L1.  See issue #2994.
+   // tool_offset here is in program units; params follow the user-unit
+   // convention used elsewhere.
+-  settings->parameters[5081] = PROGRAM_TO_USER_LEN(tool_offset.tran.x);
+-  settings->parameters[5082] = PROGRAM_TO_USER_LEN(tool_offset.tran.y);
+-  settings->parameters[5083] = PROGRAM_TO_USER_LEN(tool_offset.tran.z);
+-  settings->parameters[5084] = PROGRAM_TO_USER_AX(AXIS_A, tool_offset.a);
+-  settings->parameters[5085] = PROGRAM_TO_USER_AX(AXIS_B, tool_offset.b);
+-  settings->parameters[5086] = PROGRAM_TO_USER_AX(AXIS_C, tool_offset.c);
+-  settings->parameters[5087] = PROGRAM_TO_USER_AX(AXIS_U, tool_offset.u);
+-  settings->parameters[5088] = PROGRAM_TO_USER_AX(AXIS_V, tool_offset.v);
+-  settings->parameters[5089] = PROGRAM_TO_USER_AX(AXIS_W, tool_offset.w);
++  set_applied_tool_offset_parameters(settings);
+ 
+   if (g_code == G_49 && settings->kins_by_g43_4) {
+     // G49 undoes what G43.4 did: after the cancel it drops the machine
+@@ -6697,6 +6713,22 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+   return INTERP_OK;
+ }
+ 
++/* #5081-#5089 from the applied offset settings->tool_offset (program
++   units), in the user-unit convention of the other offset parameters. */
++void Interp::set_applied_tool_offset_parameters(setup_pointer settings)
++{
++  const EmcPose &tool_offset = settings->tool_offset;
++  settings->parameters[5081] = PROGRAM_TO_USER_LEN(tool_offset.tran.x);
++  settings->parameters[5082] = PROGRAM_TO_USER_LEN(tool_offset.tran.y);
++  settings->parameters[5083] = PROGRAM_TO_USER_LEN(tool_offset.tran.z);
++  settings->parameters[5084] = PROGRAM_TO_USER_AX(AXIS_A, tool_offset.a);
++  settings->parameters[5085] = PROGRAM_TO_USER_AX(AXIS_B, tool_offset.b);
++  settings->parameters[5086] = PROGRAM_TO_USER_AX(AXIS_C, tool_offset.c);
++  settings->parameters[5087] = PROGRAM_TO_USER_AX(AXIS_U, tool_offset.u);
++  settings->parameters[5088] = PROGRAM_TO_USER_AX(AXIS_V, tool_offset.v);
++  settings->parameters[5089] = PROGRAM_TO_USER_AX(AXIS_W, tool_offset.w);
++}
++
+ /****************************************************************************/
+ 
+ /*! convert_tool_select
+diff --git a/src/emc/rs274ngc/interp_internal.hh b/src/emc/rs274ngc/interp_internal.hh
+index b70af01..69c417d 100644
+--- a/src/emc/rs274ngc/interp_internal.hh
++++ b/src/emc/rs274ngc/interp_internal.hh
+@@ -365,7 +365,6 @@ enum phases  {
+     STEP_M_3,
+     STEP_M_5,
+     STEP_M_6,
+-    STEP_RETAIN_G43,
+     STEP_M_7,
+     STEP_M_8,
+     STEP_M_9,
+@@ -887,7 +886,6 @@ struct setup
+   bool iscircle;
+ 
+ #define FEATURE(x) (_setup.feature_set & FEATURE_ ## x)
+-#define FEATURE_RETAIN_G43           0x00000001
+ #define FEATURE_OWORD_N_ARGS         0x00000002
+ #define FEATURE_INI_VARS             0x00000004
+ #define FEATURE_HAL_PIN_VARS         0x00000008
+diff --git a/src/emc/rs274ngc/interp_parameter_def.hh b/src/emc/rs274ngc/interp_parameter_def.hh
+index d0c81d3..666b4d5 100644
+--- a/src/emc/rs274ngc/interp_parameter_def.hh
++++ b/src/emc/rs274ngc/interp_parameter_def.hh
+@@ -206,6 +206,16 @@ enum InterpParameterIndex {
+     RELATIVE_POSITION_U,
+     RELATIVE_POSITION_V,
+     RELATIVE_POSITION_W,
++// 5430-5438 - Stored wear offsets for the loaded tool for X, Y, Z, A, B, C, U, V & W. Volatile.
++    TOOL_WEAR_OFFSET_X=5430,
++    TOOL_WEAR_OFFSET_Y,
++    TOOL_WEAR_OFFSET_Z,
++    TOOL_WEAR_OFFSET_A,
++    TOOL_WEAR_OFFSET_B,
++    TOOL_WEAR_OFFSET_C,
++    TOOL_WEAR_OFFSET_U,
++    TOOL_WEAR_OFFSET_V,
++    TOOL_WEAR_OFFSET_W,
+ // 5599 - Flag for controlling the output of (DEBUG,) statements. 1=output, 0=no output; default=1. Volatile.
+     DEBUG_LEVEL_FLAG=5599,
+     RS274NGC_MAX_PARAMETERS=5602
+diff --git a/src/emc/rs274ngc/pyemctypes.cc b/src/emc/rs274ngc/pyemctypes.cc
+index 761b6c3..c4e9e2a 100644
+--- a/src/emc/rs274ngc/pyemctypes.cc
++++ b/src/emc/rs274ngc/pyemctypes.cc
+@@ -57,6 +57,7 @@ static bp::object tool_str( CANON_TOOL_TABLE &t) {
+ static void tool_zero( CANON_TOOL_TABLE &t) {
+     t.toolno = -1;
+     ZERO_EMC_POSE(t.offset);
++    ZERO_EMC_POSE(t.wear_offset);
+     t.diameter = 0.0;
+     t.frontangle = 0.0;
+     t.backangle = 0.0;
+@@ -107,6 +108,7 @@ void export_EmcTypes()
+ 	.def_readwrite("toolno", &CANON_TOOL_TABLE::toolno)
+ 	.def_readwrite("pocketno", &CANON_TOOL_TABLE::pocketno)
+ 	.def_readwrite("offset", &CANON_TOOL_TABLE::offset)
++	.def_readwrite("wear_offset", &CANON_TOOL_TABLE::wear_offset)
+ 	.def_readwrite("diameter", &CANON_TOOL_TABLE::diameter)
+ 	.def_readwrite("frontangle", &CANON_TOOL_TABLE::frontangle)
+ 	.def_readwrite("backangle", &CANON_TOOL_TABLE::backangle)
+diff --git a/src/emc/rs274ngc/rs274ngc_interp.hh b/src/emc/rs274ngc/rs274ngc_interp.hh
+index 022a3a1..525cfb6 100644
+--- a/src/emc/rs274ngc/rs274ngc_interp.hh
++++ b/src/emc/rs274ngc/rs274ngc_interp.hh
+@@ -139,6 +139,7 @@ public:
+  int default_tool_parameters();
+  int set_tool_parameters();
+  void write_tool_parameters(const CANON_TOOL_TABLE &tool);
++ void set_applied_tool_offset_parameters(setup_pointer settings);
+ 
+  int on_abort(int reason, const char *message) override;
+ 
+diff --git a/src/emc/rs274ngc/rs274ngc_pre.cc b/src/emc/rs274ngc/rs274ngc_pre.cc
+index f9ebcf4..d7b1a34 100644
+--- a/src/emc/rs274ngc/rs274ngc_pre.cc
++++ b/src/emc/rs274ngc/rs274ngc_pre.cc
+@@ -933,8 +933,6 @@ int Interp::init()
+               _setup.feature_set |= FEATURE_HAL_PIN_VARS;
+ 
+           // Now those that (currently) default to off
+-          if (inifile.findBoolV("RETAIN_G43", "RS274NGC", false))
+-              _setup.feature_set |= FEATURE_RETAIN_G43;
+           if (inifile.findBoolV("OWORD_NARGS", "RS274NGC", false))
+               _setup.feature_set |= FEATURE_OWORD_N_ARGS;
+           if (inifile.findBoolV("NO_DOWNCASE_OWORD", "RS274NGC", false))
+@@ -2123,6 +2121,18 @@ int Interp::synch()
+   _setup.flood = GET_EXTERNAL_FLOOD();
+   _setup.length_units = GET_EXTERNAL_LENGTH_UNIT_TYPE();
+   _setup.mist = GET_EXTERNAL_MIST();
++  // The applied tool offset is canon's: after an abort it is the offset
++  // motion was given, not one read ahead and then discarded.
++  _setup.tool_offset.tran.x = GET_EXTERNAL_TOOL_LENGTH_XOFFSET();
++  _setup.tool_offset.tran.y = GET_EXTERNAL_TOOL_LENGTH_YOFFSET();
++  _setup.tool_offset.tran.z = GET_EXTERNAL_TOOL_LENGTH_ZOFFSET();
++  _setup.tool_offset.a = GET_EXTERNAL_TOOL_LENGTH_AOFFSET();
++  _setup.tool_offset.b = GET_EXTERNAL_TOOL_LENGTH_BOFFSET();
++  _setup.tool_offset.c = GET_EXTERNAL_TOOL_LENGTH_COFFSET();
++  _setup.tool_offset.u = GET_EXTERNAL_TOOL_LENGTH_UOFFSET();
++  _setup.tool_offset.v = GET_EXTERNAL_TOOL_LENGTH_VOFFSET();
++  _setup.tool_offset.w = GET_EXTERNAL_TOOL_LENGTH_WOFFSET();
++  set_applied_tool_offset_parameters(&_setup);
+   _setup.plane = GET_EXTERNAL_PLANE();
+   _setup.kins_type = GET_EXTERNAL_KINS_TYPE();
+   _setup.traverse_rate = GET_EXTERNAL_TRAVERSE_RATE();
+@@ -2634,6 +2644,9 @@ int Interp::default_tool_parameters()
+   _setup.parameters[5411] =  0; // frontangle
+   _setup.parameters[5412] =  0; // backangle
+   _setup.parameters[5413] =  0; // orientation
++  for (int param = 5430; param <= 5438; ++param) {
++    _setup.parameters[param] = 0; // wear
++  }
+   return 0;
+ }
+ 
+@@ -2650,9 +2663,11 @@ int Interp::set_tool_parameters()
+   return 0;
+ }
+ 
+-// #5400-#5413 from the tool in the spindle. #5401-#5409 hold its stored
+-// offset, refreshed on tool change (M6) and G10 L1/L10/L11. The offset
+-// actually applied to motion (G43/G43.1/G43.2) is reported by #5081-#5089.
++// #5400-#5413 and #5430-#5438 from the tool in the spindle. #5401-#5409
++// hold its stored geometry offset and #5430-#5438 its stored wear,
++// refreshed on tool change (M6, M61) and G10 L1/L3/L10/L11. The offset
++// actually applied to motion (G43/G43.1/G43.2, and the automatic one of a
++// built-in M6 or M61) is reported by #5081-#5089.
+ void Interp::write_tool_parameters(const CANON_TOOL_TABLE &tool)
+ {
+   _setup.parameters[5400] = tool.toolno;
+@@ -2669,6 +2684,15 @@ void Interp::write_tool_parameters(const CANON_TOOL_TABLE &tool)
+   _setup.parameters[5411] = tool.frontangle;
+   _setup.parameters[5412] = tool.backangle;
+   _setup.parameters[5413] = tool.orientation;
++  _setup.parameters[5430] = tool.wear_offset.tran.x;
++  _setup.parameters[5431] = tool.wear_offset.tran.y;
++  _setup.parameters[5432] = tool.wear_offset.tran.z;
++  _setup.parameters[5433] = tool.wear_offset.a;
++  _setup.parameters[5434] = tool.wear_offset.b;
++  _setup.parameters[5435] = tool.wear_offset.c;
++  _setup.parameters[5436] = tool.wear_offset.u;
++  _setup.parameters[5437] = tool.wear_offset.v;
++  _setup.parameters[5438] = tool.wear_offset.w;
+ }
+ 
+ int Interp::enter_remap(void)
+diff --git a/src/emc/sai/driver.cc b/src/emc/sai/driver.cc
+index a8e59c3..d198676 100644
+--- a/src/emc/sai/driver.cc
++++ b/src/emc/sai/driver.cc
+@@ -351,8 +351,16 @@ int read_tool_file(  /* ARGUMENTS         */
+     }
+ 
+   char line[CANON_TOOL_ENTRY_LEN];
+-  while (fgets(line, sizeof(line), fp))
++  int lineno = 0;
++  int got;
++  while ((got = tooldata_read_line(fp, line, &lineno)) != 0)
+     {
++      if (got < 0)
++        {
++          fprintf(stderr, "File: %s line %d: tool line longer than %d characters refused\n",
++                  tool_file_name, lineno, CANON_TOOL_LINE_MAX);
++          continue;
++        }
+       CANON_TOOL_TABLE tdata;
+       int parsed = tooldata_parse_line(line, &tdata, NULL);
+       if (parsed < 0)
+diff --git a/src/emc/sai/saicanon.cc b/src/emc/sai/saicanon.cc
+index 05fb1df..7597949 100644
+--- a/src/emc/sai/saicanon.cc
++++ b/src/emc/sai/saicanon.cc
+@@ -512,7 +512,8 @@ void USE_NO_SPINDLE_FORCE()
+ {PRINT("USE_NO_SPINDLE_FORCE()\n");}
+ 
+ /* Tool Functions */
+-void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
++void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset,
++                          const EmcPose& wear_offset, double diameter,
+                           double frontangle, double backangle, int orientation) {
+     auto it = _sai._tools.find(toolno);
+     if (it == _sai._tools.end()) {
+@@ -522,6 +523,7 @@ void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
+ 
+     CANON_TOOL_TABLE &tdata = it->second;
+     tdata.offset = offset;
++    tdata.wear_offset = wear_offset;
+     tdata.diameter = diameter;
+     tdata.frontangle = frontangle;
+     tdata.backangle = backangle;
+diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
+index 7030dd4..5c9f81c 100644
+--- a/src/emc/task/emccanon.cc
++++ b/src/emc/task/emccanon.cc
+@@ -2915,12 +2915,14 @@ void USE_NO_SPINDLE_FORCE(void)
+ /* Tool Functions */
+ 
+ /* this is called with distances in external (machine) units */
+-void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
++void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset,
++                          const EmcPose& wear_offset, double diameter,
+                           double frontangle, double backangle, int orientation) {
+     auto o = std::make_unique<EMC_TOOL_SET_OFFSET>();
+     flush_segments();
+     o->toolno = toolno;
+     o->offset = offset;
++    o->wear_offset = wear_offset;
+     o->diameter = diameter;
+     o->frontangle = frontangle;
+     o->backangle = backangle;
+@@ -2961,12 +2963,50 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+     set_offset_msg->offset.v = TO_EXT_AX(AXIS_V, canon.toolOffset.v);
+     set_offset_msg->offset.w = TO_EXT_AX(AXIS_W, canon.toolOffset.w);
+ 
++    /* An offset commanded right behind a tool change (the automatic
++       activation of a built-in M6 or M61, or a G43/G49 in the same block)
++       travels with the change and takes effect when the tool does, so an
++       abort can never leave one without the other. Spindle speeds this
++       function queued for CSS run after the change anyway; anything else
++       queued in between, or no change at all, keeps the separate command. */
++    NMLmsg *last = interp_list.back(EMC_SPINDLE_SPEED_TYPE);
++    bool with_change = false;
++    if (last && last->_type == EMC_TOOL_LOAD_TYPE) {
++        auto *load = static_cast<EMC_TOOL_LOAD *>(last);
++        load->apply_offset = true;
++        load->offset = set_offset_msg->offset;
++        with_change = true;
++    } else if (last && last->_type == EMC_TOOL_SET_NUMBER_TYPE) {
++        auto *number = static_cast<EMC_TOOL_SET_NUMBER *>(last);
++        number->apply_offset = true;
++        number->offset = set_offset_msg->offset;
++        with_change = true;
++    }
++
+     for (int s = 0; s < emcStatus->motion.traj.spindles; s++){
+         if(canon.spindle[s].css_maximum) {
+             SET_SPINDLE_SPEED(s, canon.spindle[s].speed);
+         }
+     }
+-    interp_list.append(std::move(set_offset_msg));
++    if (!with_change) {
++        interp_list.append(std::move(set_offset_msg));
++    }
++}
++
++void CANON_RESYNC_TOOL_OFFSET()
++{
++    // emcStatus->task.toolOffset is written when task issues
++    // EMC_TRAJ_SET_OFFSET to motion, in external units.
++    const EmcPose &applied = emcStatus->task.toolOffset;
++    canon.toolOffset.tran.x = FROM_EXT_LEN(applied.tran.x);
++    canon.toolOffset.tran.y = FROM_EXT_LEN(applied.tran.y);
++    canon.toolOffset.tran.z = FROM_EXT_LEN(applied.tran.z);
++    canon.toolOffset.a = FROM_EXT_AX(AXIS_A, applied.a);
++    canon.toolOffset.b = FROM_EXT_AX(AXIS_B, applied.b);
++    canon.toolOffset.c = FROM_EXT_AX(AXIS_C, applied.c);
++    canon.toolOffset.u = FROM_EXT_AX(AXIS_U, applied.u);
++    canon.toolOffset.v = FROM_EXT_AX(AXIS_V, applied.v);
++    canon.toolOffset.w = FROM_EXT_AX(AXIS_W, applied.w);
+ }
+ 
+ /* CHANGE_TOOL results from M6 */
+@@ -3061,6 +3101,10 @@ void CHANGE_TOOL_NUMBER(int toolno)
+ {
+     auto emc_tool_set_number_msg = std::make_unique<EMC_TOOL_SET_NUMBER>();
+ 
++    // queue any blended motion first, as CHANGE_TOOL does: M61 takes
++    // effect after the moves before it, not ahead of a buffered one
++    flush_segments();
++
+     emc_tool_set_number_msg->tool = toolno;
+ 
+     interp_list.append(std::move(emc_tool_set_number_msg));
+diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
+index 7620a30..55fb417 100644
+--- a/src/emc/task/emctask.cc
++++ b/src/emc/task/emctask.cc
+@@ -250,6 +250,10 @@ int emcTaskAbort()
+     // clear out the pending command
+     emcTaskCommand = NULL;
+     interp_list.clear();
++    // a discarded tool offset (G43 read ahead, or the one a built-in M6 or
++    // M61 queues behind its tool change) must not stay in canon; the
++    // interpreter takes it back from canon in the synch queued below
++    CANON_RESYNC_TOOL_OFFSET();
+ 
+     // clear out the interpreter state
+     emcStatus->task.interpState = EMC_TASK_INTERP::IDLE;
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index 5fbc38a..cbddf57 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -615,6 +615,9 @@ interpret_again:
+ 				emcStatus->task.interpState =
+ 				    EMC_TASK_INTERP::WAITING;
+ 				interp_list.clear();
++				// the discarded commands may include a tool
++				// offset canon already took on
++				CANON_RESYNC_TOOL_OFFSET();
+ 				emcAbortCleanup(EMC_ABORT::INTERPRETER_ERROR,
+ 						"interpreter error");
+ 			    } else if (execRetval == -1
+@@ -2060,6 +2063,11 @@ static EMC_TASK_EXEC emcTaskCheckPreconditions(NMLmsg * cmd)
+ 	break;
+ 
+     case EMC_TOOL_SET_NUMBER_TYPE:
++	// one carrying a tool offset (built-in M61) applies it with the
++	// number, so it waits for previous motions as the offset would
++	if ((reinterpret_cast<EMC_TOOL_SET_NUMBER *>(cmd))->apply_offset) {
++	    return EMC_TASK_EXEC::WAITING_FOR_MOTION_AND_IO;
++	}
+ 	return EMC_TASK_EXEC::WAITING_FOR_IO;
+ 	break;
+ 
+@@ -2136,6 +2144,14 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
+     return 0;
+ }
+ 
++// a tool offset that takes effect now: with a tool change (built-in M6 or
++// M61), as EMC_TRAJ_SET_OFFSET would apply it
++int emcToolApplyOffset(const EmcPose& offset)
++{
++    emcStatus->task.toolOffset = offset;
++    return emcTrajSetOffset(emcStatus->task.toolOffset);
++}
++
+ // issues command immediately
+ static int emcTaskIssueCommand(NMLmsg * cmd)
+ {
+@@ -2638,9 +2654,13 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	retval = emcToolPrepare(tool_prepare_msg->tool);
+ 	break;
+ 
+-    case EMC_TOOL_LOAD_TYPE:
++    case EMC_TOOL_LOAD_TYPE: {
++	auto *load_msg = reinterpret_cast<EMC_TOOL_LOAD *>(cmd);
++	// the offset, if any, takes effect when the change completes
++	emcToolSetChangeOffset(load_msg->apply_offset, load_msg->offset);
+ 	retval = emcToolLoad();
+ 	break;
++    }
+ 
+     case EMC_TOOL_UNLOAD_TYPE:
+ 	retval = emcToolUnload();
+@@ -2655,6 +2675,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	emc_tool_set_offset_msg = reinterpret_cast<EMC_TOOL_SET_OFFSET *>(cmd);
+ 	retval = emcToolSetOffset(emc_tool_set_offset_msg->toolno,
+                                   emc_tool_set_offset_msg->offset,
++                                  emc_tool_set_offset_msg->wear_offset,
+                                   emc_tool_set_offset_msg->diameter,
+                                   emc_tool_set_offset_msg->frontangle,
+                                   emc_tool_set_offset_msg->backangle,
+@@ -2664,6 +2685,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+     case EMC_TOOL_SET_NUMBER_TYPE:
+ 	emc_tool_set_number_msg = reinterpret_cast<EMC_TOOL_SET_NUMBER *>(cmd);
+ 	retval = emcToolSetNumber(emc_tool_set_number_msg->tool);
++	if (retval == 0 && emc_tool_set_number_msg->apply_offset) {
++	    // in the same cycle as the number
++	    retval = emcToolApplyOffset(emc_tool_set_number_msg->offset);
++	}
+ 	break;
+ 
+ 	// task commands
+@@ -3248,6 +3273,7 @@ static int emcTaskExecute(void)
+ 	// clear out pending command
+ 	emcTaskCommand = NULL;
+ 	interp_list.clear();
++	CANON_RESYNC_TOOL_OFFSET();
+ 	emcAbortCleanup(EMC_ABORT::TASK_EXEC_ERROR);
+         emcStatus->task.currentLine = 0;
+ 
+@@ -3814,7 +3840,8 @@ static int emctask_startup()
+     }
+     // initialize the subsystems
+ 
+-    // IO first
++    // IO first; a completed tool change applies its offset through this
++    emcToolRegisterApplyOffset(emcToolApplyOffset);
+     if (emcIoInit() != 0) {
+         rcs_print_error("can't initialize IO\n");
+         return -1;
+@@ -4264,6 +4291,7 @@ int main(int argc, char *argv[])
+ 	    // clear out the pending command
+ 	    emcTaskCommand = NULL;
+ 	    interp_list.clear();
++	    CANON_RESYNC_TOOL_OFFSET();
+ 	    emcStatus->task.currentLine = 0;
+ 
+ 	    emcAbortCleanup(EMC_ABORT::MOTION_OR_IO_RCS_ERROR);
+diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
+index 2574321..ac664dd 100644
+--- a/src/emc/task/taskclass.cc
++++ b/src/emc/task/taskclass.cc
+@@ -113,12 +113,42 @@ int emcToolPrepare(int tool) { return task_methods->emcToolPrepare(tool); }
+ int emcToolLoad() { return task_methods->emcToolLoad(); }
+ int emcToolUnload()  { return task_methods->emcToolUnload(); }
+ int emcToolLoadToolTable(const char *file) { return task_methods->emcToolLoadToolTable(file); }
+-int emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
++int emcToolSetOffset(int toolno, const EmcPose& offset,
++                     const EmcPose& wear_offset, double diameter,
+                      double frontangle, double backangle, int orientation) {
+-    return task_methods->emcToolSetOffset( toolno,  offset,  diameter,
+-					   frontangle,  backangle,  orientation); }
++    return task_methods->emcToolSetOffset(toolno, offset, wear_offset, diameter,
++                                          frontangle, backangle, orientation); }
+ int emcToolSetNumber(int toolno) { return task_methods->emcToolSetNumber(toolno); }
+ 
++// The tool offset a tool change carries (EMC_TOOL_LOAD.apply_offset): held
++// while the change is pending and applied in the same cycle the new tool
++// takes effect, so the spindle and the applied offset change together;
++// dropped by emcIoAbort() together with the change.
++static bool change_offset_pending = false;
++static EmcPose change_offset;
++
++void emcToolSetChangeOffset(bool apply, const EmcPose& offset)
++{
++    change_offset_pending = apply;
++    change_offset = offset;
++}
++
++// emcToolApplyOffset() lives with the motion interface in milltask, which
++// registers it; the standalone interpreter links this file without one
++static int (*apply_offset)(const EmcPose&) = nullptr;
++
++void emcToolRegisterApplyOffset(int (*fn)(const EmcPose&))
++{
++    apply_offset = fn;
++}
++
++static int apply_change_offset()
++{
++    if (!change_offset_pending) return 0;
++    change_offset_pending = false;
++    return apply_offset ? apply_offset(change_offset) : 0;
++}
++
+ int emcTaskOnce(const char * /*filename*/, EMC_IO_STAT &emcioStatus)
+ {
+     task_methods = new Task(emcioStatus);
+@@ -310,13 +340,15 @@ static int iniTool(const char *filename)
+ }
+ 
+ // Put tool `toolno` into the spindle; it is in the table. On a non-random
+-// changer tool 0 empties the spindle.
+-void Task::load_tool(int toolno) {
++// changer tool 0 empties the spindle. -1 if a random changer's tool table
++// could not be saved: the tools are swapped in memory, as in the changer.
++int Task::load_tool(int toolno) {
+     CANON_TOOL_TABLE tdata;
+     ToolTable::Where where = tools->locate(toolno, &tdata);
+     if (where == ToolTable::NOT_FOUND) {
+-        UNEXPECTED_MSG; return;
++        UNEXPECTED_MSG; return 0;
+     }
++    int retval = 0;
+     if(random_toolchanger) {
+         // swap the tools between the desired pocket and the spindle pocket
+         CANON_TOOL_TABLE tzero = tools->spindle();
+@@ -326,7 +358,12 @@ void Task::load_tool(int toolno) {
+         tooldata_db_notify(SPINDLE_LOAD,tdata.toolno,0,tdata);
+         tools->load(toolno);
+         if (0 != tools->write(tooltable_filename)) {
+-            emcioStatus.status = RCS_STATUS::ERROR;
++            emcOperatorError("tool table %s not saved after the tool change: "
++                             "it does not show the tools now in the spindle "
++                             "and in pocket %d",
++                             tooltable_filename ? tooltable_filename : "(none)",
++                             tdata.pocketno);
++            retval = -1;
+         }
+     } else if(where == ToolTable::SPINDLE) {
+         // on non-random tool-changers tool 0 is "unload the tool from the
+@@ -342,6 +379,7 @@ void Task::load_tool(int toolno) {
+         if (tooldata_db_notify(SPINDLE_LOAD,temp.toolno,0,temp)) { UNEXPECTED_MSG; }
+     }
+     tools_changed();
++    return retval;
+ } // load_tool()
+ 
+ // After the tool table was read: a non-random changer's spindle holds the
+@@ -375,6 +413,8 @@ int Task::emcIoAbort(EMC_ABORT /*reason*/)//EMC_TOOL_ABORT_TYPE
+     // this gets sent on any Task Abort, so it might be safer to stop
+     // the spindle  and coolant
+     rtapi_print_msg(RTAPI_MSG_DBG, "EMC_TOOL_ABORT\n");
++    // the change did not complete, so neither does its offset
++    change_offset_pending = false;
+     emcioStatus.coolant.mist = 0;
+     emcioStatus.coolant.flood = 0;
+     hal_set_bool(iocontrol_data->coolant_mist, 0);    /* coolant mist output pin */
+@@ -518,21 +558,24 @@ int Task::emcToolLoad()//EMC_TOOL_LOAD_TYPE
+         emcOperatorError(gettext("M6: prepared tool %d is no longer in the tool table"),
+                          prepped_tool);
+         set_prepped(-1);
++        change_offset_pending = false; // no change, no offset
+         return -1;
+     }
+ 
+     // it doesn't make sense to load a tool from the spindle pocket
+     if (random_toolchanger && where == ToolTable::SPINDLE) {
+-        return 0;
++        return apply_change_offset(); // no change: the offset applies now
+     }
+ 
+     // it's not necessary to load the tool already in the spindle
+     if (!random_toolchanger && where == ToolTable::POCKET &&
+         (emcioStatus.tool.toolInSpindle == prepped_tool) ) {
+-        return 0;
++        return apply_change_offset(); // tool already loaded: applies now
+     }
+ 
+-    if (where != ToolTable::NOT_FOUND) {
++    if (where == ToolTable::NOT_FOUND) {
++        return apply_change_offset(); // nothing to change: applies now
++    } else {
+         //notify HW for toolchange
+         hal_set_bool(iocontrol_data->tool_change, 1);
+         // the feedback logic is done inside read_hal_inputs() we only
+@@ -561,7 +604,8 @@ int Task::emcToolLoadToolTable(const char *file)//EMC_TOOL_LOAD_TOOL_TABLE_TYPE
+     return 0;
+ }
+ 
+-int Task::emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
++int Task::emcToolSetOffset(int toolno, const EmcPose& offset,
++                     const EmcPose& wear_offset, double diameter,
+                      double frontangle, double backangle, int orientation)//EMC_TOOL_SET_OFFSET
+ {
+     rtapi_print_msg(RTAPI_MSG_DBG,
+@@ -573,16 +617,25 @@ int Task::emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
+     // A non-random changer keeps the loaded tool's data in the spindle's
+     // entry too, which is what is in effect. Tool 0 there is no tool.
+     CANON_TOOL_TABLE tdata;
++    const CANON_TOOL_TABLE previous = tools->get_tool(toolno);
+     if (!tools->set_offset(toolno, emcioStatus.tool.toolInSpindle, offset,
+-                           diameter, frontangle, backangle, orientation,
+-                           &tdata)) {
++                           wear_offset, diameter, frontangle, backangle,
++                           orientation, &tdata)) {
+         emcOperatorError(gettext("Tool %d not in the tool table"), toolno);
+         return -1;
+     }
+     tools_changed();
+ 
+     if (0 != tools->write(tooltable_filename)) {
+-        emcioStatus.status = RCS_STATUS::ERROR;
++        // what could not be stored is not kept: the table in memory goes
++        // back to what the file still has
++        tools->set_offset(toolno, emcioStatus.tool.toolInSpindle,
++                          previous.offset, previous.wear_offset,
++                          previous.diameter, previous.frontangle,
++                          previous.backangle, previous.orientation);
++        tools_changed();
++        emcOperatorError("tool %d: offsets not stored, tool table unchanged", toolno);
++        return -1;
+     }
+ 
+     if (db_mode == tooldb_t::DB_ACTIVE) {
+@@ -602,7 +655,10 @@ int Task::emcToolSetNumber(int toolno)//EMC_TOOL_SET_NUMBER
+         emcOperatorError(gettext("M61: tool %d not in the tool table"), toolno);
+         return -1;
+     }
+-    load_tool(toolno);
++    if (load_tool(toolno)) {
++        // the number is set: its offset still applies
++        emcioStatus.status = RCS_STATUS::ERROR;
++    }
+ 
+     // update spindle (fix legacy behavior)
+     CANON_TOOL_TABLE tdata = tools->spindle();
+@@ -652,6 +708,7 @@ int Task::read_tool_inputs(void)
+             set_prepped(-1);
+             prep_tool = -1;
+             hal_set_bool(iocontrol_data->tool_change, 0);
++            change_offset_pending = false; // no change, no offset
+             emcioStatus.status = RCS_STATUS::ERROR;
+             return -1;
+         }
+@@ -667,13 +724,20 @@ int Task::read_tool_inputs(void)
+              emcioStatus.tool.toolFromPocket = hal_set_si32(iocontrol_data->tool_from_pocket, 0);
+         }
+         hal_set_si32(iocontrol_data->tool_number, emcioStatus.tool.toolInSpindle); //likewise in HAL
+-        load_tool(prepped_tool);
++        const int loaded = load_tool(prepped_tool);
+         set_prepped(-1); // -1 to permit tool 0 to be loaded
+         hal_set_si32(iocontrol_data->tool_prep_number, 0); //likewise in HAL
+         hal_set_si32(iocontrol_data->tool_prep_pocket, 0); //likewise in HAL
+         prep_tool = -1;
+         hal_set_bool(iocontrol_data->tool_change, 0); //also reset the tool change signal
+-        emcioStatus.status = RCS_STATUS::DONE;        // we finally finished to do tool-changing, signal task with RCS_DONE
++        // we finally finished to do tool-changing, signal task with RCS_DONE;
++        // a table that could not be saved fails the change
++        emcioStatus.status = loaded ? RCS_STATUS::ERROR : RCS_STATUS::DONE;
++        // the new tool's offset takes effect with the tool, which is in the
++        // spindle whether or not the table was saved
++        if (apply_change_offset()) {
++            emcioStatus.status = RCS_STATUS::ERROR;
++        }
+         return 11; //change finished
+     }
+     return 0;
+diff --git a/src/emc/task/taskclass.hh b/src/emc/task/taskclass.hh
+index 692c65a..8aca406 100644
+--- a/src/emc/task/taskclass.hh
++++ b/src/emc/task/taskclass.hh
+@@ -67,7 +67,8 @@ public:
+     virtual int emcCoolantMistOff();
+     virtual int emcCoolantFloodOn();
+     virtual int emcCoolantFloodOff();
+-    virtual int emcToolSetOffset(int toolno, const EmcPose& offset, double diameter,
++    virtual int emcToolSetOffset(int toolno, const EmcPose& offset,
++				 const EmcPose& wear_offset, double diameter,
+ 				 double frontangle, double backangle, int orientation);
+     virtual int emcToolPrepare(int tool);
+     virtual int emcToolLoad();
+@@ -77,7 +78,7 @@ public:
+ 
+     int iocontrol_hal_init(void);
+     void reload_tool_number(int toolno);
+-    void load_tool(int toolno);
++    int load_tool(int toolno);
+     void run();
+     int read_tool_inputs(void);
+     void hal_init_pins(void);
+diff --git a/src/emc/tooldata/tooldata.hh b/src/emc/tooldata/tooldata.hh
+index 6a95f01..afafe9e 100644
+--- a/src/emc/tooldata/tooldata.hh
++++ b/src/emc/tooldata/tooldata.hh
+@@ -24,6 +24,7 @@
+ #ifndef TOOL_DATA_H
+ #define TOOL_DATA_H
+ 
++#include <stdio.h>
+ #include "nml_intf/canon.hh"
+ #include "nml_intf/emc_nml.hh"
+ 
+@@ -68,7 +69,9 @@ int    tooldata_find_index_for_tool(int toolno);
+ 
+ // ignore_zero_values:1 for file writes
+ //                   :0 for use with tooldata_db_notify()
+-void   tooldata_format_toolline (int idx,
++// Appends to formatted_line. Returns -1, appending nothing, if the line
++// would be longer than CANON_TOOL_LINE_MAX characters.
++int    tooldata_format_toolline (int idx,
+                                  bool ignore_zero_values,
+                                  CANON_TOOL_TABLE tdata,
+                                  char formatted_line[CANON_TOOL_ENTRY_LEN]
+@@ -79,9 +82,19 @@ void   tooldata_format_toolline (int idx,
+ // and -1 for a line that is not understood. pocketno is the P word, 0 if
+ // there is none; *has_pocket (may be NULL) tells the two apart, and is set
+ // as soon as a P word is read, also when the line is rejected later.
++// Geometry offsets are the X .. W words, wear offsets WX .. WW. A line
++// longer than CANON_TOOL_LINE_MAX characters is not understood.
+ int    tooldata_parse_line(const char *input_line, CANON_TOOL_TABLE *tdata,
+                            bool *has_pocket);
+ 
++// Read the next line of a tool table file into `line`, counting lines in
++// *lineno. Returns 1 for a line, 0 at the end of the file, and -1 for a
++// line longer than CANON_TOOL_LINE_MAX characters: the rest of it is
++// skipped, and `line` holds only its start, which is not to be parsed. The
++// caller reports it.
++int    tooldata_read_line(FILE *fp, char line[CANON_TOOL_ENTRY_LEN],
++                          int *lineno);
++
+ //----------------------------------------------------------
+ //mmap specific
+ void tool_mmap_set_fname(const char* fname);
+diff --git a/src/emc/tooldata/tooldata_common.cc b/src/emc/tooldata/tooldata_common.cc
+index c5655ea..041fe28 100644
+--- a/src/emc/tooldata/tooldata_common.cc
++++ b/src/emc/tooldata/tooldata_common.cc
+@@ -21,6 +21,7 @@
+ ** along with this program; if not, write to the Free Software
+ ** Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ */
++#include <stdarg.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
+@@ -56,8 +57,13 @@ int tooldata_parse_line(const char *input_line, CANON_TOOL_TABLE *tdata,
+     if (has_pocket) {*has_pocket = false;}
+ 
+     if (input_line[0] == ';') {return 0;} //ignore leading ';'
+-    strncpy(work_line, input_line, sizeof(work_line)-1);
+-    work_line[sizeof(work_line)-1] = 0;
++    if (strlen(input_line) >= sizeof(work_line)) {
++        // never parse a number cut short
++        fprintf(stderr, "tool line longer than %d characters refused: %.40s...\n",
++                CANON_TOOL_LINE_MAX, input_line);
++        return -1;
++    }
++    strcpy(work_line, input_line);
+ 
+     char* saveptr;
+     buff = strtok_r(work_line, ";", &saveptr);
+@@ -120,8 +126,20 @@ int tooldata_parse_line(const char *input_line, CANON_TOOL_TABLE *tdata,
+                 valid = 0;
+             break;
+         case 'W':
+-            if (sscanf(&token[1], "%lf", &tdata->offset.w) != 1)
+-                valid = 0;
++            // Wear words are two letters (WX .. WW) and must be told from
++            // the single-letter W geometry word.
++            switch (toupper(token[1])) {
++            case 'X': if (sscanf(&token[2], "%lf", &tdata->wear_offset.tran.x) != 1) valid = 0; break;
++            case 'Y': if (sscanf(&token[2], "%lf", &tdata->wear_offset.tran.y) != 1) valid = 0; break;
++            case 'Z': if (sscanf(&token[2], "%lf", &tdata->wear_offset.tran.z) != 1) valid = 0; break;
++            case 'A': if (sscanf(&token[2], "%lf", &tdata->wear_offset.a) != 1) valid = 0; break;
++            case 'B': if (sscanf(&token[2], "%lf", &tdata->wear_offset.b) != 1) valid = 0; break;
++            case 'C': if (sscanf(&token[2], "%lf", &tdata->wear_offset.c) != 1) valid = 0; break;
++            case 'U': if (sscanf(&token[2], "%lf", &tdata->wear_offset.u) != 1) valid = 0; break;
++            case 'V': if (sscanf(&token[2], "%lf", &tdata->wear_offset.v) != 1) valid = 0; break;
++            case 'W': if (sscanf(&token[2], "%lf", &tdata->wear_offset.w) != 1) valid = 0; break;
++            default:  if (sscanf(&token[1], "%lf", &tdata->offset.w) != 1) valid = 0; break;
++            }
+             break;
+         case 'I':
+             if (sscanf(&token[1], "%lf", &tdata->frontangle) != 1)
+@@ -161,35 +179,64 @@ int tooldata_parse_line(const char *input_line, CANON_TOOL_TABLE *tdata,
+ } // tooldata_parse_line()
+ 
+ 
+-void tooldata_format_toolline (int idx,
+-                               bool ignore_zero_values,
+-                               CANON_TOOL_TABLE tdata,
+-                               char formatted_line[CANON_TOOL_ENTRY_LEN]
+-                               )
++int tooldata_read_line(FILE *fp, char line[CANON_TOOL_ENTRY_LEN],
++                       int *lineno)
++{
++    if (NULL == fgets(line, CANON_TOOL_ENTRY_LEN, fp)) {
++        return 0;
++    }
++    (*lineno)++;
++    size_t len = strlen(line);
++    bool complete = len > 0 && line[len - 1] == '\n';
++    if (!complete && len > CANON_TOOL_LINE_MAX) {
++        // fgets stopped at the buffer, not at the end of the line: refuse
++        // the whole line rather than parse a number cut short
++        int c;
++        while ((c = fgetc(fp)) != EOF && c != '\n') {}
++        return -1;
++    }
++    return 1;
++} // tooldata_read_line()
++
++// Append to a tool line of at most CANON_TOOL_LINE_MAX characters plus its
++// newline; false, leaving the line as it was, if it would not fit.
++static bool __attribute__((format(printf, 3, 4)))
++append_item(char *line, size_t *used, const char *fmt, ...)
++{
++    const size_t size = CANON_TOOL_ENTRY_LEN;
++    va_list ap;
++    va_start(ap, fmt);
++    int len = vsnprintf(line + *used, size - *used, fmt, ap);
++    va_end(ap);
++    if (len < 0 || (size_t)len >= size - *used) {
++        line[*used] = 0;
++        return false;
++    }
++    *used += len;
++    return true;
++}
++
++int tooldata_format_toolline (int idx,
++                              bool ignore_zero_values,
++                              CANON_TOOL_TABLE tdata,
++                              char formatted_line[CANON_TOOL_ENTRY_LEN]
++                              )
+ {
+-    char tmp[CANON_TOOL_ENTRY_LEN-1] = {0};
+-    int space = sizeof(tmp);
+-    int len;
+-    len = snprintf(tmp,sizeof(tmp),"T%-3d P%-3d"
++    size_t used = strnlen(formatted_line, CANON_TOOL_ENTRY_LEN - 1);
++    const size_t start = used;
++    bool fits = append_item(formatted_line, &used, "T%-3d P%-3d"
+             ,tdata.toolno
+             ,is_random_toolchanger ? idx : tdata.pocketno);
+-    strncat(formatted_line,tmp,space);
+-    space -= len;
+ // format zero float values as %.0f for brevity
+-#define F_ITEM(item,letter) if (!ignore_zero_values || tdata.item) { \
+-                                char local_tmp[64] = {}; \
++#define F_ITEM(item,letter) if (fits && (!ignore_zero_values || tdata.item)) { \
+                                 if (tdata.item) { \
+-                                    len = snprintf(local_tmp,sizeof(local_tmp)," " letter "%+f", tdata.item); \
++                                    fits = append_item(formatted_line, &used, " " letter "%+f", tdata.item); \
+                                 } else { \
+-                                    len = snprintf(local_tmp,sizeof(local_tmp)," " letter "%.0f",tdata.item); \
++                                    fits = append_item(formatted_line, &used, " " letter "%.0f", tdata.item); \
+                                 } \
+-                                strncat(formatted_line,local_tmp,space); \
+-                                space -= len; \
+                             }
+-#define I_ITEM(item,letter) if (!ignore_zero_values || tdata.item) { \
+-                                len = snprintf(tmp,sizeof(tmp)," " letter "%d",tdata.item); \
+-                                strncat(formatted_line,tmp,space); \
+-                                space -= len; \
++#define I_ITEM(item,letter) if (fits && (!ignore_zero_values || tdata.item)) { \
++                                fits = append_item(formatted_line, &used, " " letter "%d", tdata.item); \
+                             }
+ 
+     F_ITEM(diameter,       "D");
+@@ -202,18 +249,33 @@ void tooldata_format_toolline (int idx,
+     F_ITEM(offset.u,       "U");
+     F_ITEM(offset.v,       "V");
+     F_ITEM(offset.w,       "W");
++    F_ITEM(wear_offset.tran.x, "WX");
++    F_ITEM(wear_offset.tran.y, "WY");
++    F_ITEM(wear_offset.tran.z, "WZ");
++    F_ITEM(wear_offset.a,      "WA");
++    F_ITEM(wear_offset.b,      "WB");
++    F_ITEM(wear_offset.c,      "WC");
++    F_ITEM(wear_offset.u,      "WU");
++    F_ITEM(wear_offset.v,      "WV");
++    F_ITEM(wear_offset.w,      "WW");
+     F_ITEM(frontangle,     "I");
+     F_ITEM(backangle,      "J");
+     I_ITEM(orientation,    "Q");
+ #undef F_ITEM
+ #undef I_ITEM
+-    // Stop tracking len and space here for current tool table format
+-    if (tdata.comment[0]) {
+-        snprintf(tmp,space," ;%s\n",tdata.comment);
+-    } else {
+-        snprintf(tmp,space,"\n");
++    if (fits && tdata.comment[0]) {
++        fits = append_item(formatted_line, &used, " ;%s", tdata.comment);
++    }
++    if (fits) {
++        fits = append_item(formatted_line, &used, "\n");
++    }
++    if (!fits) {
++        // never hand on a line with a number cut short
++        formatted_line[start] = 0;
++        fprintf(stderr, "tool %d: tool line longer than %d characters, not written\n",
++                tdata.toolno, CANON_TOOL_LINE_MAX);
++        return -1;
+     }
+-    strncat(formatted_line,tmp,space);
+-    return;
++    return 0;
+ } // tooldata_format_toolline()
+ 
+diff --git a/src/emc/tooldata/tooltable.cc b/src/emc/tooldata/tooltable.cc
+index 88de16f..f525399 100644
+--- a/src/emc/tooldata/tooltable.cc
++++ b/src/emc/tooldata/tooltable.cc
+@@ -22,6 +22,11 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <sys/stat.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <utility>
+@@ -40,6 +45,15 @@ static bool same_entry(const CANON_TOOL_TABLE &a, const CANON_TOOL_TABLE &b)
+         && a.offset.u == b.offset.u
+         && a.offset.v == b.offset.v
+         && a.offset.w == b.offset.w
++        && a.wear_offset.tran.x == b.wear_offset.tran.x
++        && a.wear_offset.tran.y == b.wear_offset.tran.y
++        && a.wear_offset.tran.z == b.wear_offset.tran.z
++        && a.wear_offset.a == b.wear_offset.a
++        && a.wear_offset.b == b.wear_offset.b
++        && a.wear_offset.c == b.wear_offset.c
++        && a.wear_offset.u == b.wear_offset.u
++        && a.wear_offset.v == b.wear_offset.v
++        && a.wear_offset.w == b.wear_offset.w
+         && a.diameter == b.diameter
+         && a.frontangle == b.frontangle
+         && a.backangle == b.backangle
+@@ -105,6 +119,7 @@ CANON_TOOL_TABLE ToolTable::spindle() const
+ }
+ 
+ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
++                           const EmcPose &wear_offset,
+                            double diameter, double frontangle,
+                            double backangle, int orientation,
+                            CANON_TOOL_TABLE *entry)
+@@ -128,6 +143,15 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+         {&tdata.offset.u, offset.u},
+         {&tdata.offset.v, offset.v},
+         {&tdata.offset.w, offset.w},
++        {&tdata.wear_offset.tran.x, wear_offset.tran.x},
++        {&tdata.wear_offset.tran.y, wear_offset.tran.y},
++        {&tdata.wear_offset.tran.z, wear_offset.tran.z},
++        {&tdata.wear_offset.a, wear_offset.a},
++        {&tdata.wear_offset.b, wear_offset.b},
++        {&tdata.wear_offset.c, wear_offset.c},
++        {&tdata.wear_offset.u, wear_offset.u},
++        {&tdata.wear_offset.v, wear_offset.v},
++        {&tdata.wear_offset.w, wear_offset.w},
+         {&tdata.diameter, diameter},
+         {&tdata.frontangle, frontangle},
+         {&tdata.backangle, backangle},
+@@ -142,6 +166,7 @@ bool ToolTable::set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+     if (!random && loaded_toolno == toolno) {
+         spindle_entry.toolno = toolno;
+         spindle_entry.offset = tdata.offset;
++        spindle_entry.wear_offset = tdata.wear_offset;
+         spindle_entry.diameter = tdata.diameter;
+         spindle_entry.frontangle = tdata.frontangle;
+         spindle_entry.backangle = tdata.backangle;
+@@ -275,7 +300,7 @@ int ToolTable::db_line(const char *line, void *table)
+     return static_cast<ToolTable *>(table)->add_line(line, NULL) ? 0 : -1;
+ }
+ 
+-int ToolTable::read_lines(const char *filename)
++int ToolTable::read_lines(const char *filename, int loaded_toolno)
+ {
+     if (db_active) {
+         if (tooldata_db_getall(db_reset, db_line, this)) {
+@@ -292,6 +317,7 @@ int ToolTable::read_lines(const char *filename)
+     if (!filename) return -1;
+ 
+     clear();
++    refused_lines = false;
+ 
+     FILE *fp = fopen(filename, "r");
+     if (!fp) {
+@@ -301,7 +327,27 @@ int ToolTable::read_lines(const char *filename)
+     }
+ 
+     char line[CANON_TOOL_ENTRY_LEN];
+-    while (fgets(line, sizeof(line), fp)) {
++    int lineno = 0;
++    int got;
++    while ((got = tooldata_read_line(fp, line, &lineno)) != 0) {
++        if (got < 0) {
++            // the tool is not in the table, and its line stays in the file
++            refused_lines = true;
++            int toolno = -1;
++            bool loaded = sscanf(line, " %*1[Tt]%d", &toolno) == 1
++                && toolno == loaded_toolno && (random || toolno > 0);
++            char whose[64] = "";
++            if (loaded) {
++                snprintf(whose, sizeof(whose),
++                         " (tool %d, the loaded tool: it has no offsets now)",
++                         toolno);
++            }
++            warn("%s line %d: tool line longer than %d characters refused%s. "
++                 "The tool table is not saved until the line is shortened "
++                 "and the table reloaded.\n", filename, lineno,
++                 CANON_TOOL_LINE_MAX, whose);
++            continue;
++        }
+         add_line(line, filename);
+     }
+     fclose(fp);
+@@ -310,7 +356,7 @@ int ToolTable::read_lines(const char *filename)
+ 
+ int ToolTable::read(const char *filename, int loaded_toolno)
+ {
+-    int retval = read_lines(filename);
++    int retval = read_lines(filename, loaded_toolno);
+     // exported once, with the spindle's entry in it: a reader never sees
+     // the spindle empty while the table is reloaded
+     auto it = tools.find(loaded_toolno);
+@@ -329,12 +375,9 @@ int ToolTable::write(const char *filename) const
+         fprintf(stderr, "%s: No filename. Are you missing INI-entry [EMCIO]TOOL_TABLE?\n",
+                 __PRETTY_FUNCTION__);
+         return -1;
+-    }
+-
+-    FILE *fp = fopen(filename, "w");
+-    if (!fp) {
+-        fprintf(stderr, "%s, %d: Failed to open tool table file '%s': %s\n",
+-                __FILE__, __LINE__, filename, strerror(errno));
++    } else if (refused_lines) {
++        fprintf(stderr, "%s: not saved: lines refused when it was read would "
++                "be lost; shorten them and reload the tool table\n", filename);
+         return -1;
+     }
+ 
+@@ -351,15 +394,76 @@ int ToolTable::write(const char *filename) const
+                 });
+         }
+     }
++    // every line first: a tool whose line is too long leaves the file as it
++    // was, rather than written without that tool
++    std::string table;
+     for (const CANON_TOOL_TABLE &tdata : lines) {
+         if (tdata.toolno == -1) continue;
+         char theline[CANON_TOOL_ENTRY_LEN] = {0};
+-        tooldata_format_toolline(tdata.pocketno,
+-                                 1, // ignore_zero_values
+-                                 tdata, theline);
+-        fprintf(fp, "%s", theline);
++        if (tooldata_format_toolline(tdata.pocketno,
++                                     1, // ignore_zero_values
++                                     tdata, theline)) {
++            return -1;
++        }
++        table += theline;
++    }
++
++    return replace_file(filename, table);
++}
++
++// Replace file `filename` with `contents`: written to a temporary file in
++// the same directory, synced, then renamed over it, so a failure at any step
++// leaves the file as it was. A symbolic link keeps pointing to the file it
++// names, which is the one replaced, and the file keeps its mode.
++int ToolTable::replace_file(const char *filename, const std::string &contents)
++{
++    char resolved[PATH_MAX];
++    // a file that does not exist yet is created where it is named
++    std::string target = realpath(filename, resolved) ? resolved : filename;
++    const size_t slash = target.rfind('/');
++    const std::string dir = slash == std::string::npos ? "." :
++                            slash == 0 ? "/" : target.substr(0, slash);
++    std::string temp = target + ".XXXXXX";
++
++    int fd = mkstemp(&temp[0]);
++    if (fd < 0) {
++        fprintf(stderr, "%s, %d: Failed to create a file next to tool table file '%s': %s\n",
++                __FILE__, __LINE__, filename, strerror(errno));
++        return -1;
++    }
++    struct stat st;
++    mode_t mode = 0644;
++    if (stat(target.c_str(), &st) == 0) mode = st.st_mode & 07777;
++
++    bool ok = fchmod(fd, mode) == 0;
++    const char *data = contents.data();
++    size_t left = contents.size();
++    while (ok && left > 0) {
++        ssize_t n = ::write(fd, data, left);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) { ok = false; break; }
++        data += n;
++        left -= (size_t)n;
++    }
++    ok = ok && fsync(fd) == 0;
++    int saved_errno = errno;
++    if (close(fd) != 0 && ok) { ok = false; saved_errno = errno; }
++    if (ok && rename(temp.c_str(), target.c_str()) != 0) {
++        ok = false;
++        saved_errno = errno;
++    }
++    if (!ok) {
++        unlink(temp.c_str());
++        fprintf(stderr, "%s, %d: Failed to write tool table file '%s': %s\n",
++                __FILE__, __LINE__, filename, strerror(saved_errno));
++        return -1;
++    }
++    // the rename itself survives a power loss once the directory is synced
++    int dirfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY);
++    if (dirfd >= 0) {
++        (void)fsync(dirfd);
++        close(dirfd);
+     }
+-    fclose(fp);
+     return 0;
+ }
+ 
+diff --git a/src/emc/tooldata/tooltable.hh b/src/emc/tooldata/tooltable.hh
+index 38f5d49..758167b 100644
+--- a/src/emc/tooldata/tooltable.hh
++++ b/src/emc/tooldata/tooltable.hh
+@@ -63,12 +63,13 @@ public:
+     // The spindle's entry: the loaded tool's data, toolno 0 or -1 for none.
+     CANON_TOOL_TABLE spindle() const;
+ 
+-    // Set the data of tool `toolno`, also of its copy in the spindle if
+-    // `loaded_toolno` says it is the loaded tool. A value that is NaN (an
+-    // orientation that is negative) is left as it is. False if it is not in
+-    // the table. `entry` gets the changed entry.
++    // Set the data of tool `toolno`, its geometry and wear offsets and its
++    // shape, also of its copy in the spindle if `loaded_toolno` says it is
++    // the loaded tool. A value that is NaN (an orientation that is
++    // negative) is left as it is. False if it is not in the table. `entry`
++    // gets the changed entry.
+     bool set_offset(int toolno, int loaded_toolno, const EmcPose &offset,
+-                    double diameter, double frontangle, double backangle,
++                    const EmcPose &wear_offset, double diameter, double frontangle, double backangle,
+                     int orientation, CANON_TOOL_TABLE *entry = nullptr);
+ 
+     // Put tool `toolno` into the spindle. On a non-random changer tool 0
+@@ -83,12 +84,18 @@ public:
+     // Read the table from the tool table file, or from the tool database
+     // program if one is in use. A non-random changer's spindle gets the
+     // entry of tool `loaded_toolno` again, if it is in the table. Returns 0
+-    // if it was read.
++    // if it was read. A line longer than CANON_TOOL_LINE_MAX characters is
++    // refused: its tool is not read.
+     int read(const char *filename, int loaded_toolno);
+     // Write the tool table file, the tools in the order they were read in,
+     // a random changer's in the order of their pockets.
+     // With a tool database program only a random
+     // changer writes one, DB_SPINDLE_SAVE with the spindle's entry.
++    // Returns -1, leaving the file as it is, if a tool's line would be
++    // longer than CANON_TOOL_LINE_MAX characters, or if the file read last
++    // had a line refused: writing would lose that line. The file is replaced
++    // whole (a temporary file renamed over it), so a write that fails leaves
++    // it as it was; a symbolic link to it is kept.
+     int write(const char *filename) const;
+ 
+     void use_db(bool active) { db_active = active; }
+@@ -96,8 +103,9 @@ public:
+     // Counts the changes to the table.
+     int serial() const { return table_serial; }
+ 
+-    // What read() skipped that the next write() drops from the file, for
+-    // the operator. Taking them empties the list.
++    // What read() skipped, for the operator: lines the next write() drops
++    // from the file, and lines refused as too long, which stop it writing.
++    // Taking them empties the list.
+     std::vector<std::string> take_warnings() { return std::move(warnings); }
+ 
+ private:
+@@ -106,6 +114,7 @@ private:
+     std::map<int, CANON_TOOL_TABLE> tools; // by tool number
+     std::vector<int> order; // the tool numbers, in the order they were read
+     std::vector<std::string> warnings;
++    bool refused_lines {false};
+     // a non-random changer's spindle entry; a random changer's is the tool
+     // in pocket 0
+     CANON_TOOL_TABLE spindle_entry;
+@@ -113,7 +122,8 @@ private:
+     int table_serial {0};
+ 
+     void clear();
+-    int read_lines(const char *filename);
++    int read_lines(const char *filename, int loaded_toolno);
++    static int replace_file(const char *filename, const std::string &contents);
+     bool add_line(const char *line, const char *source);
+     void warn(const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+     static void db_reset(void *table);
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index 94ecf07..b503da6 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -1105,6 +1105,15 @@ static PyObject *toolinfo(pyStatChannel * /*s*/, PyObject *o) {
+     dict_add(res,    "uoffset", tdata.offset.u);
+     dict_add(res,    "voffset", tdata.offset.v);
+     dict_add(res,    "woffset", tdata.offset.w);
++    dict_add(res,   "wxoffset", tdata.wear_offset.tran.x);
++    dict_add(res,   "wyoffset", tdata.wear_offset.tran.y);
++    dict_add(res,   "wzoffset", tdata.wear_offset.tran.z);
++    dict_add(res,   "waoffset", tdata.wear_offset.a);
++    dict_add(res,   "wboffset", tdata.wear_offset.b);
++    dict_add(res,   "wcoffset", tdata.wear_offset.c);
++    dict_add(res,   "wuoffset", tdata.wear_offset.u);
++    dict_add(res,   "wvoffset", tdata.wear_offset.v);
++    dict_add(res,   "wwoffset", tdata.wear_offset.w);
+ 
+     PyDict_SetItemString(res, "comment", o= PyUnicode_FromString(tdata.comment));
+     Py_DECREF(o);
+@@ -1501,6 +1510,15 @@ static PyStructSequence_Field tool_fields[] = {
+     {(char*)"backangle", NULL},
+     {(char*)"orientation", NULL},
+     {(char*)"pocketno", NULL},
++    {(char*)"wxoffset", NULL},
++    {(char*)"wyoffset", NULL},
++    {(char*)"wzoffset", NULL},
++    {(char*)"waoffset", NULL},
++    {(char*)"wboffset", NULL},
++    {(char*)"wcoffset", NULL},
++    {(char*)"wuoffset", NULL},
++    {(char*)"wvoffset", NULL},
++    {(char*)"wwoffset", NULL},
+     {},
+ };
+ 
+@@ -1508,7 +1526,7 @@ static PyStructSequence_Desc tool_result_desc = {
+     (char*)"tool_result", /* name */
+     (char*)"", /* doc */
+     tool_fields,
+-    15
++    24
+ };
+ 
+ static PyTypeObject ToolResultType;
+@@ -1530,6 +1548,15 @@ static PyObject *tool_result(const CANON_TOOL_TABLE &t) {
+     PyStructSequence_SET_ITEM(tool, 12, PyFloat_FromDouble(t.backangle));
+     PyStructSequence_SET_ITEM(tool, 13, PyLong_FromLong(t.orientation));
+     PyStructSequence_SET_ITEM(tool, 14, PyLong_FromLong(t.pocketno));
++    PyStructSequence_SET_ITEM(tool, 15, PyFloat_FromDouble(t.wear_offset.tran.x));
++    PyStructSequence_SET_ITEM(tool, 16, PyFloat_FromDouble(t.wear_offset.tran.y));
++    PyStructSequence_SET_ITEM(tool, 17, PyFloat_FromDouble(t.wear_offset.tran.z));
++    PyStructSequence_SET_ITEM(tool, 18, PyFloat_FromDouble(t.wear_offset.a));
++    PyStructSequence_SET_ITEM(tool, 19, PyFloat_FromDouble(t.wear_offset.b));
++    PyStructSequence_SET_ITEM(tool, 20, PyFloat_FromDouble(t.wear_offset.c));
++    PyStructSequence_SET_ITEM(tool, 21, PyFloat_FromDouble(t.wear_offset.u));
++    PyStructSequence_SET_ITEM(tool, 22, PyFloat_FromDouble(t.wear_offset.v));
++    PyStructSequence_SET_ITEM(tool, 23, PyFloat_FromDouble(t.wear_offset.w));
+     return tool;
+ }
+ 
+diff --git a/tests/ccomp/lathe-comp/expected b/tests/ccomp/lathe-comp/expected
+index 4fabddb..bba4efd 100644
+--- a/tests/ccomp/lathe-comp/expected
++++ b/tests/ccomp/lathe-comp/expected
+@@ -13,6 +13,7 @@
+  N..... SELECT_TOOL(0)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... STRAIGHT_TRAVERSE(0.3000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... COMMENT("interpreter: cutter radius compensation off")
+  N..... STRAIGHT_FEED(0.1000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+@@ -26,6 +27,7 @@
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... STRAIGHT_TRAVERSE(0.3000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... COMMENT("interpreter: cutter radius compensation on left")
+  N..... STRAIGHT_FEED(0.0500, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+@@ -40,6 +42,7 @@
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... STRAIGHT_TRAVERSE(0.3000, 0.0000, 1.8500, 0.0000, 0.0000, 0.0000)
+  N..... STRAIGHT_TRAVERSE(-0.3000, 0.0000, 1.8500, 0.0000, 0.0000, 0.0000)
+  N..... COMMENT("interpreter: cutter radius compensation on right")
+@@ -56,6 +59,7 @@
+  N..... SELECT_TOOL(0)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(0.0000)
+  N..... SELECT_PLANE(CANON_PLANE_XY)
+diff --git a/tests/ccomp/mill-g90g91g92/expected b/tests/ccomp/mill-g90g91g92/expected
+index f58e400..7327c18 100644
+--- a/tests/ccomp/mill-g90g91g92/expected
++++ b/tests/ccomp/mill-g90g91g92/expected
+@@ -8,6 +8,7 @@
+  N..... SELECT_TOOL(3)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.5000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... STRAIGHT_TRAVERSE(0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_FEED_RATE(100.0000)
+  N..... STRAIGHT_TRAVERSE(0.0000, 0.0000, 1.0000, 0.0000, 0.0000, 0.0000)
+diff --git a/tests/ccomp/mill-line-arc-entry/expected b/tests/ccomp/mill-line-arc-entry/expected
+index ab893c5..ea4339f 100644
+--- a/tests/ccomp/mill-line-arc-entry/expected
++++ b/tests/ccomp/mill-line-arc-entry/expected
+@@ -24,6 +24,7 @@
+  N..... SELECT_TOOL(4)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.7000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... STRAIGHT_TRAVERSE(1.0000, 5.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... COMMENT("interpreter: cutter radius compensation on left")
+  N..... STRAIGHT_FEED(1.5000, 4.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+diff --git a/tests/gcode-renderer/test_renderer.py b/tests/gcode-renderer/test_renderer.py
+index db78846..3603707 100755
+--- a/tests/gcode-renderer/test_renderer.py
++++ b/tests/gcode-renderer/test_renderer.py
+@@ -35,6 +35,7 @@ import math
+ import os
+ import sys
+ import tempfile
++import types
+ import unittest
+ import weakref
+ 
+@@ -1035,5 +1036,86 @@ class ToolOffsetRecords(unittest.TestCase):
+         self.assertAlmostEqual(float(z[row_b - 1]) + off_a[2], 0.0, places=6)
+         self.assertAlmostEqual(float(z[-1]) + off_b[2], 0.0, places=6)
+ 
++
++#: T3 with geometry (X 1, Z 0.5) and wear (X 0.1, Z 0.25), in mm.
++WEAR_TOOL = Tool(id=3, pocketno=3, xoffset=1.0, zoffset=0.5,
++                 wxoffset=0.1, wzoffset=0.25)
++
++
++class _WearToolCanon(HeadlessCanon):
++    TOOLS = {3: WEAR_TOOL}
++
++
++class _GeometryToolCanon(HeadlessCanon):
++    """T3 as a canon answers that knows no wear fields: an entry with the
++    geometry fields only."""
++
++    def get_tool(self, toolno):
++        if int(toolno) != 3:
++            return Tool()
++        return types.SimpleNamespace(
++            **{name: getattr(WEAR_TOOL, name) for name in Tool._fields[:15]})
++
++
++class ToolWearInPreview(unittest.TestCase):
++    """The preview applies the offset the machine will: geometry plus wear
++    from an entry with wear fields, geometry alone from one without. The
++    table is in machine units (mm here) and the record in inches."""
++
++    PROGRAM = "G21 G17 G90\nG0 X0 Y0 Z0\nG43 H3\nG1 F10 X1\nM2\n"
++
++    def offset_mm(self, cls):
++        pg = parse(self.PROGRAM, cls=cls, axis_mask=0b111).program_geometry
++        (off,) = [o for _row, o in pg.tool_offsets]
++        return [v * 25.4 for v in off]
++
++    def test_an_entry_with_wear_applies_geometry_plus_wear(self):
++        off = self.offset_mm(_WearToolCanon)
++        self.assertAlmostEqual(off[0], 1.1, places=6)
++        self.assertAlmostEqual(off[2], 0.75, places=6)
++
++    def test_an_entry_without_wear_applies_geometry(self):
++        off = self.offset_mm(_GeometryToolCanon)
++        self.assertAlmostEqual(off[0], 1.0, places=6)
++        self.assertAlmostEqual(off[2], 0.5, places=6)
++
++
++class _TraverseRecorder(CallbackCanon):
++    """The callback protocol, recording where each feed move goes."""
++
++    def __init__(self, *args, **kw):
++        CallbackCanon.__init__(self, *args, **kw)
++        self.feeds = []
++
++    def straight_feed(self, *args):
++        self.feeds.append(tuple(round(v, 6) for v in args[:3]))
++
++
++class _WearToolCallbackCanon(_TraverseRecorder):
++    def get_tool(self, toolno):
++        return _WearToolCanon.TOOLS.get(int(toolno), Tool())
++
++
++class EachParseStartsWithoutAToolOffset(unittest.TestCase):
++    """The interpreter takes its applied tool offset from the canon when it
++    synchronises, so a parse must not inherit the offset the previous parse
++    in the same process ended with. A machine-coordinate move shows it: it
++    is converted to program coordinates through the applied offset."""
++
++    FIRST = "G21 G17 G90\nG0 X0 Y0 Z0\nG43 H3\nG1 F10 X1\nM2\n"
++    SECOND = "G20 G17 G90\nG0 X0 Y0 Z0\nG1 F10 X0.5\nG53 G1 X1 Y0 Z1\nM2\n"
++
++    def test_renderer_mode(self):
++        first = parse(self.FIRST, cls=_WearToolCanon, axis_mask=0b111)
++        self.assertEqual(len(first.program_geometry.tool_offsets), 1)
++        second = parse(self.SECOND, axis_mask=0b111)
++        self.assertEqual(positions(second)[-1], (1.0, 0.0, 1.0))
++
++    def test_callback_mode(self):
++        parse(self.FIRST, cls=_WearToolCallbackCanon, axis_mask=0b111)
++        second = parse(self.SECOND, cls=_TraverseRecorder, axis_mask=0b111)
++        self.assertEqual(second.feeds[-1], (1.0, 0.0, 1.0))
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/interp/cam-nisley/expected b/tests/interp/cam-nisley/expected
+index 4bc9ee3..6f3aab5 100644
+--- a/tests/interp/cam-nisley/expected
++++ b/tests/interp/cam-nisley/expected
+@@ -51,6 +51,7 @@
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 12.7000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... COMMENT("-----------------")
+  N..... MESSAGE("Verify METRIC Sherline.tbl file!")
+  N..... MESSAGE("Align XY=0 at center, Z=0 at surface, spindle to match S value, hit [Run]")
+diff --git a/tests/interp/compile/use-rs274.cc b/tests/interp/compile/use-rs274.cc
+index e89ed4d..ab91bf1 100644
+--- a/tests/interp/compile/use-rs274.cc
++++ b/tests/interp/compile/use-rs274.cc
+@@ -143,7 +143,8 @@ void WAIT_SPINDLE_ORIENT_COMPLETE(int spindle, double timeout) {}
+ void LOCK_SPINDLE_Z() {}
+ void USE_SPINDLE_FORCE() {}
+ void USE_NO_SPINDLE_FORCE() {}
+-void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset, double diameter,
++void SET_TOOL_TABLE_ENTRY(int toolno, const EmcPose& offset,
++                                 const EmcPose& wear_offset, double diameter,
+                                  double frontangle, double backangle, int orientation) {}
+ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {}
+ void CHANGE_TOOL() {}	
+diff --git a/tests/interp/g10/g10-l1-l10/expected b/tests/interp/g10/g10-l1-l10/expected
+index 923f924..0aa7dcd 100644
+--- a/tests/interp/g10/g10-l1-l10/expected
++++ b/tests/interp/g10/g10-l1-l10/expected
+@@ -15,6 +15,7 @@
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+  N..... SET_TOOL_TABLE_ENTRY(1, 1.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... USE_TOOL_LENGTH_OFFSET(1.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+@@ -41,6 +42,7 @@
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... STRAIGHT_TRAVERSE(0.1000, 0.2000, 0.3000, 0.0000, 0.0000, 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+  N..... SET_TOOL_TABLE_ENTRY(1, -0.9000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+@@ -70,6 +72,7 @@
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+  N..... SET_TOOL_TABLE_ENTRY(1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE(" should be -.707 -.707 0: -0.707107 -0.707107 0.000000")
+@@ -90,6 +93,7 @@
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE(" should be 0 0 0: 0.000000 0.000000 0.000000")
+  N..... SET_TOOL_TABLE_ENTRY(1, -0.7071 -0.7071 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 -1.4142 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+diff --git a/tests/interp/g10/g10-l11/expected b/tests/interp/g10/g10-l11/expected
+index 0a98973..9a17f48 100644
+--- a/tests/interp/g10/g10-l11/expected
++++ b/tests/interp/g10/g10-l11/expected
+@@ -21,28 +21,30 @@
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 -3.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE("-3.000000")
+  N..... SET_G5X_OFFSET(2, 4.0000, 5.0000, -6.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_G92_OFFSET(0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(20.0000)
+- N..... STRAIGHT_TRAVERSE(-5.4689, -3.3304, -24.0000, 0.0000, 0.0000, 0.0000)
++ N..... STRAIGHT_TRAVERSE(-5.4689, -3.3304, -21.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... MESSAGE("-4.000000")
+  N..... SET_G5X_OFFSET(3, 7.0000, 8.0000, -9.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_G92_OFFSET(0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(30.0000)
+- N..... SET_G92_OFFSET(-43.0622, -47.4282, -76.0000, 0.0000, 0.0000, 0.0000)
++ N..... SET_G92_OFFSET(-43.0622, -47.4282, -73.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_G5X_OFFSET(1, 1.0000, 2.0000, -3.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_G92_OFFSET(-43.0622, -47.4282, -76.0000, 0.0000, 0.0000, 0.0000)
++ N..... SET_G92_OFFSET(-43.0622, -47.4282, -73.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(10.0000)
+  N..... STRAIGHT_TRAVERSE(41.7301, 45.6322, 49.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 -3.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+  N..... SELECT_TOOL(1)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 -3.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... MESSAGE("-3.000000")
+  N..... SET_G5X_OFFSET(2, 4.0000, 5.0000, -6.0000, 0.0000, 0.0000, 0.0000)
+- N..... SET_G92_OFFSET(-43.0622, -47.4282, -76.0000, 0.0000, 0.0000, 0.0000)
++ N..... SET_G92_OFFSET(-43.0622, -47.4282, -73.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_XY_ROTATION(20.0000)
+  N..... STRAIGHT_TRAVERSE(37.5933, 44.0978, 52.0000, 0.0000, 0.0000, 0.0000)
+  N..... SET_TOOL_TABLE_ENTRY(1, 0.0000 0.0000 -4.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+diff --git a/tests/interp/g72-facing/expected b/tests/interp/g72-facing/expected
+index 1096d6d..5bf7314 100644
+--- a/tests/interp/g72-facing/expected
++++ b/tests/interp/g72-facing/expected
+@@ -11,6 +11,7 @@
+  N..... SELECT_TOOL(2)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 2.5400, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... COMMENT("interpreter: cutter radius compensation off")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 2.5400, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... SET_SPINDLE_SPEED(0, 100.0000)
+diff --git a/tests/interp/g72-missing-iteration/expected b/tests/interp/g72-missing-iteration/expected
+index 56181de..0498594 100644
+--- a/tests/interp/g72-missing-iteration/expected
++++ b/tests/interp/g72-missing-iteration/expected
+@@ -11,6 +11,7 @@
+  N..... SELECT_TOOL(2)
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 2.5400, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... COMMENT("interpreter: cutter radius compensation off")
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 2.5400, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... SET_SPINDLE_SPEED(0, 100.0000)
+diff --git a/tests/interp/g76/expected b/tests/interp/g76/expected
+index 488e01b..d94d652 100644
+--- a/tests/interp/g76/expected
++++ b/tests/interp/g76/expected
+@@ -14,6 +14,7 @@
+  N..... STOP_SPINDLE_TURNING(0)
+  N..... CHANGE_TOOL()
+  N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.7000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++ N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.7000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+  N..... SET_SPINDLE_SPEED(0, 800.0000)
+  N..... START_SPINDLE_CLOCKWISE(0)
+  N..... DWELL(1.0000)
+diff --git a/tests/interp/preview-tools/nonrandom-loaded/expected b/tests/interp/preview-tools/nonrandom-loaded/expected
+index 9b2b039..bbf744d 100644
+--- a/tests/interp/preview-tools/nonrandom-loaded/expected
++++ b/tests/interp/preview-tools/nonrandom-loaded/expected
+@@ -2,6 +2,7 @@ start: tool=1.000000 pocket=5.000000 z=1.000000
+ T2: selected_pocket=10.000000
+   change_tool(2)
+   offset z=0.0787
++  offset z=0.0787
+ M6: tool=2.000000 pocket=10.000000 z=2.000000
+   offset z=0.3937
+ G43 H10
+@@ -9,8 +10,10 @@ G43 H10
+ G10 L1 P2 Z7: z=177.800000
+   change_tool(10)
+   offset z=0.3937
++  offset z=0.3937
+ T10 M6: tool=10.000000 pocket=3.000000 z=10.000000
+ T2: selected_pocket=10.000000
+   offset z=0.0394
++  offset z=0.0394
+ M61 Q1: tool=1.000000 pocket=5.000000 z=1.000000 d=0.500000
+ T10 after M61: selected_pocket=3.000000
+diff --git a/tests/interp/preview-tools/nonrandom/expected b/tests/interp/preview-tools/nonrandom/expected
+index 76c3cb0..b739447 100644
+--- a/tests/interp/preview-tools/nonrandom/expected
++++ b/tests/interp/preview-tools/nonrandom/expected
+@@ -2,6 +2,7 @@ start: tool=0.000000 pocket=-1.000000 z=0.000000
+ T2: selected_pocket=10.000000
+   change_tool(2)
+   offset z=0.0787
++  offset z=0.0787
+ M6: tool=2.000000 pocket=10.000000 z=2.000000
+   offset z=0.3937
+ G43 H10
+@@ -9,8 +10,10 @@ G43 H10
+ G10 L1 P2 Z7: z=177.800000
+   change_tool(10)
+   offset z=0.3937
++  offset z=0.3937
+ T10 M6: tool=10.000000 pocket=3.000000 z=10.000000
+ T2: selected_pocket=10.000000
+   offset z=0.0394
++  offset z=0.0394
+ M61 Q1: tool=1.000000 pocket=5.000000 z=1.000000 d=0.500000
+ T10 after M61: selected_pocket=3.000000
+diff --git a/tests/interp/preview-tools/random/expected b/tests/interp/preview-tools/random/expected
+index 02fb987..8cdd6c7 100644
+--- a/tests/interp/preview-tools/random/expected
++++ b/tests/interp/preview-tools/random/expected
+@@ -2,6 +2,7 @@ start: tool=1.000000 pocket=0.000000 z=1.000000
+ T2: selected_pocket=10.000000
+   change_tool(2)
+   offset z=0.0787
++  offset z=0.0787
+ M6: tool=2.000000 pocket=10.000000 z=2.000000
+   offset z=0.3937
+ G43 H10
+@@ -9,8 +10,10 @@ G43 H10
+ G10 L1 P2 Z7: z=177.800000
+   change_tool(10)
+   offset z=0.3937
++  offset z=0.3937
+ T10 M6: tool=10.000000 pocket=3.000000 z=10.000000
+ T2: selected_pocket=3.000000
+   offset z=0.0394
++  offset z=0.0394
+ M61 Q1: tool=1.000000 pocket=10.000000 z=1.000000 d=0.500000
+ T10 after M61: selected_pocket=10.000000
+diff --git a/tests/remap/introspect/expected b/tests/remap/introspect/expected
+index 2f33b4b..7655928 100644
+--- a/tests/remap/introspect/expected
++++ b/tests/remap/introspect/expected
+@@ -9,9 +9,10 @@ executing
+     8 N..... SELECT_TOOL(3)
+     9 N..... STOP_SPINDLE_TURNING(0)
+    10 N..... CHANGE_TOOL()
+-   11 N..... SET_FEED_RATE(200.0000)
+-   12 N..... SET_SPINDLE_SPEED(0, 3000.0000)
+-   13 N..... START_SPINDLE_CLOCKWISE(0)
++   11 N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 32.3342, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++   12 N..... SET_FEED_RATE(200.0000)
++   13 N..... SET_SPINDLE_SPEED(0, 3000.0000)
++   14 N..... START_SPINDLE_CLOCKWISE(0)
+ debug:  1073741824 logging: 0
+ call_level= 1
+ argc= 4
+@@ -31,12 +32,12 @@ parameter set via test.ini: 3.14159
+ locals:  ['a_new_local']
+ globals:  ['_a', '_a_global_set_in_test_dot_ngc', '_a_new_global', '_abs_a', '_abs_b', '_abs_c', '_abs_u', '_abs_v', '_abs_w', '_abs_x', '_abs_y', '_abs_z', '_absolute', '_adaptive_feed', '_b', '_c', '_call_level', '_ccomp', '_coord_system', '_current_pocket', '_current_tool', '_feed', '_feed_hold', '_feed_override', '_flood', '_ijk_absolute_mode', '_imperial', '_incremental', '_ini[example]variable', '_inverse_time', '_kins_type', '_lathe_diameter_mode', '_lathe_radius_mode', '_line', '_metric', '_metric_machine', '_mist', '_motion_mode', '_plane', '_remap_level', '_retract_old_z', '_retract_r_plane', '_rpm', '_selected_pocket', '_selected_tool', '_speed_override', '_spindle_css_mode', '_spindle_cw', '_spindle_on', '_spindle_rpm_mode', '_task', '_tool_offset', '_u', '_units_per_minute', '_units_per_rev', '_v', '_value', '_value_returned', '_vmajor', '_vminor', '_w', '_x', '_y', '_z', 'foo']
+ params():  ['a_new_local', '_a', '_a_global_set_in_test_dot_ngc', '_a_new_global', '_abs_a', '_abs_b', '_abs_c', '_abs_u', '_abs_v', '_abs_w', '_abs_x', '_abs_y', '_abs_z', '_absolute', '_adaptive_feed', '_b', '_c', '_call_level', '_ccomp', '_coord_system', '_current_pocket', '_current_tool', '_feed', '_feed_hold', '_feed_override', '_flood', '_ijk_absolute_mode', '_imperial', '_incremental', '_ini[example]variable', '_inverse_time', '_kins_type', '_lathe_diameter_mode', '_lathe_radius_mode', '_line', '_metric', '_metric_machine', '_mist', '_motion_mode', '_plane', '_remap_level', '_retract_old_z', '_retract_r_plane', '_rpm', '_selected_pocket', '_selected_tool', '_speed_override', '_spindle_css_mode', '_spindle_cw', '_spindle_on', '_spindle_rpm_mode', '_task', '_tool_offset', '_u', '_units_per_minute', '_units_per_rev', '_v', '_value', '_value_returned', '_vmajor', '_vminor', '_w', '_x', '_y', '_z', 'foo']
+-   14 N..... MESSAGE(" after introspect: return value=2.718280 call_level= 0.000000")
+-   15 N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+-   16 N..... SET_XY_ROTATION(0.0000)
+-   17 N..... SET_FEED_MODE(0, 0)
+-   18 N..... SET_FEED_RATE(0.0000)
+-   19 N..... STOP_SPINDLE_TURNING(0)
+-   20 N..... SET_SPINDLE_MODE(0 0.0000)
+-   21 N..... PROGRAM_END()
+-   22 N..... ON_RESET()
++   15 N..... MESSAGE(" after introspect: return value=2.718280 call_level= 0.000000")
++   16 N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
++   17 N..... SET_XY_ROTATION(0.0000)
++   18 N..... SET_FEED_MODE(0, 0)
++   19 N..... SET_FEED_RATE(0.0000)
++   20 N..... STOP_SPINDLE_TURNING(0)
++   21 N..... SET_SPINDLE_MODE(0 0.0000)
++   22 N..... PROGRAM_END()
++   23 N..... ON_RESET()
+diff --git a/tests/remap/oword-pycall/expected b/tests/remap/oword-pycall/expected
+index b0de751..cc0c4fb 100644
+--- a/tests/remap/oword-pycall/expected
++++ b/tests/remap/oword-pycall/expected
+@@ -12,14 +12,15 @@ multiply: number of arguments= 3
+     9 N..... STOP_SPINDLE_TURNING(0)
+    10 N..... CHANGE_TOOL()
+    11 N..... USE_TOOL_LENGTH_OFFSET(10.0000 0.0000 20.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+-   12 N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+-   13 N..... SET_TOOL_TABLE_ENTRY(1, 20.0000 30.0000 40.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
+-   14 N..... USE_TOOL_LENGTH_OFFSET(20.0000 30.0000 40.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
+-   15 N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
+-   16 N..... SET_XY_ROTATION(0.0000)
+-   17 N..... SET_FEED_MODE(0, 0)
+-   18 N..... SET_FEED_RATE(0.0000)
+-   19 N..... STOP_SPINDLE_TURNING(0)
+-   20 N..... SET_SPINDLE_MODE(0 0.0000)
+-   21 N..... PROGRAM_END()
+-   22 N..... ON_RESET()
++   12 N..... USE_TOOL_LENGTH_OFFSET(10.0000 0.0000 20.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++   13 N..... USE_TOOL_LENGTH_OFFSET(0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++   14 N..... SET_TOOL_TABLE_ENTRY(1, 20.0000 30.0000 40.0000 0.0000 0.0000 0.0000 0.0000 0.0000 0.0000, 0.0000, 0.0000, 0)
++   15 N..... USE_TOOL_LENGTH_OFFSET(20.0000 30.0000 40.0000, 0.0000 0.0000 0.0000, 0.0000 0.0000 0.0000)
++   16 N..... SET_G5X_OFFSET(1, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000, 0.0000)
++   17 N..... SET_XY_ROTATION(0.0000)
++   18 N..... SET_FEED_MODE(0, 0)
++   19 N..... SET_FEED_RATE(0.0000)
++   20 N..... STOP_SPINDLE_TURNING(0)
++   21 N..... SET_SPINDLE_MODE(0 0.0000)
++   22 N..... PROGRAM_END()
++   23 N..... ON_RESET()
+diff --git a/tests/t0/nonrandom/expected-gcode-output b/tests/t0/nonrandom/expected-gcode-output
+index 9d94ac4..196289e 100644
+--- a/tests/t0/nonrandom/expected-gcode-output
++++ b/tests/t0/nonrandom/expected-gcode-output
+@@ -134,7 +134,7 @@ tlo_z = 0.000000
+ sequence number 100.000000
+ X = 0.000000
+ Y = 0.000000
+-Z = 0.000000
++Z = -2.000000
+ toolno = 50.000000
+ tlo_z = 2.000000
+ 
+@@ -309,7 +309,7 @@ tlo_z = -1.700000
+ sequence number 200.000000
+ X = 0.000000
+ Y = 0.000000
+-Z = 1.700000
++Z = 0.000000
+ toolno = 0.000000
+ tlo_z = 0.000000
+ 
+diff --git a/tests/t0/random-with-t0/expected-gcode-output b/tests/t0/random-with-t0/expected-gcode-output
+index d23b22c..d16fc25 100644
+--- a/tests/t0/random-with-t0/expected-gcode-output
++++ b/tests/t0/random-with-t0/expected-gcode-output
+@@ -134,7 +134,7 @@ tlo_z = 0.000000
+ sequence number 100.000000
+ X = 0.000000
+ Y = 0.000000
+-Z = 0.000000
++Z = -2.000000
+ toolno = 50.000000
+ tlo_z = 2.000000
+ 
+diff --git a/tests/t0/random-without-t0/expected-gcode-output b/tests/t0/random-without-t0/expected-gcode-output
+index 71fa114..2075e4a 100644
+--- a/tests/t0/random-without-t0/expected-gcode-output
++++ b/tests/t0/random-without-t0/expected-gcode-output
+@@ -134,7 +134,7 @@ tlo_z = 0.000000
+ sequence number 100.000000
+ X = 0.000000
+ Y = 0.000000
+-Z = -4.200000
++Z = -2.000000
+ toolno = 50.000000
+ tlo_z = 2.000000
+ 
+diff --git a/tests/tlo/test-ui.py b/tests/tlo/test-ui.py
+index 42fe939..6703da6 100755
+--- a/tests/tlo/test-ui.py
++++ b/tests/tlo/test-ui.py
+@@ -153,14 +153,14 @@ verify_tool(
+ )
+ 
+ 
+-print("*** load T100 but dont apply TLO")
++print("*** load T100 and automatically apply its TLO")
+ 
+ c.mdi('t100 m6')
+ c.wait_complete()
+ 
+ verify_tool(
+     tool=100,
+-    x=0, y=0, z=0,
++    x=-2, y=0, z=-1,
+     a=0, b=0, c=0,
+     u=0, v=0, w=0,
+     diameter=0.125,
+@@ -169,7 +169,7 @@ verify_tool(
+ )
+ 
+ 
+-print("*** apply TLO of loaded tool (T100)")
++print("*** reapply TLO of loaded tool (T100), idempotently")
+ 
+ c.mdi('g43')
+ c.wait_complete()
+diff --git a/tests/toolchanger/m61/test-ui.py b/tests/toolchanger/m61/test-ui.py
+index 025cc58..552dbf5 100755
+--- a/tests/toolchanger/m61/test-ui.py
++++ b/tests/toolchanger/m61/test-ui.py
+@@ -175,6 +175,10 @@ do_tool_change_handshake(tool_number=1, pocket_number=1)
+ print("*** tool change complete")
+ verify_tool_number(1)
+ 
++# #5401-#5409 hold the loaded tool's stored offset.  Built-in M6 also
++# applies it automatically, so #5081-#5089 (applied offset) follow.
++verify_interp_param(5081, 0)      # applied x
++verify_interp_param(5083, 1)      # applied z
+ verify_interp_param(5401, 0)      # tlo x
+ verify_interp_param(5402, 0)      # tlo y
+ verify_interp_param(5403, 1)      # tlo z
+@@ -191,7 +195,7 @@ verify_interp_param(5413, 0)      # tool orientation
+ 
+ verify_interp_param(5420, 0)      # current x
+ verify_interp_param(5421, 0)      # current y
+-verify_interp_param(5422, 0)      # current z
++verify_interp_param(5422, -1)     # current z
+ verify_interp_param(5423, 0)      # current a
+ verify_interp_param(5424, 0)      # current b
+ verify_interp_param(5425, 0)      # current c
+@@ -202,6 +206,10 @@ verify_interp_param(5428, 0)      # current w
+ c.mdi('g43')
+ c.wait_complete()
+ 
++# Repeating G43 is idempotent.
++verify_interp_param(5403, 1)      # stored tlo z
++verify_interp_param(5083, 1)      # applied z
++
+ verify_interp_param(5420, 0)      # current x
+ verify_interp_param(5421, 0)      # current y
+ verify_interp_param(5422, -1)     # current z
+@@ -239,6 +247,8 @@ verify_stable_pin_values(
+ 
+ verify_tool_number(10)
+ 
++# Built-in M61 automatically replaces the applied offset with T10's.
++verify_interp_param(5083, 3)      # applied z
+ verify_interp_param(5401, 0)      # tlo x
+ verify_interp_param(5402, 0)      # tlo y
+ verify_interp_param(5403, 3)      # tlo z
+@@ -255,7 +265,7 @@ verify_interp_param(5413, 0)      # tool orientation
+ 
+ verify_interp_param(5420, 0)      # current x
+ verify_interp_param(5421, 0)      # current y
+-verify_interp_param(5422, -1)     # current z
++verify_interp_param(5422, -3)     # current z
+ verify_interp_param(5423, 0)      # current a
+ verify_interp_param(5424, 0)      # current b
+ verify_interp_param(5425, 0)      # current c
+@@ -266,6 +276,10 @@ verify_interp_param(5428, 0)      # current w
+ c.mdi('g43')
+ c.wait_complete()
+ 
++# Repeating G43 is idempotent.
++verify_interp_param(5403, 3)      # stored tlo z
++verify_interp_param(5083, 3)      # applied z
++
+ verify_interp_param(5420, 0)      # current x
+ verify_interp_param(5421, 0)      # current y
+ verify_interp_param(5422, -3)     # current z
+@@ -286,6 +300,9 @@ c.mdi("t0 m6")
+ c.wait_complete()
+ do_tool_change_handshake(tool_number=0, pocket_number=0)
+ verify_tool_number(0)
++verify_interp_param(5403, 0)
++verify_interp_param(5083, 0)
++verify_interp_param(5422, 0)
+ 
+ 
+ #
+@@ -296,6 +313,9 @@ print("*** using 'M61 Q1' to load a tool again")
+ c.mdi("m61 q1")
+ c.wait_complete()
+ verify_tool_number(1)
++verify_interp_param(5403, 1)
++verify_interp_param(5083, 1)
++verify_interp_param(5422, -1)
+ 
+ 
+ #
+@@ -306,6 +326,9 @@ print("*** using 'M61 Q0' to unload the spindle again")
+ c.mdi("m61 q0")
+ c.wait_complete()
+ verify_tool_number(0)
++verify_interp_param(5403, 0)
++verify_interp_param(5083, 0)
++verify_interp_param(5422, 0)
+ 
+ 
+ # if we get here it all worked!
+diff --git a/tests/toolchanger/toolno-pocket-differ/nonrandom/expected-gcode-output b/tests/toolchanger/toolno-pocket-differ/nonrandom/expected-gcode-output
+index edc3501..554663c 100644
+--- a/tests/toolchanger/toolno-pocket-differ/nonrandom/expected-gcode-output
++++ b/tests/toolchanger/toolno-pocket-differ/nonrandom/expected-gcode-output
+@@ -8,7 +8,7 @@ tlo_z = 0.000000
+ sequence number 1.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.333000
++Z = -0.667000
+ toolno = 1.000000
+ tlo_z = 1.000000
+ 
+@@ -64,7 +64,7 @@ tlo_z = 0.233000
+ sequence number 9.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.100000
++Z = 0.150000
+ toolno = 10.000000
+ tlo_z = 0.183000
+ 
+@@ -120,7 +120,7 @@ tlo_z = 0.229500
+ sequence number 17.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.103500
++Z = 0.104000
+ toolno = 99999.000000
+ tlo_z = 0.229000
+ 
+@@ -176,7 +176,7 @@ tlo_z = -0.067000
+ sequence number 25.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.400000
++Z = 0.300000
+ toolno = 1.000000
+ tlo_z = 0.033000
+ 
+@@ -190,7 +190,7 @@ tlo_z = 0.033000
+ sequence number 27.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.300000
++Z = 0.350000
+ toolno = 10.000000
+ tlo_z = -0.017000
+ 
+@@ -204,7 +204,7 @@ tlo_z = -0.017000
+ sequence number 29.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.350000
++Z = 0.400000
+ toolno = 99999.000000
+ tlo_z = -0.067000
+ 
+diff --git a/tests/toolchanger/toolno-pocket-differ/random/expected-gcode-output b/tests/toolchanger/toolno-pocket-differ/random/expected-gcode-output
+index 30edd89..59bed1c 100644
+--- a/tests/toolchanger/toolno-pocket-differ/random/expected-gcode-output
++++ b/tests/toolchanger/toolno-pocket-differ/random/expected-gcode-output
+@@ -8,7 +8,7 @@ tlo_z = 0.000000
+ sequence number 1.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.333000
++Z = -0.667000
+ toolno = 1.000000
+ tlo_z = 1.000000
+ 
+@@ -64,7 +64,7 @@ tlo_z = 0.233000
+ sequence number 9.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.100000
++Z = 0.150000
+ toolno = 10.000000
+ tlo_z = 0.183000
+ 
+@@ -120,7 +120,7 @@ tlo_z = 0.229500
+ sequence number 17.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.103500
++Z = 0.104000
+ toolno = 99999.000000
+ tlo_z = 0.229000
+ 
+@@ -176,7 +176,7 @@ tlo_z = -0.067000
+ sequence number 25.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.400000
++Z = 0.300000
+ toolno = 1.000000
+ tlo_z = 0.033000
+ 
+@@ -190,7 +190,7 @@ tlo_z = 0.033000
+ sequence number 27.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.300000
++Z = 0.350000
+ toolno = 10.000000
+ tlo_z = -0.017000
+ 
+@@ -204,7 +204,7 @@ tlo_z = -0.017000
+ sequence number 29.000000
+ X = 0.111000
+ Y = 0.222000
+-Z = 0.350000
++Z = 0.400000
+ toolno = 99999.000000
+ tlo_z = -0.067000
+ 

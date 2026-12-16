@@ -95,10 +95,11 @@ Large writes reach task as a staged file named by a small NML command.
 ## Patch order
 
 The design builds on upstream's `ToolTable`, backported ahead of the series.
-Steps 1 and 3 become: drop 0007 and 0012 (done with the backport), then add
-CRUD and wear on `ToolTable` with the database.
+0012 was dropped with the backport and 0007 (wear) was reworked onto
+`ToolTable`, still at 0007; step 3 adds CRUD on `ToolTable` with the
+database.
 
-1. Rework 0007 (wear): drop its table-file writing code.
+1. Rework 0007 (wear): drop its table-file writing code, with step 3.
 2. New, before 0012: storage module and version rules.
 3. Rework 0012: persist through the database, import, refuse
    `RANDOM_TOOLCHANGER`, README scope.
@@ -117,6 +118,4 @@ CRUD and wear on `ToolTable` with the database.
    `RANDOM_TOOLCHANGER` itself, need anything beyond the non-random layout?
    (The non-random loader takes `P0` rows as labels and a `T0` row as a real
    tool 0; import drops `T0` rows.)
-2. Keep the reworked wear patch at 0007 (wear persists only from patch 3) or
-   move it after the database patch?
-3. Random magazines: pocket choice on unload, and oversized tools.
+2. Random magazines: pocket choice on unload, and oversized tools.

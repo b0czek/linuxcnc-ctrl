@@ -202,10 +202,33 @@ as a whole.
 
 Tests: `rtmod-path`.
 
-### ~~0007 — Native automatic tool wear offsets~~
+### 0007 — Native automatic tool wear offsets
 
-Removed with the backport of upstream's tool table rework, which replaced the
-code it changed. Wear returns on upstream's `ToolTable` with the tool database.
+Adds a nine-axis `wear_offset` to every tool, stored in the tool table as
+`WX`–`WW`. `G10 L3` edits wear per axis; `G43`, M6 and M61 apply geometry plus
+wear, and the offset changes together with the tool, so an abort never leaves
+one tool's offset with another tool loaded.
+
+Interface:
+
+- Parameters `#5430`–`#5438` (stored wear), `#5401`–`#5409` (stored geometry),
+  `#5081`–`#5089` (applied offset)
+- Python tool status (`wxoffset`–`wwoffset`) and the interpreter's Python tool
+  object
+- Protobuf `ToolEntry.wearOffset`
+
+Tool-table lines are limited to 510 characters. A longer line is refused
+instead of being cut, with an operator error, and such a table is never saved
+over. The table is saved by writing a temporary file next to it and renaming
+it over the table, so a failed save leaves the file as it was. A `G10`, M6 or
+M61 whose tool-table save fails is reported and aborts the program.
+
+Built on upstream's `ToolTable`: the wear words are parsed in
+`tooldata_parse_line()`, and duplicate tool numbers, file order and the write
+path follow upstream.
+
+Tests: `interp/tool-wear`, `interp/tool-line-length`, `tool-wear-abort`,
+`tool-wear-restart`, `tool-wear-task`, `tool-line-length-save`.
 
 ### 0008 — Tapered G76 drive lines and alternating infeed
 

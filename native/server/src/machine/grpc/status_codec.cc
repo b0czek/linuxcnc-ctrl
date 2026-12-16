@@ -222,6 +222,7 @@ void fill_status(const NmlStatusSnapshot& source, LinuxCNCStat* target) {
     value->set_tool_no(tool.tool_no);
     value->set_pocket_no(tool.pocket_no);
     fill_pose(tool.offset, value->mutable_offset());
+    fill_pose(tool.wear_offset, value->mutable_wear_offset());
     value->set_diameter(tool.diameter);
     value->set_front_angle(tool.front_angle);
     value->set_back_angle(tool.back_angle);

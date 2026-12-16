@@ -86,10 +86,10 @@ HAL is next started; the daemon writes no configuration file.
 
 ## Tool table
 
-Status reports the tool table as `linuxcnc.stat.tool_table` exports it; find a
-tool by its number, not its position. Wear offsets are not reported. LinuxCNC
-has no command that updates or deletes a tool, so `setTool` and `deleteTool`
-are answered `UNIMPLEMENTED`; tools change through `G10 L1/L10/L11` or by
+Status reports the tool table as `linuxcnc.stat.tool_table` exports it, wear
+offsets included; find a tool by its number, not its position. LinuxCNC has no
+command that updates or deletes a tool, so `setTool` and `deleteTool` are
+answered `UNIMPLEMENTED`; tools change through `G10 L1/L3/L10/L11` or by
 editing the tool table file and sending `loadToolTable`.
 
 ## Protobuf WebSocket data plane

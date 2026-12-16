@@ -262,6 +262,36 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   assert(tool_loaded);
+
+  // Status reports the wear G10 L3 stores, on every entry of the tool.
+  const auto set_wear = [&](const char* command) {
+    ExecuteCommandRequest request;
+    request.mutable_mdi()->set_command(command);
+    (void)execute_completed(machine.get(), std::move(request));
+  };
+  const auto wear_reported = [&](double x_wear) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const auto status = get_status_with_retry(machine.get());
+      int entries = 0;
+      bool all_match = true;
+      for (const auto& tool : status.status().tool_table()) {
+        if (tool.tool_no() != 1) continue;
+        ++entries;
+        all_match = all_match && tool.wear_offset().values_size() == 9 &&
+                    tool.wear_offset().values(0) == x_wear;
+      }
+      if (entries > 0 && all_match) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+  };
+  set_wear("G10 L3 P1 X0.25");
+  assert(wear_reported(0.25));
+  set_wear("G10 L3 P1 X0");
+  assert(wear_reported(0.0));
+
   ExecuteCommandRequest unload_tool;
   unload_tool.mutable_mdi()->set_command("T0 M6");
   (void)execute_completed(machine.get(), std::move(unload_tool));
