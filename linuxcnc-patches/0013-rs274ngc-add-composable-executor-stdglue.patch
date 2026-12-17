@@ -30,10 +30,10 @@ instead of continuing the unwound call.
  src/emc/rs274ngc/interpmodule.cc              |   7 +
  src/emc/rs274ngc/rs274ngc_pre.cc              |   9 +
  src/emc/task/emctask.cc                       |  12 +
- src/emc/task/emctaskmain.cc                   |  69 ++++-
+ src/emc/task/emctaskmain.cc                   |  73 ++++-
  src/emc/task/task.hh                          |   4 +
  src/emc/usr_intf/axis/extensions/emcmodule.cc |   1 +
- 14 files changed, 588 insertions(+), 21 deletions(-)
+ 14 files changed, 592 insertions(+), 21 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
 index 02a1277..10ee6ad 100644
@@ -762,7 +762,7 @@ index 90cc136..d2634e9 100644
  {
      waitFlag = 0;
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index c5a76f5..7efedbc 100644
+index c5a76f5..5a10853 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
 @@ -580,7 +580,11 @@ extern int emcTaskMopup();
@@ -873,17 +873,21 @@ index c5a76f5..7efedbc 100644
      if (emcStatus->task.execState == EMC_TASK_EXEC::WAITING_FOR_HOMING) {
          return EMC_TASK_HOLD_WAIT::HOMING;
      }
-@@ -1832,6 +1865,9 @@ static int emcTaskPlan(void)
+@@ -1832,6 +1865,13 @@ static int emcTaskPlan(void)
  
  		}		// switch (type) in ON, AUTO, PAUSED
  
-+		// an executor request under way is polled while paused
-+		readahead_reading();
++		// an executor request under way is polled while paused; a Resume
++		// or Step above has left PAUSED, and the state it restored reads
++		// on its own (WAITING: the program has been read to its end)
++		if (emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED) {
++		    readahead_reading();
++		}
 +
  		break;		// EMC_TASK_INTERP::PAUSED
  
  	    case EMC_TASK_INTERP::WAITING:
-@@ -2994,8 +3030,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2994,8 +3034,11 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
              retval = -1;
              break;
          }
@@ -897,7 +901,7 @@ index c5a76f5..7efedbc 100644
  
  	if (execute_msg->command[0] != 0) {
  	    char * command = execute_msg->command;
-@@ -3696,9 +3735,11 @@ static int emcTaskExecute(void)
+@@ -3696,9 +3739,11 @@ static int emcTaskExecute(void)
      case EMC_TASK_EXEC::WAITING_FOR_DELAY:
  	STEPPING_CHECK();
  	// A dwell is frozen while the program is held, by Pause or Stop, and

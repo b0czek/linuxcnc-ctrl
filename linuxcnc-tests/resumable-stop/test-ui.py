@@ -2816,6 +2816,30 @@ def run_g76_angle_single_step_test():
     check_thread_phases(sampler, 3, 180.0, "G76 D180 Single Step")
 
 
+def run_pause_after_program_end_read_test():
+    # A short program is read to its end (M2 and the closing %) while its
+    # motion still runs. Pause and Resume there must not read the file again:
+    # it ended at M2, and a read past it fails ("File ended with no percent
+    # sign").
+    open_auto_program("pause-after-end.ngc")
+    c.auto(linuxcnc.AUTO_RUN, 0)
+    wait_for(
+        lambda: s.interp_state == linuxcnc.INTERP_WAITING
+        and s.position[0] > 0.5 and s.position[0] < 15.0,
+        "program was not read to its end while its motion ran",
+    )
+    while e.poll():
+        pass
+    c.auto(linuxcnc.AUTO_PAUSE)
+    wait_for(lambda: s.task_paused and s.paused, "Pause did not hold motion")
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for_program_complete(20.0)
+    time.sleep(0.2)
+    err = e.poll()
+    if err:
+        fail("Resume after the program end was read reported: %s" % err[1])
+
+
 SCENARIOS = {
     "idle-rejected": run_idle_program_stop_rejected_test,
     "ordinary": run_ordinary_stop_resume_test,
@@ -2875,6 +2899,7 @@ SCENARIOS = {
         "spindle reverse", lambda: c.spindle(linuxcnc.SPINDLE_REVERSE, 300.0, 0)),
     "pause-dwell": run_pause_dwell_test,
     "pause-step-empty-queue": run_pause_step_empty_queue_test,
+    "pause-after-program-end-read": run_pause_after_program_end_read_test,
     "g76-angle-reference": run_g76_angle_reference_test,
     "g76-angle-variants": run_g76_angle_variants_test,
     "g76-angle-stop-cut": run_g76_angle_stop_cut_test,

@@ -34,3 +34,4 @@ manual-spindle-off-stopping
 manual-spindle-reverse-stopping
 pause-dwell
 pause-step-empty-queue
+pause-after-program-end-read
