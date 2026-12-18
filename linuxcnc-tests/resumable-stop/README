@@ -97,6 +97,8 @@ the dwell scenario checks for Stop, and that its rest runs after Resume.
 pause-step-empty-queue pauses during a dwell (nothing queued in motion) and
 checks that Single Step releases the planner's hold, finishes the dwell's
 line and that the next Step moves one line.
+pause-after-program-end-read pauses after the program has been read to its
+end and checks that Resume finishes it without reading the file again.
 The spindle-state scenario checks that an S-word for a spindle stopped by M5
 leaves it stopped after a Stop and Resume of the other spindle.
 The G76 scenarios check that Stop executes only the

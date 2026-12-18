@@ -348,10 +348,10 @@ index b109c91..2ae84b0 100644
  }
  
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index f445d0c..16185d8 100644
+index 710995a..b5bce89 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -4813,6 +4813,16 @@ int main(int argc, char *argv[])
+@@ -4817,6 +4817,16 @@ int main(int argc, char *argv[])
  	    	}
  	    }
  	}
