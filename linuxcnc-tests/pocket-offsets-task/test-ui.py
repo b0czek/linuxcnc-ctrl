@@ -20,6 +20,7 @@ import time
 sys.stdout = os.fdopen(sys.stdout.fileno(), 'w')
 
 EPS = 1e-6
+JOINT_EPS = 1e-3
 TOOL_TABLE = "tool.tbl"
 # X (radius), Z per pocket
 POCKET = {0: (0.0, 0.0), 1: (10.0, -30.0), 2: (-15.0, 40.0), 3: (0.0, 7.5)}
@@ -30,9 +31,9 @@ def fail(msg):
     sys.exit(1)
 
 
-def check(what, got, expected):
+def check(what, got, expected, eps=EPS):
     print("%s = %.6f (expecting %.6f)" % (what, got, expected))
-    if math.fabs(got - expected) > EPS:
+    if math.fabs(got - expected) > eps:
         fail("%s = %f, expected %f" % (what, got, expected))
 
 
@@ -140,8 +141,10 @@ def check_applied(what, applied, pocket):
         s.poll()
     check("commanded machine X", s.position[0], applied[0])
     check("commanded machine Z", s.position[2], applied[1])
-    check("joint 0 (X) position", s.joint_position[0], applied[0])
-    check("joint 2 (Z) position", s.joint_position[2], applied[1])
+    # motion can end a move a fraction of a micron from the commanded
+    # position; a wrong pocket offset is millimetres off
+    check("joint 0 (X) position", s.joint_position[0], applied[0], JOINT_EPS)
+    check("joint 2 (Z) position", s.joint_position[2], applied[1], JOINT_EPS)
 
 
 def check_own(toolno, x, z):
