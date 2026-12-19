@@ -48,3 +48,32 @@ refused pockets-not-a-number "[EMCIO]POCKETS must be a number of pockets"
 sed 's/^RANDOM_TOOLCHANGER = 0$/RANDOM_TOOLCHANGER = 1/' test.ini > random-changer.ini
 refused random-changer "need a non-random tool changer"
 rm -f ./*-*.ini
+
+# A tool whose P is past [EMCIO]POCKETS would get no pocket offset and cut
+# off by one: every command that applies or stores its offset stops with the
+# reason, and M6 and M61 before the change
+printf 'T1 P1 Z+20\nT6 P9 Z+6\n' > pocket-past.tbl
+past() {
+    local program=$1
+    printf 'g21\n%s\nm2\n' "$program" > pocket-past.ngc
+    if out=$(rs274 -g -i test.ini -t pocket-past.tbl pocket-past.ngc 2>&1); then
+        echo "'$program' with T6 in pocket 9 of 4: not refused" >&2
+        exit 1
+    fi
+    if ! grep -qF "Tool 6 is in pocket 9, but [EMCIO]POCKETS = 4 gives pockets 1 to 4" <<<"$out"; then
+        echo "'$program': refused without the reason" >&2
+        echo "$out" >&2
+        exit 1
+    fi
+    if grep -qE "CHANGE_TOOL|USE_TOOL_LENGTH_OFFSET|SET_TOOL_TABLE_ENTRY" <<<"$out"; then
+        echo "'$program': refused after changing the tool or its offset" >&2
+        echo "$out" >&2
+        exit 1
+    fi
+}
+past "t6 m6"
+past "m61 q6"
+past "g43 h6"
+past "g10 l10 p6 z0"
+past "g10 l11 p6 z0"
+rm -f pocket-past.tbl pocket-past.ngc

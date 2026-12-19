@@ -1,7 +1,11 @@
+#include <unistd.h>
+
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
@@ -9,6 +13,12 @@
 #include <vector>
 
 #include "linuxcnc_grpc/gcode/parser.hpp"
+#include "linuxcnc_grpc/linuxcnc/active_ini.hpp"
+#include "linuxcnc_grpc/linuxcnc/pocket_offsets.hpp"
+
+using linuxcnc::server::ActiveIni;
+using linuxcnc::server::PocketOffset;
+using linuxcnc::server::read_pocket_offsets;
 
 using linuxcnc::server::gcode::ArcOp;
 using linuxcnc::server::gcode::CutterCompensationChangeOp;
@@ -382,5 +392,30 @@ int main(int argc, char** argv) {
   ParseOptions recovered_options;
   recovered_options.ini_path = argv[1];
   assert(parser.parse_file(argv[2], recovered_options).operationCount > 0);
+
+  // The server publishes the pocket offsets through the interpreter's own
+  // reader: an INI the preview refuses is refused with the same reason, one
+  // without [POCKET_<n>] sections has none, and entry 0 is pocket 1 with a
+  // pocket without a section at zero.
+  std::string published_refusal;
+  try {
+    (void)read_pocket_offsets(ActiveIni(argv[13]));
+  } catch (const std::runtime_error& error) {
+    published_refusal = error.what();
+  }
+  assert(published_refusal.find("[POCKET_3]: not a pocket") !=
+         std::string::npos);
+  assert(read_pocket_offsets(ActiveIni(argv[1])).empty());
+  const auto turret_ini =
+      std::filesystem::temp_directory_path() /
+      ("linuxcnc-pocket-offsets-" + std::to_string(::getpid()) + ".ini");
+  std::ofstream(turret_ini) << "[EMCIO]\nPOCKETS = 3\n"
+                               "[POCKET_1]\nX_OFFSET = 10\nZ_OFFSET = -30.5\n"
+                               "[POCKET_3]\nZ_OFFSET = 7.5\nW_OFFSET = 2\n";
+  const auto offsets = read_pocket_offsets(ActiveIni(turret_ini));
+  std::filesystem::remove(turret_ini);
+  assert((offsets == std::vector<PocketOffset>{{10, 0, -30.5, 0, 0, 0, 0, 0, 0},
+                                               {0, 0, 0, 0, 0, 0, 0, 0, 0},
+                                               {0, 0, 7.5, 0, 0, 0, 0, 0, 2}}));
   return 0;
 }

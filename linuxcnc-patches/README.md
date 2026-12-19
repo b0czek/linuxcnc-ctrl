@@ -491,12 +491,22 @@ missing section or key is 0. Without `[POCKET_<n>]` sections nothing changes.
   `stat.pocket_offset`, protobuf `TaskStat.pocket_offset`) is the pocket part
   of `tool_offset`, so a client can take it off.
 - LinuxCNC does not start, with the reason, when a section names no pocket
-  from 1 to `POCKETS`, holds an unknown key or a value that is not a number,
-  or `POCKETS` is missing or `RANDOM_TOOLCHANGER = 1`. The native preview
-  reads the same INI through the same interpreter and refuses it too.
+  from 1 to `POCKETS`, holds an unknown or repeated key or a value that is
+  not a number, or `POCKETS` is missing or `RANDOM_TOOLCHANGER = 1`. The
+  native preview reads the same INI through the same interpreter and refuses
+  it too.
+- A tool whose `P` is past `POCKETS` would get no pocket offset. G43, G43
+  H_n_, M6, M61 and G10 L10/L11 refuse it with the reason (M6 and M61 before
+  the change), the tool update command refuses such a `P`, and a table
+  holding one does not load, at startup or on reload.
+- `read_pocket_offsets()` (`src/emc/rs274ngc/pocket_offsets.hh`) is the one
+  reader of the offsets: the interpreter, task and the native server use it.
+  The server publishes them as `IniSnapshot.pocket_offsets` (pocket 1 to
+  `POCKETS`, nine axes, machine units; empty when none are set).
 - Canon: `USE_TOOL_LENGTH_OFFSET` takes the pocket part as a second argument
   and `GET_EXTERNAL_TOOL_POCKET_OFFSET()` returns it; the Python `emccanon`
-  call keeps one argument.
+  call keeps one argument and applies no pocket part, so a remap calling it
+  directly leaves `pocket_offset` at 0.
 
 For integrators: copy each pocket's offset from the changer's documentation.
 These are design values, so a tool moved to another pocket is roughly right

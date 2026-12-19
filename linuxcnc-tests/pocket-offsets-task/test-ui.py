@@ -261,6 +261,20 @@ drain_errors()
 s.poll()
 check("tool_in_spindle", s.tool_in_spindle, 1)
 check_applied("after the aborted change", (5.0, -25.0), POCKET[1])
+# The interpreter read ahead to T2 and pocket 2; after the abort its copy of
+# the pocket part is T1's again, which G43.1 keeps on X
+mdi("g43.1 z1")
+check_applied("G43.1 Z1 after the aborted change: X keeps pocket 1",
+              (5.0, 1.0), (POCKET[1][0], 0.0))
+
+print("*** a unit change keeps the interpreter's pocket part in step")
+# G20 runs before G43.1 in the block: pocket 1's X stays 10 mm, not 10 inch
+mdi("g20 g43.1 z1")
+check_applied("G20 G43.1 Z1: Z is one inch, X keeps pocket 1",
+              (5.0, 25.4), (POCKET[1][0], 0.0))
+mdi("g21 g43.1 z1")
+check_applied("G21 G43.1 Z1: back to mm", (5.0, 1.0), (POCKET[1][0], 0.0))
+mdi("g43")
 
 print("*** all checks passed")
 sys.exit(0)
