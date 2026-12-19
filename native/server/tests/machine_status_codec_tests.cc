@@ -188,6 +188,38 @@ void tool_table_changes_preserve_order() {
   assert(delta->tool_table().tools(0).tool_no() == 8);
 }
 
+// A client takes pocket_offset off tool_offset to find the tool's own
+// offset, so it must reach both the snapshot and a delta, axis by axis.
+void pocket_offset_reaches_snapshot_and_delta() {
+  auto sample = status_sample();
+  sample.task_stat.tool_offset.values = {11, 0, -27, 0, 0, 0, 0, 0, 9};
+  sample.task_stat.pocket_offset.values = {10, 0, -30, 0, 0, 0, 0, 0, 9};
+  const auto previous = encode_status(sample);
+  const auto& pocket = previous.message.task().pocket_offset();
+  assert(pocket.values_size() == 9);
+  assert(pocket.values(0) == 10.0);
+  assert(pocket.values(2) == -30.0);
+  assert(pocket.values(8) == 9.0);
+  assert(previous.message.task().tool_offset().values(0) == 11.0);
+
+  auto moved = sample;
+  moved.task_stat.pocket_offset.values[0] = -15.0;
+  moved.task_stat.pocket_offset.values[2] = 40.0;
+  const auto current = encode_status(moved);
+  const auto delta = make_status_delta(previous, current, 25);
+  assert(delta);
+  assert(delta->task().has_pocket_offset());
+  assert(delta->task().pocket_offset().values(0) == -15.0);
+  assert(delta->task().pocket_offset().values(2) == 40.0);
+  assert(!delta->task().has_tool_offset());
+
+  auto unrelated = moved;
+  unrelated.echo_serial_number = 99;
+  const auto other = make_status_delta(current, encode_status(unrelated), 26);
+  assert(other);
+  assert(!other->task().has_pocket_offset());
+}
+
 }  // namespace
 
 int main() {
@@ -195,5 +227,6 @@ int main() {
   delta_preserves_wire_changes();
   skipped_sample_delta_reconstructs_resets_and_shrinking_collections();
   tool_table_changes_preserve_order();
+  pocket_offset_reaches_snapshot_and_delta();
   return 0;
 }

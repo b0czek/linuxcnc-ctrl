@@ -469,3 +469,38 @@ Upstream `tests/motion/spindle-angle-offset` skips the index reset of its
 opening spindle start.
 
 Tests: `spindle-index-reference`.
+
+### 0034 — Pocket offsets for fixed-pocket tool changers
+
+A fixed-pocket changer whose pockets sit at different positions (a lathe
+turret, a gang slide, a fixed carousel) can give each pocket an offset:
+`[EMCIO]POCKETS = N` and a `[POCKET_<n>]` section per pocket with
+`X_OFFSET` to `W_OFFSET`, in machine units, X as a radius on a lathe. A
+missing section or key is 0. Without `[POCKET_<n>]` sections nothing changes.
+
+- G43, G43 H_n_, M6 and M61 apply the tool's geometry plus wear plus the
+  offset of the pocket its tool-table `P` names (tool _n_'s for G43 H_n_),
+  read from the table each time. G43.1 and G43.2 add no pocket offset; G49
+  and T0 apply none. An aborted change drops it with the tool's offset, as
+  0007 does.
+- G10 L10 and L11 store the touched offset less the tool's pocket offset;
+  G10 L1 stores the value given.
+- The tool table, #5401-#5409 and #5430-#5438 hold each tool's own offsets;
+  #5081-#5089 and `tool_offset` the whole applied offset.
+- Status `pocket_offset` (NML `EMC_TASK_STAT::pocketOffset`, Python
+  `stat.pocket_offset`, protobuf `TaskStat.pocket_offset`) is the pocket part
+  of `tool_offset`, so a client can take it off.
+- LinuxCNC does not start, with the reason, when a section names no pocket
+  from 1 to `POCKETS`, holds an unknown key or a value that is not a number,
+  or `POCKETS` is missing or `RANDOM_TOOLCHANGER = 1`. The native preview
+  reads the same INI through the same interpreter and refuses it too.
+- Canon: `USE_TOOL_LENGTH_OFFSET` takes the pocket part as a second argument
+  and `GET_EXTERNAL_TOOL_POCKET_OFFSET()` returns it; the Python `emccanon`
+  call keeps one argument.
+
+For integrators: copy each pocket's offset from the changer's documentation.
+These are design values, so a tool moved to another pocket is roughly right
+without measuring again; touch it off again where finish accuracy matters.
+
+Tests: `interp/pocket-offsets`, `pocket-offsets-task`,
+`pocket-offsets-refused`.

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <iostream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -42,14 +43,14 @@ bool nearly_equal(double actual, double expected) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 13) {
+  if (argc != 14) {
     std::cerr << "usage: gcode_parser_integration <ini-path> <gcode-path> "
                  "<operations-gcode-path> <cutter-comp-gcode-path> "
                  "<python-remap-gcode-path> <modal-free-metric-path> "
                  "<missing-linear-units-ini> <xyzau-ini> "
                  "<rotary-axis-gcode-path> <unknown-start-gcode-path> "
                  "<reads-start-position-gcode-path> "
-                 "<arc-unknown-start-gcode-path>\n";
+                 "<arc-unknown-start-gcode-path> <invalid-pocket-ini>\n";
     return 2;
   }
 
@@ -365,5 +366,21 @@ int main(int argc, char** argv) {
   // operation; cancellation is intentionally checked at the step boundary.
   assert(cancelled_batches >= 1);
   assert(cancelled.operationCount >= 1);
+
+  // The preview reads the pocket offsets task's interpreter reads, from the
+  // same INI file: one task refuses at startup is refused here too, with the
+  // reason, and the next parse of a usable INI works again.
+  std::string pocket_refusal;
+  ParseOptions invalid_pocket_options;
+  invalid_pocket_options.ini_path = argv[13];
+  try {
+    parser.parse_file(argv[2], invalid_pocket_options);
+  } catch (const std::runtime_error& error) {
+    pocket_refusal = error.what();
+  }
+  assert(pocket_refusal.find("[POCKET_3]: not a pocket") != std::string::npos);
+  ParseOptions recovered_options;
+  recovered_options.ini_path = argv[1];
+  assert(parser.parse_file(argv[2], recovered_options).operationCount > 0);
   return 0;
 }

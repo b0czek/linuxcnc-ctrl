@@ -135,6 +135,7 @@ struct NmlTaskStatus {
   NmlPose g30_position;
   double rotation_xy = 0.0;
   NmlPose tool_offset;
+  NmlPose pocket_offset;
   std::vector<std::int32_t> active_g_codes;
   std::vector<std::int32_t> active_m_codes;
   std::vector<double> active_settings;

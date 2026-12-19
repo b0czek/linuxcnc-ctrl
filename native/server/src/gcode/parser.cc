@@ -117,8 +117,14 @@ std::optional<ParseResult> interpret(
   try {
     // The interpreter is reinitialized for every run so modal state never
     // leaks from a previous workspace/program or attempt.
-    if (interpreter.init() != 0)
-      throw std::runtime_error("failed to initialize rs274 interpreter");
+    if (const int init_result = interpreter.init(); init_result != 0) {
+      // The reason, such as an INI setting the interpreter refuses.
+      char error_buffer[256]{};
+      interpreter.error_text(init_result, error_buffer, sizeof(error_buffer));
+      throw std::runtime_error(
+          std::string("failed to initialize rs274 interpreter: ") +
+          error_buffer);
+    }
     if (!options.program_prefix.empty()) {
       auto* concrete = dynamic_cast<Interp*>(&interpreter);
       if (!concrete)
