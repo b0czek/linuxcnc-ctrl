@@ -48,8 +48,6 @@ check_running("start")
 refused("delete of an unknown tool", "can't delete tool 99", "delete", 99)
 refused("update of an unknown tool without a pocket", "can't update tool 9",
         "update", 9)
-refused("update to a pocket another tool has", "can't update tool 1",
-        "update", 1, 2)
 mdi("M61 Q1")
 refused("delete of the tool in the spindle", "can't delete tool 1", "delete", 1)
 

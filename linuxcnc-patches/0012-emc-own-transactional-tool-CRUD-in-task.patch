@@ -21,12 +21,16 @@ tooldata_save() keeps upstream's message for a missing [EMCIO]TOOL_TABLE.
 Upstream's G10 db_program notification (b53e523) stays in place but is a
 no-op, since IO initialization now refuses [EMCIO]DB_PROGRAM; the
 tests/tooldb tests, which need a db program, are skipped.
+
+Without a random changer a pocket number is only a label, so several tools
+may share one; only a random changer refuses an update that moves a tool
+into a pocket another tool holds, as the table check does.
 ---
  src/emc/nml_intf/emc.cc                       |  33 ++
  src/emc/nml_intf/emc.hh                       |   5 +
  src/emc/nml_intf/emc_nml.hh                   |  44 ++
  src/emc/task/emctaskmain.cc                   |  72 +++-
- src/emc/task/taskclass.cc                     | 382 +++++++++++++++--
+ src/emc/task/taskclass.cc                     | 378 +++++++++++++++--
  src/emc/task/taskclass.hh                     |   7 +-
  src/emc/tooldata/tooldata.hh                  |  21 +
  src/emc/tooldata/tooldata_common.cc           | 386 ++++++++++++++----
@@ -35,7 +39,7 @@ tests/tooldb tests, which need a db program, are skipped.
  .../reload-tool/non-random/test-ui.py         |  14 +
  .../toolchanger/reload-tool/random/test-ui.py |   3 +-
  tests/tooldb/db-g10-offset/skip               |   3 +
- 13 files changed, 954 insertions(+), 134 deletions(-)
+ 13 files changed, 950 insertions(+), 134 deletions(-)
  create mode 100644 tests/tooldb/db-g10-offset/skip
 
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
@@ -317,7 +321,7 @@ index d7e8387..c5a76f5 100644
  		} else {
  		    emcStatus->task.execState = emcTaskCheckPostconditions(emcTaskCommand.get());
 diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
-index 1d72ad6..25a6d3f 100644
+index 1d72ad6..53f9833 100644
 --- a/src/emc/task/taskclass.cc
 +++ b/src/emc/task/taskclass.cc
 @@ -17,6 +17,7 @@
@@ -514,7 +518,7 @@ index 1d72ad6..25a6d3f 100644
      reload_tool_number(emcioStatus.tool.toolInSpindle);
      return 0;
  }
-@@ -642,16 +728,256 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset,
+@@ -642,16 +728,252 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset,
          emcOperatorError("tool %d: offsets not stored, tool table unchanged", toolno);
          return -1;
      }
@@ -590,12 +594,12 @@ index 1d72ad6..25a6d3f 100644
 +            if (table[other].toolno < 0) continue;
 +            if (table[other].toolno == entry.toolno ||
 +                (random && table[other].pocketno == entry.pocketno)) return false;
-         }
-     }
++        }
++    }
 +    return true;
 +}
 +}
- 
++
 +namespace {
 +// A refused tool edit changes nothing, so it fails only its own command;
 +// the operator is told why here.
@@ -665,12 +669,6 @@ index 1d72ad6..25a6d3f 100644
 +        if (update.pocket <= 0 || update.pocket >= CANON_POCKETS_MAX) {
 +            return refuse_tool_update(update.toolno, "pocket number out of range");
 +        }
-+        for (int other = 1; other <= last; ++other) {
-+            if (other != idx && table[other].toolno >= 0 &&
-+                table[other].pocketno == update.pocket) {
-+                return refuse_tool_update(update.toolno, "another tool has that pocket");
-+            }
-+        }
 +        const bool active = update.toolno == emcioStatus.tool.toolInSpindle ||
 +                            idx == 0 || idx == emcioStatus.tool.pocketPrepped ||
 +                            (hal_get_bool(iocontrol_data->tool_prepare) && idx == hal_get_si32(iocontrol_data->tool_prep_index)) ||
@@ -679,6 +677,8 @@ index 1d72ad6..25a6d3f 100644
 +            return refuse_tool_update(update.toolno,
 +                                      "its pocket can't change while it is in use");
 +        }
++        // without a random changer the pocket number is only a label, so
++        // several tools may share one; a random changer's pocket holds one
 +        if (random_toolchanger) {
 +            destination = update.pocket;
 +            if (destination != idx && table[destination].toolno >= 0) {
@@ -694,7 +694,7 @@ index 1d72ad6..25a6d3f 100644
 +        destination = -1;
 +        for (int candidate = 1; candidate <= last; ++candidate) {
 +            if (table[candidate].toolno < 0) { destination = candidate; break; }
-+        }
+         }
 +        if (destination < 0) destination = last + 1;
 +    }
 +    const bool random_spindle_update =
@@ -712,7 +712,7 @@ index 1d72ad6..25a6d3f 100644
 +            *pose_axes(entry.offset, axis) = *pose_axes(update.offset, axis);
 +        if (update.wear_offset_axes & (1 << axis))
 +            *pose_axes(entry.wear_offset, axis) = *pose_axes(update.wear_offset, axis);
-+    }
+     }
 +    if (update.fields & EMC_TOOL_UPDATE_DIAMETER) entry.diameter = update.diameter;
 +    if (update.fields & EMC_TOOL_UPDATE_FRONTANGLE) entry.frontangle = update.frontangle;
 +    if (update.fields & EMC_TOOL_UPDATE_BACKANGLE) entry.backangle = update.backangle;
@@ -737,7 +737,7 @@ index 1d72ad6..25a6d3f 100644
 +    }
 +    return 0;
 +}
-+
+ 
 +int Task::emcToolDelete(int toolno)
 +{
 +    if (!tooltable_filename || toolno <= 0) {

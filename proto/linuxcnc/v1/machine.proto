@@ -219,6 +219,10 @@ message TaskStat {
   double delay_left = 31;
   int32 queued_mdi_commands = 32;
   HoldWait hold_wait = 35;
+  // The part of tool_offset that is the offset of the tool's pocket
+  // ([POCKET_<n>] in the INI file); zero when none is applied. tool_offset
+  // minus pocket_offset is the tool's own offset as applied.
+  Position pocket_offset = 36;
 }
 
 message JointStat {
@@ -404,6 +408,7 @@ message TaskStatDelta {
   optional double delay_left = 31;
   optional int32 queued_mdi_commands = 32;
   optional HoldWait hold_wait = 35;
+  Position pocket_offset = 36;
 }
 
 message TrajectoryStatDelta {

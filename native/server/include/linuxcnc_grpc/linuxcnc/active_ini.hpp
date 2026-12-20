@@ -28,6 +28,8 @@ class ActiveIni {
   const std::vector<IniEntry>& entries() const noexcept { return entries_; }
   std::optional<std::string> find_string(const std::string& section,
                                          const std::string& key) const;
+  // The parsed file, for LinuxCNC's own readers of a part of it.
+  const ::linuxcnc::IniFile& file() const noexcept { return *ini_; }
 
  private:
   std::unique_ptr<const ::linuxcnc::IniFile> ini_;

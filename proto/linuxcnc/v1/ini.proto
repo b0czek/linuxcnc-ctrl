@@ -1,6 +1,7 @@
 syntax = "proto3";
 package linuxcnc.v1;
 import "google/protobuf/empty.proto";
+import "linuxcnc/v1/common.proto";
 
 message IniEntry {
   string section = 1;
@@ -9,9 +10,20 @@ message IniEntry {
 }
 
 // Parsed active INI, including resolved includes and repeated keys in order.
-message IniSnapshot { repeated IniEntry entries = 1; }
+message IniSnapshot {
+  repeated IniEntry entries = 1;
+  // The pocket offsets of a fixed-pocket tool changer ([EMCIO]POCKETS and
+  // [POCKET_<n>]) as LinuxCNC applies them, read by LinuxCNC's own reader:
+  // entry 0 is pocket 1, the last is pocket POCKETS, each with nine axes in
+  // machine units, zero for a pocket without a section. Empty when none are
+  // set. The value LinuxCNC adds to the offset of a tool whose tool-table P
+  // names that pocket.
+  repeated Position pocket_offsets = 2;
+}
 
-// Immutable for the daemon session. No request accepts a filename.
+// Immutable for the daemon session. No request accepts a filename. Read
+// fails with FAILED_PRECONDITION and LinuxCNC's reason when LinuxCNC refuses
+// the INI file's pocket offsets, and so does not start.
 service IniService {
   rpc Read(google.protobuf.Empty) returns (IniSnapshot);
 }

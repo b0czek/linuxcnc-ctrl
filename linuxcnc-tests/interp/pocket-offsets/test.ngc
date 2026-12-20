@@ -1,0 +1,45 @@
+; Expected values, machine units (mm). Pocket 1 is X1 Y2 Z3 A4 B5 C6 U7 V8
+; W9, pocket 2 is X0.5 Z-50, pockets 0 and 3 have none. The standalone
+; interpreter does not copy a loaded tool to pocket 0, so stored offsets are
+; read from the SET_TOOL_TABLE_ENTRY each G10 prints, not from #5401-#5409.
+; The task path is covered by ../../pocket-offsets-task.
+g21
+t1 m6
+(debug,m6 T1 = own + wear + pocket 1, X11 Y2 Z23.1 A4 B5 C6 U7 V8 W9: #5081 #5082 #5083 #5084 #5085 #5086 #5087 #5088 #5089)
+g43 h2
+(debug,g43 h2 = T2's pocket 2, X0.5 Z-50: #5081 #5082 #5083)
+g43 h3
+(debug,g43 h3 = no pocket, Z5: #5081 #5083)
+g43 h5
+(debug,g43 h5 = pocket without an offset, Z7: #5081 #5083)
+g43 h4
+(debug,g43 h4 = shared pocket 1, X1 Z4: #5081 #5083)
+g43.1 z1
+(debug,g43.1 z1 = raw Z, X1 Z1: #5081 #5083)
+g43.2 h3
+(debug,g43.2 h3 adds T3's own Z5, X1 Z6: #5081 #5083)
+g49
+(debug,g49 = zero: #5081 #5083 #5089)
+m61 q2
+(debug,m61 T2 = pocket 2, X0.5 Z-50: #5081 #5083)
+
+; touch off T1 with T2 applied: machine X = 20 + 0.5, Z = 100 - 50
+g0 x20 z100
+g10 l10 p1 x5 z10
+(debug,g10 l10 above stores the touched offset less pocket 1, X14.5 Z37)
+g43 h1
+(debug,g43 h1 applies the touched offset plus wear, X15.5 Z40.1: #5081 #5083)
+g10 l11 p1 z20
+(debug,g10 l11 above stores less pocket 1 too: machine Z50 - Z20 - 3 = Z27)
+g10 l1 p1 z2
+(debug,g10 l1 above stores the value as given, Z2)
+g43 h1
+(debug,g43 h1 = Z2 + wear + pocket 1, Z5.1: #5083)
+
+g20
+g43 h2
+(debug,inch program, offsets stay in mm, Z-50: #5083)
+g21
+t0 m6
+(debug,t0 m6 = zero: #5081 #5083)
+m2

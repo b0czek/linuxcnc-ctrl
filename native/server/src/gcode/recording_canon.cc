@@ -15,6 +15,8 @@ int _task = 0;
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
 char _parameter_file_name[PARAMETER_FILE_NAME_LENGTH]{};
 EmcPose tool_offset{};
+// The part of tool_offset that is a pocket offset, for Interp::synch().
+EmcPose tool_pocket_offset{};
 USER_DEFINED_FUNCTION_TYPE USER_DEFINED_FUNCTION[USER_DEFINED_FUNCTION_NUM]{};
 
 namespace linuxcnc::recording {
@@ -196,6 +198,7 @@ Session::Session(SessionConfig config) : impl(std::make_unique<Impl>()) {
   impl->position.tran.y = start_coordinate(config, axis_y);
   impl->position.tran.z = start_coordinate(config, axis_z);
   tool_offset = {};
+  tool_pocket_offset = {};
 }
 
 bool Session::limit_exceeded() const { return impl->exceeded; }
@@ -321,6 +324,7 @@ void USE_LENGTH_UNITS(CANON_UNITS units) {
     recording::scale_pose(state.position, scale);
     recording::scale_pose(state.probe_position, scale);
     recording::scale_pose(tool_offset, scale);
+    recording::scale_pose(tool_pocket_offset, scale);
     state.units = units;
   }
   recording::record(recording::LengthUnits{units});
@@ -424,8 +428,10 @@ void STOP_SPINDLE_TURNING(int spindle, int) {
 void SET_JOINT_AVAILABILITY(int /*joint*/, int /*available*/) {}
 void SET_SPINDLE_AVAILABILITY(int /*spindle*/, int /*available*/) {}
 
-void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {
+void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset,
+                            const EmcPose& pocket_offset) {
   tool_offset = offset;
+  tool_pocket_offset = pocket_offset;
   recording::record(recording::ToolOffset{offset});
 }
 
@@ -597,6 +603,7 @@ double GET_EXTERNAL_TOOL_LENGTH_COFFSET() { return tool_offset.c; }
 double GET_EXTERNAL_TOOL_LENGTH_UOFFSET() { return tool_offset.u; }
 double GET_EXTERNAL_TOOL_LENGTH_VOFFSET() { return tool_offset.v; }
 double GET_EXTERNAL_TOOL_LENGTH_WOFFSET() { return tool_offset.w; }
+EmcPose GET_EXTERNAL_TOOL_POCKET_OFFSET() { return tool_pocket_offset; }
 int GET_EXTERNAL_TOOL_SLOT() { return recording::active().tool_slot; }
 int GET_EXTERNAL_SELECTED_TOOL_SLOT() {
   return recording::active().selected_tool;
