@@ -409,6 +409,7 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   task.g30_position = from_emc_pose(status->task.g30_position);
   task.rotation_xy = status->task.rotation_xy;
   task.tool_offset = from_emc_pose(status->task.toolOffset);
+  task.pocket_offset = from_emc_pose(status->task.pocketOffset);
   task.active_g_codes.assign(std::begin(status->task.activeGCodes),
                              std::end(status->task.activeGCodes));
   task.active_m_codes.assign(std::begin(status->task.activeMCodes),

@@ -38,6 +38,13 @@ sed -e '/^LINEAR_UNITS[[:space:]]*=/d' \
 # case-insensitive reading of COORDINATES.
 sed -e 's/^COORDINATES[[:space:]]*=.*/COORDINATES = x y z a u/' \
     "$ini" >"$workdir/xyzau.ini"
+# Offsets for pocket 3 of a two-pocket changer, which task refuses.
+cat "$ini" - >"$workdir/invalid-pocket.ini" <<'INI'
+
+[POCKET_3]
+X_OFFSET = 1
+INI
+sed -i -e 's/^\[EMCIO\]$/[EMCIO]\nPOCKETS = 2/' "$workdir/invalid-pocket.ini"
 cp "$parameter_file" "$workdir/sim_mm.var"
 cp "$tool_table" "$workdir/sim_mm.tbl"
 cp "$fixture_dir/remap.py" "$workdir/remap.py"
@@ -49,4 +56,5 @@ EMC2_HOME="${EMC2_HOME:-}" "$binary" "$workdir/machine.ini" "$program" \
     "$python_remap_program" "$modal_free_metric_program" \
     "$workdir/missing-linear-units.ini" "$workdir/xyzau.ini" \
     "$rotary_axis_program" "$unknown_start_program" \
-    "$reads_start_position_program" "$arc_unknown_start_program"
+    "$reads_start_position_program" "$arc_unknown_start_program" \
+    "$workdir/invalid-pocket.ini"

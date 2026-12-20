@@ -1,0 +1,1338 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Sat, 19 Dec 2026 22:35:56 +0100
+Subject: [PATCH] interp: pocket offsets for fixed-pocket tool changers
+
+The pockets of a fixed-pocket tool changer, such as a lathe turret, sit at
+different positions. [EMCIO]POCKETS = N and a [POCKET_<n>] section per
+pocket, with X_OFFSET to W_OFFSET in machine units, give each pocket an
+offset. Without [POCKET_<n>] sections nothing changes.
+
+G43, G43 H, and the automatic activation after a built-in M6 or M61 apply
+the tool's geometry plus wear plus the offset of the pocket its tool-table P
+names, read from the table each time; G43 H n uses tool n's pocket. G43.1
+and G43.2 add no pocket offset, and keep the pocket part of the offset
+already applied on the axes they do not replace. G10 L10 and L11 store the
+touched offset less the offset of tool P's pocket, so the tool table,
+#5401-#5409 and #5430-#5438 hold each tool's own offsets, while #5081-#5089
+and the status tool offset hold the whole applied offset.
+
+The pocket part travels with the offset: USE_TOOL_LENGTH_OFFSET takes it
+as a second argument and GET_EXTERNAL_TOOL_POCKET_OFFSET() returns it for
+Interp::synch() and unit changes. EMC_TRAJ_SET_OFFSET, EMC_TOOL_LOAD and
+EMC_TOOL_SET_NUMBER carry it, task applies it with the offset and publishes
+it as EMC_TASK_STAT::pocketOffset (Python stat.pocket_offset), and an
+aborted change drops it with the change's offset. The Python emccanon
+USE_TOOL_LENGTH_OFFSET keeps its one argument.
+
+The interpreter refuses to initialize, so task does not start, when a
+section names no pocket from 1 to POCKETS, holds an unknown or repeated key
+or a value that is not a number, or when POCKETS is missing or not a
+number, or RANDOM_TOOLCHANGER = 1.
+
+With pocket offsets set, a tool whose P is past POCKETS would get no pocket
+offset and cut off by one. G43, G43 H, M6, M61 and G10 L10/L11 refuse it
+with the reason, M6 and M61 before the change; task's tool update refuses
+such a P, and a tool table holding one does not load, at startup or on
+reload. Pocket 0 and pockets without a section stay zero.
+
+read_pocket_offsets() (pocket_offsets.hh) is the one reader of the pocket
+offsets: the interpreter, task and other programs reading the INI file use
+it, so they agree on the offsets and on what is refused.
+---
+ docs/src/config/ini-config.adoc               |  19 +++
+ docs/src/gcode/g-code.adoc                    |   3 +
+ docs/src/gcode/tool-compensation.adoc         |  26 +++
+ src/emc/nml_intf/canon.hh                     |   9 +-
+ src/emc/nml_intf/emc.cc                       |   4 +
+ src/emc/nml_intf/emc.hh                       |  11 +-
+ src/emc/nml_intf/emc_nml.hh                   |  14 +-
+ src/emc/nml_intf/emcops.cc                    |   1 +
+ src/emc/rs274ngc/canonmodule.cc               |   8 +-
+ src/emc/rs274ngc/gcodemodule.cc               |   7 +-
+ src/emc/rs274ngc/gcodemodule.hh               |   1 +
+ src/emc/rs274ngc/interp_convert.cc            | 150 +++++++++++++-----
+ src/emc/rs274ngc/interp_internal.hh           |   4 +
+ src/emc/rs274ngc/pocket_offsets.hh            |  32 ++++
+ src/emc/rs274ngc/rs274ngc_interp.hh           |   1 +
+ src/emc/rs274ngc/rs274ngc_pre.cc              | 106 +++++++++++++
+ src/emc/sai/saicanon.cc                       |  17 +-
+ src/emc/sai/saicanon.hh                       |   1 +
+ src/emc/task/emccanon.cc                      |  48 +++++-
+ src/emc/task/emctask.cc                       |   1 +
+ src/emc/task/emctaskmain.cc                   |  10 +-
+ src/emc/task/taskclass.cc                     |  76 +++++++--
+ src/emc/task/taskclass.hh                     |   6 +
+ src/emc/usr_intf/axis/extensions/emcmodule.cc |   7 +
+ tests/interp/compile/use-rs274.cc             |   3 +-
+ 25 files changed, 504 insertions(+), 61 deletions(-)
+ create mode 100644 src/emc/rs274ngc/pocket_offsets.hh
+
+diff --git a/docs/src/config/ini-config.adoc b/docs/src/config/ini-config.adoc
+index e93f55a..03c2e62 100644
+--- a/docs/src/config/ini-config.adoc
++++ b/docs/src/config/ini-config.adoc
+@@ -1564,6 +1564,25 @@ Control screens can limit these settings further.
+ * `RANDOM_TOOLCHANGER = 1` - (bool)
+   This is for machines that cannot place the tool back into the pocket it came from.
+   For example, machines that exchange the tool in the active pocket with the tool in the spindle.
++* `POCKETS = 12` - (int) The number of pockets of a fixed-pocket tool changer with pocket offsets.
++  It is read only when the INI file has a `[POCKET_<n>]` section, and must then be at least 1.
++
++[[sub:ini:sec:pocket]]
++=== [POCKET_<n>] Sections(((INI File,Sections,[POCKET_<n>] Sections)))
++
++The offset of pocket _n_ of a fixed-pocket tool changer, such as a lathe turret
++whose pockets sit at different positions. G43, M6 and M61 add the offset of the
++pocket a tool's tool-table `P` names to the tool's own offset; see
++<<sec:pocket-offsets,Pocket Offsets>>. _n_ is from 1 to `[EMCIO]POCKETS`; a
++pocket without a section has no offset, and a tool whose `P` is past
++`[EMCIO]POCKETS` is refused.
++
++* `X_OFFSET = 0.0` to `W_OFFSET = 0.0` - (float) The pocket's offset on each
++  axis, in machine units, X as a radius on a lathe. A key left out is 0.
++
++LinuxCNC does not start when a `[POCKET_<n>]` section names no pocket from 1 to
++`[EMCIO]POCKETS`, holds a key other than these or a value that is not a number,
++or when `[EMCIO]POCKETS` is missing or `RANDOM_TOOLCHANGER = 1`.
+ 
+ [[sub:ini:sec:mtconnect]]
+ === [MTCONNECT] Section(((INI File,Sections,[MTCONNECT] Section)))
+diff --git a/docs/src/gcode/g-code.adoc b/docs/src/gcode/g-code.adoc
+index 6546878..51a1e96 100644
+--- a/docs/src/gcode/g-code.adoc
++++ b/docs/src/gcode/g-code.adoc
+@@ -889,6 +889,9 @@ touched-off axis then reads the given value minus that wear. Clear the
+ wear first (for example `G10 L3 P1 X0 Z0`) if the touch-off should hold
+ exactly.
+ 
++With <<sec:pocket-offsets,pocket offsets>>, G10 L10 and L11 store the
++touched offset less the offset of tool P's pocket, which G43 adds back.
++
+ .G10 L10 Example
+ [source,ngc]
+ ----
+diff --git a/docs/src/gcode/tool-compensation.adoc b/docs/src/gcode/tool-compensation.adoc
+index 4959eda..e8b8e3e 100644
+--- a/docs/src/gcode/tool-compensation.adoc
++++ b/docs/src/gcode/tool-compensation.adoc
+@@ -256,6 +256,32 @@ With this type of tool changer the tool will always be in a different pocket aft
+ When a tool is changed LinuxCNC rewrites the pocket number to keep track of where the tools are.
+ T can be any number but P must be a number that makes sense for the machine.
+ 
++[[sec:pocket-offsets]]
++=== Pocket Offsets
++
++(((Pocket Offsets)))
++On a fixed location tool changer whose pockets sit at different positions,
++such as a lathe turret, each pocket can be given an offset in the INI file
++(`[EMCIO]POCKETS` and `[POCKET_<n>]`, see <<sub:ini:sec:pocket,the INI chapter>>).
++The tool table then holds each tool's own offset, and a tool moved to another
++pocket keeps it.
++
++* G43, G43 H__n__, M6 and M61 apply a tool's geometry plus wear plus the offset
++  of the pocket its `P` names. G43 H__n__ uses the pocket of tool _n_. Pocket 0,
++  or a pocket without an offset, adds nothing.
++* G43.1 and G43.2 apply the values given, without a pocket offset. G49 cancels
++  the whole offset.
++* G10 L10 and L11 store the touched offset less the offset of the tool's
++  pocket. G10 L1 stores the value given.
++* The tool table, #5401-#5409 and #5430-#5438 hold the tool's own offsets;
++  #5081-#5089 and the status `tool_offset` hold the whole applied offset, and
++  the status `pocket_offset` its pocket part.
++* A tool whose `P` is past `[EMCIO]POCKETS` is refused: G43, G43 H__n__, M6,
++  M61, G10 L10 and L11 stop with an error, the tool update command refuses
++  that `P`, and a tool table holding one does not load.
++* A Python remap calling `emccanon.USE_TOOL_LENGTH_OFFSET` directly applies
++  the offset given with no pocket part, so the status `pocket_offset` reads 0.
++
+ 
+ == Tool Length Compensation
+ 
+diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
+index de64365..45022c1 100644
+--- a/src/emc/nml_intf/canon.hh
++++ b/src/emc/nml_intf/canon.hh
+@@ -192,6 +192,8 @@ typedef struct CanonConfig_t {
+     CANON_PLANE activePlane;
+ /* Tool length offset is saved here */
+     EmcPose toolOffset;
++/* the part of toolOffset that is a pocket offset */
++    EmcPose toolPocketOffset;
+ /* motion control mode is used to signify blended v. stop-at-end moves.
+    Set to 0 (invalid) at start, so first call will send command out */
+     CANON_MOTION_MODE motionMode;
+@@ -673,7 +675,10 @@ extern void USE_NO_SPINDLE_FORCE();
+ extern void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset,
+                                  const EmcPose& wear_offset, double diameter,
+                                  double frontangle, double backangle, int orientation);
+-extern void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset);
++/* offset is the whole tool length offset to apply; pocket_offset is the part
++   of it that is the offset of the tool's pocket ([POCKET_<n>] in the INI
++   file), zero when there is none.  Both are in program units. */
++extern void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset);
+ 
+ extern void CHANGE_TOOL();
+ 
+@@ -1033,6 +1038,8 @@ extern double GET_EXTERNAL_TOOL_LENGTH_COFFSET();
+ extern double GET_EXTERNAL_TOOL_LENGTH_UOFFSET();
+ extern double GET_EXTERNAL_TOOL_LENGTH_VOFFSET();
+ extern double GET_EXTERNAL_TOOL_LENGTH_WOFFSET();
++// the part of the current tool length offset that is a pocket offset
++extern EmcPose GET_EXTERNAL_TOOL_POCKET_OFFSET();
+ 
+ // Returns the system value for the carousel slot in which the tool
+ // currently in the spindle belongs. Return value zero means there is no
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index 46df5b5..40a4da9 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -819,6 +819,7 @@ void EMC_TOOL_LOAD::update(CMS * cms)
+     EMC_TOOL_CMD_MSG::update(cms);
+     cms->update(apply_offset);
+     EmcPose_update(cms, &offset);
++    EmcPose_update(cms, &pocket_offset);
+ }
+ 
+ /*
+@@ -1096,6 +1097,7 @@ void EMC_TOOL_SET_NUMBER::update(CMS * cms)
+     cms->update(tool);
+     cms->update(apply_offset);
+     EmcPose_update(cms, &offset);
++    EmcPose_update(cms, &pocket_offset);
+ }
+ 
+ /*
+@@ -1539,6 +1541,7 @@ void EMC_TASK_STAT::update(CMS * cms)
+     EmcPose_update(cms, &g28_position);
+     EmcPose_update(cms, &g30_position);
+     EmcPose_update(cms, &toolOffset);
++    EmcPose_update(cms, &pocketOffset);
+     cms->update(activeGCodes, ACTIVE_G_CODES);
+     cms->update(activeMCodes, ACTIVE_M_CODES);
+     cms->update(activeSettings, ACTIVE_SETTINGS);
+@@ -1733,6 +1736,7 @@ void EMC_TRAJ_SET_OFFSET::update(CMS * cms)
+ {
+     EMC_TRAJ_CMD_MSG::update(cms);
+     EmcPose_update(cms, &offset);
++    EmcPose_update(cms, &pocket_offset);
+ }
+ 
+ // cppcheck-suppress duplInheritedMember
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index 61506c3..3cb52fc 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -474,11 +474,14 @@ extern int emcToolSetOffset(int pocket, int toolno, const EmcPose& offset,
+ extern int emcToolSetNumber(int number);
+ // a built-in M6's tool offset: applied when the following emcToolLoad()
+ // completes the change, dropped if the change is aborted
+-extern void emcToolSetChangeOffset(bool apply, const EmcPose& offset);
+-// apply a tool offset now: to motion and to emcStatus->task.toolOffset
+-extern int emcToolApplyOffset(const EmcPose& offset);
++// (pocket_offset is the part of offset that is a pocket offset)
++extern void emcToolSetChangeOffset(bool apply, const EmcPose& offset,
++                                   const EmcPose& pocket_offset);
++// apply a tool offset now: to motion and to emcStatus->task.toolOffset and
++// pocketOffset
++extern int emcToolApplyOffset(const EmcPose& offset, const EmcPose& pocket_offset);
+ // how the IO side applies a completed change's offset (milltask)
+-extern void emcToolRegisterApplyOffset(int (*fn)(const EmcPose&));
++extern void emcToolRegisterApplyOffset(int (*fn)(const EmcPose&, const EmcPose&));
+ extern int emcToolUpdate(const EMC_TOOL_UPDATE &update);
+ extern int emcToolDelete(int toolno);
+ 
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index dbed3ac..bbbdf07 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -876,7 +876,8 @@ class EMC_TRAJ_SET_OFFSET:public EMC_TRAJ_CMD_MSG {
+   public:
+     EMC_TRAJ_SET_OFFSET()
+       : EMC_TRAJ_CMD_MSG(EMC_TRAJ_SET_OFFSET_TYPE, sizeof(EMC_TRAJ_SET_OFFSET)),
+-        offset{}
++        offset{},
++        pocket_offset{}
+     {};
+ 
+     // Sub-class update() calls base-class update()
+@@ -885,6 +886,8 @@ class EMC_TRAJ_SET_OFFSET:public EMC_TRAJ_CMD_MSG {
+     void update(CMS * cms);
+ 
+     EmcPose offset;
++    // the part of offset that is a pocket offset ([POCKET_<n>])
++    EmcPose pocket_offset;
+ };
+ 
+ class EMC_TRAJ_SET_G5X:public EMC_TRAJ_CMD_MSG {
+@@ -1620,6 +1623,7 @@ class EMC_TASK_STAT:public EMC_TASK_STAT_MSG {
+     EmcPose g28_position;	// in user units, G28 home position
+     EmcPose g30_position;	// in user units, G30 home position
+     EmcPose toolOffset;		// tool offset, in general pose form
++    EmcPose pocketOffset;	// the part of toolOffset that is a pocket offset
+     int activeGCodes[ACTIVE_G_CODES];
+     int activeMCodes[ACTIVE_M_CODES];
+     double activeSettings[ACTIVE_SETTINGS];
+@@ -1692,7 +1696,8 @@ class EMC_TOOL_LOAD:public EMC_TOOL_CMD_MSG {
+     EMC_TOOL_LOAD()
+       : EMC_TOOL_CMD_MSG(EMC_TOOL_LOAD_TYPE, sizeof(EMC_TOOL_LOAD)),
+         apply_offset(false),
+-        offset{}
++        offset{},
++        pocket_offset{}
+     {};
+ 
+     // For internal NML/CMS use only.
+@@ -1706,6 +1711,7 @@ class EMC_TOOL_LOAD:public EMC_TOOL_CMD_MSG {
+     // same block)
+     bool apply_offset;
+     EmcPose offset;
++    EmcPose pocket_offset; // the part of offset that is a pocket offset
+ };
+ 
+ class EMC_TOOL_UNLOAD:public EMC_TOOL_CMD_MSG {
+@@ -1816,7 +1822,8 @@ class EMC_TOOL_SET_NUMBER:public EMC_TOOL_CMD_MSG {
+       : EMC_TOOL_CMD_MSG(EMC_TOOL_SET_NUMBER_TYPE, sizeof(EMC_TOOL_SET_NUMBER)),
+         tool(0),
+         apply_offset(false),
+-        offset{}
++        offset{},
++        pocket_offset{}
+     {};
+ 
+     // For internal NML/CMS use only.
+@@ -1829,6 +1836,7 @@ class EMC_TOOL_SET_NUMBER:public EMC_TOOL_CMD_MSG {
+     // EMC_TOOL_LOAD)
+     bool apply_offset;
+     EmcPose offset;
++    EmcPose pocket_offset;
+ };
+ 
+ // EMC_TOOL status base class
+diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
+index 2ae84b0..358ceec 100644
+--- a/src/emc/nml_intf/emcops.cc
++++ b/src/emc/nml_intf/emcops.cc
+@@ -165,6 +165,7 @@ EMC_TASK_STAT::EMC_TASK_STAT()
+     g28_position{},
+     g30_position{},
+     toolOffset{},
++    pocketOffset{},
+     activeSettings{},
+     programUnits(CANON_UNITS_MM),
+     interpreter_errcode(0),
+diff --git a/src/emc/rs274ngc/canonmodule.cc b/src/emc/rs274ngc/canonmodule.cc
+index 66138b4..de1eca4 100644
+--- a/src/emc/rs274ngc/canonmodule.cc
++++ b/src/emc/rs274ngc/canonmodule.cc
+@@ -39,6 +39,12 @@ static void wrap_canon_error(const char *s)
+ 
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wzero-as-null-pointer-constant"
++// Python keeps the one-argument form: an offset with no pocket part
++static void use_tool_length_offset(const EmcPose& offset)
++{
++    USE_TOOL_LENGTH_OFFSET(offset, EmcPose());
++}
++
+ BOOST_PYTHON_MODULE(emccanon) {
+     using namespace boost::python;
+     scope().attr("__doc__") =
+@@ -253,7 +259,7 @@ BOOST_PYTHON_MODULE(emccanon) {
+     def("USE_NO_SPINDLE_FORCE",&USE_NO_SPINDLE_FORCE);
+     // def("USER_DEFINED_FUNCTION_ADD",&USER_DEFINED_FUNCTION_ADD);
+     // def("USE_SPINDLE_FORCE",&USE_SPINDLE_FORCE);
+-    def("USE_TOOL_LENGTH_OFFSET",&USE_TOOL_LENGTH_OFFSET);
++    def("USE_TOOL_LENGTH_OFFSET",&use_tool_length_offset);
+     def("WAIT",&WAIT);
+ 
+     // from interp_queue.cc
+diff --git a/src/emc/rs274ngc/gcodemodule.cc b/src/emc/rs274ngc/gcodemodule.cc
+index 471cc75..1af8810 100644
+--- a/src/emc/rs274ngc/gcodemodule.cc
++++ b/src/emc/rs274ngc/gcodemodule.cc
+@@ -608,8 +608,9 @@ void SET_TOOL_TABLE_ENTRY(int /*pocket*/, int /*toolno*/, const EmcPose& /*offse
+                           double /*frontangle*/, double /*backangle*/, int /*orientation*/) {
+ }
+ 
+-void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {
++void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset) {
+     parse_state.tool_offset = offset;
++    parse_state.tool_pocket_offset = pocket_offset;
+     parse_state.canon->tool_offset(ensure_inch({
+             offset.tran.x, offset.tran.y, offset.tran.z,
+             offset.a, offset.b, offset.c,
+@@ -880,6 +881,9 @@ double GET_EXTERNAL_TOOL_LENGTH_VOFFSET() {
+ double GET_EXTERNAL_TOOL_LENGTH_WOFFSET() {
+     return parse_state.tool_offset.w;
+ }
++EmcPose GET_EXTERNAL_TOOL_POCKET_OFFSET() {
++    return parse_state.tool_pocket_offset;
++}
+ 
+ // The unit constants, answered by the parse's protocol: the callback protocol
+ // asks the canon every time, the renderer caches. Before any parse there is
+@@ -1016,6 +1020,7 @@ static py::object parse_file(const char *f, py::handle canon,
+     // the interpreter takes its applied tool offset from here when init()
+     // synchronises it: a parse starts with none, not the previous parse's
+     parse_state.tool_offset = {};
++    parse_state.tool_pocket_offset = {};
+ 
+     parse_state.pinterp->init();
+     parse_state.pinterp->open(f);
+diff --git a/src/emc/rs274ngc/gcodemodule.hh b/src/emc/rs274ngc/gcodemodule.hh
+index fd37144..7dc2351 100644
+--- a/src/emc/rs274ngc/gcodemodule.hh
++++ b/src/emc/rs274ngc/gcodemodule.hh
+@@ -232,6 +232,7 @@ struct ParseState {
+     // getters answer with.
+     Point9 pos = {};
+     EmcPose tool_offset = {};
++    EmcPose tool_pocket_offset = {};
+ 
+     // The line number for a canon event that is not given one.
+     int current_line() const;
+diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
+index b300323..8ea5641 100644
+--- a/src/emc/rs274ngc/interp_convert.cc
++++ b/src/emc/rs274ngc/interp_convert.cc
+@@ -3531,6 +3531,7 @@ int Interp::convert_length_units(int g_code,     //!< g_code being executed (mus
+       settings->tool_offset.u = GET_EXTERNAL_TOOL_LENGTH_UOFFSET();
+       settings->tool_offset.v = GET_EXTERNAL_TOOL_LENGTH_VOFFSET();
+       settings->tool_offset.w = GET_EXTERNAL_TOOL_LENGTH_WOFFSET();
++      settings->tool_pocket_offset = GET_EXTERNAL_TOOL_POCKET_OFFSET();
+       settings->feed_rate = GET_EXTERNAL_FEED_RATE();
+       settings->tolerance = GET_EXTERNAL_MOTION_CONTROL_TOLERANCE();
+       settings->naivecam_tolerance =
+@@ -3566,6 +3567,7 @@ int Interp::convert_length_units(int g_code,     //!< g_code being executed (mus
+       settings->tool_offset.u = GET_EXTERNAL_TOOL_LENGTH_UOFFSET();
+       settings->tool_offset.v = GET_EXTERNAL_TOOL_LENGTH_VOFFSET();
+       settings->tool_offset.w = GET_EXTERNAL_TOOL_LENGTH_WOFFSET();
++      settings->tool_pocket_offset = GET_EXTERNAL_TOOL_POCKET_OFFSET();
+       settings->feed_rate = GET_EXTERNAL_FEED_RATE();
+       settings->tolerance = GET_EXTERNAL_MOTION_CONTROL_TOLERANCE();
+       settings->naivecam_tolerance =
+@@ -4155,6 +4157,12 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+ 	      // the code was used in its very remap procedure -
+ 	      // the 'recursion case'; record the fact
+ 	      CONTROLLING_BLOCK(*settings).builtin_used = !remapped_in_block;
++	      // the change applies the new tool's pocket offset: refuse a
++	      // pocket that has none before anything moves
++	      if (settings->selected_tool > 0) {
++	          EmcPose unused;
++	          CHP(pocket_offset_of_tool(settings, settings->selected_pocket, &unused));
++	      }
+ 	      CHP(convert_tool_change(settings));
+ 	      builtin_tool_change = true;
+ 	      // The tool just loaded, from its pocket: selected_tool is not
+@@ -4183,6 +4191,10 @@ int Interp::convert_m(block_pointer block,       //!< pointer to a block of RS27
+ 
+ 	      // make sure selected tool exists
+ 	      CHP((find_tool_index(settings, toolno, &idx)));
++	      if (toolno > 0) {
++	          EmcPose unused;
++	          CHP(pocket_offset_of_tool(settings, idx, &unused));
++	      }
+ 	      settings->current_pocket = idx;
+ 	      settings->toolchange_flag = true;
+ 	      CHANGE_TOOL_NUMBER(settings->current_pocket);
+@@ -4830,6 +4842,21 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+         if(block->w_flag)
+             settings->tool_table[idx].offset.w = PROGRAM_TO_USER_AX(AXIS_W, block->w_number);
+     } else {
++        // The touched value is the whole offset to apply; the tool keeps it
++        // less the offset of the tool's pocket, which G43 adds back.
++        EmcPose &stored = settings->tool_table[idx].offset;
++        EmcPose pocket;
++        CHP(pocket_offset_of_tool(settings, idx, &pocket));
++        EmcPose applied = stored;
++        applied.tran.x += pocket.tran.x;
++        applied.tran.y += pocket.tran.y;
++        applied.tran.z += pocket.tran.z;
++        applied.a += pocket.a;
++        applied.b += pocket.b;
++        applied.c += pocket.c;
++        applied.u += pocket.u;
++        applied.v += pocket.v;
++        applied.w += pocket.w;
+         int to_fixture = block->l_number == 11;
+         int destination_system = to_fixture? 9 : settings->origin_index; // maybe 9 (g59.3) should be user configurable?
+ 
+@@ -4858,14 +4885,14 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+             tx -= block->x_number;
+             ty -= block->y_number;
+             rotate(&tx, &ty, settings->parameters[5210 + destination_system * 20]);
+-            settings->tool_table[idx].offset.tran.x = PROGRAM_TO_USER_LEN(tx);
+-            settings->tool_table[idx].offset.tran.y = PROGRAM_TO_USER_LEN(ty);
++            applied.tran.x = PROGRAM_TO_USER_LEN(tx);
++            applied.tran.y = PROGRAM_TO_USER_LEN(ty);
+         } else if(block->x_flag) {
+             // keep the component of the tool table's current setting that points
+             // along our possibly-rotated Y axis
+             double ox, oy;
+-            ox = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.x);
+-            oy = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.y);
++            ox = USER_TO_PROGRAM_LEN(applied.tran.x);
++            oy = USER_TO_PROGRAM_LEN(applied.tran.y);
+             rotate(&ox, &oy, -settings->parameters[5210 + destination_system * 20]);
+             ox = 0;
+             rotate(&ox, &oy, settings->parameters[5210 + destination_system * 20]);
+@@ -4875,12 +4902,12 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+             ty = 0;
+             rotate(&tx, &ty, settings->parameters[5210 + destination_system * 20]);
+ 
+-            settings->tool_table[idx].offset.tran.x = PROGRAM_TO_USER_LEN(tx + ox);
+-            settings->tool_table[idx].offset.tran.y = PROGRAM_TO_USER_LEN(ty + oy);
++            applied.tran.x = PROGRAM_TO_USER_LEN(tx + ox);
++            applied.tran.y = PROGRAM_TO_USER_LEN(ty + oy);
+         } else if(block->y_flag) {
+             double ox, oy;
+-            ox = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.x);
+-            oy = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.y);
++            ox = USER_TO_PROGRAM_LEN(applied.tran.x);
++            oy = USER_TO_PROGRAM_LEN(applied.tran.y);
+             rotate(&ox, &oy, -settings->parameters[5210 + destination_system * 20]);
+             oy = 0;
+             rotate(&ox, &oy, settings->parameters[5210 + destination_system * 20]);
+@@ -4889,25 +4916,37 @@ int Interp::convert_setup_tool(block_pointer block, setup_pointer settings) {
+             tx = 0;
+ 
+             rotate(&tx, &ty, settings->parameters[5210 + destination_system * 20]);
+-            settings->tool_table[idx].offset.tran.x = PROGRAM_TO_USER_LEN(tx + ox);
+-            settings->tool_table[idx].offset.tran.y = PROGRAM_TO_USER_LEN(ty + oy);
++            applied.tran.x = PROGRAM_TO_USER_LEN(tx + ox);
++            applied.tran.y = PROGRAM_TO_USER_LEN(ty + oy);
+         }
+ 
+ 
+         if(block->z_flag)
+-            settings->tool_table[idx].offset.tran.z = PROGRAM_TO_USER_LEN(tz - block->z_number);
++            applied.tran.z = PROGRAM_TO_USER_LEN(tz - block->z_number);
+         if(block->a_flag)
+-            settings->tool_table[idx].offset.a = PROGRAM_TO_USER_AX(AXIS_A, ta - block->a_number);
++            applied.a = PROGRAM_TO_USER_AX(AXIS_A, ta - block->a_number);
+         if(block->b_flag)
+-            settings->tool_table[idx].offset.b = PROGRAM_TO_USER_AX(AXIS_B, tb - block->b_number);
++            applied.b = PROGRAM_TO_USER_AX(AXIS_B, tb - block->b_number);
+         if(block->c_flag)
+-            settings->tool_table[idx].offset.c = PROGRAM_TO_USER_AX(AXIS_C, tc - block->c_number);
++            applied.c = PROGRAM_TO_USER_AX(AXIS_C, tc - block->c_number);
+         if(block->u_flag)
+-            settings->tool_table[idx].offset.u = PROGRAM_TO_USER_AX(AXIS_U, tu - block->u_number);
++            applied.u = PROGRAM_TO_USER_AX(AXIS_U, tu - block->u_number);
+         if(block->v_flag)
+-            settings->tool_table[idx].offset.v = PROGRAM_TO_USER_AX(AXIS_V, tv - block->v_number);
++            applied.v = PROGRAM_TO_USER_AX(AXIS_V, tv - block->v_number);
+         if(block->w_flag)
+-            settings->tool_table[idx].offset.w = PROGRAM_TO_USER_AX(AXIS_W, tw - block->w_number);
++            applied.w = PROGRAM_TO_USER_AX(AXIS_W, tw - block->w_number);
++
++        if(block->x_flag || block->y_flag) {
++            stored.tran.x = applied.tran.x - pocket.tran.x;
++            stored.tran.y = applied.tran.y - pocket.tran.y;
++        }
++        if(block->z_flag) stored.tran.z = applied.tran.z - pocket.tran.z;
++        if(block->a_flag) stored.a = applied.a - pocket.a;
++        if(block->b_flag) stored.b = applied.b - pocket.b;
++        if(block->c_flag) stored.c = applied.c - pocket.c;
++        if(block->u_flag) stored.u = applied.u - pocket.u;
++        if(block->v_flag) stored.v = applied.v - pocket.v;
++        if(block->w_flag) stored.w = applied.w - pocket.w;
+     }
+ 
+     if(!wear && block->r_flag) settings->tool_table[idx].diameter = PROGRAM_TO_USER_LEN(block->r_number) * 2.;
+@@ -6921,6 +6960,10 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+   int idx;
+   EmcPose tool_offset;
+   ZERO_EMC_POSE(tool_offset);
++  // the part of tool_offset that is a pocket offset: G43 sets it, G49 and the
++  // axes G43.1 sets clear it, G43.2 keeps it
++  EmcPose pocket_part;
++  ZERO_EMC_POSE(pocket_part);
+   settings->g43_with_zero_offset = 0;
+   
+   CHKS((settings->cutter_comp_side != CUTTER_COMP::OFF),
+@@ -6963,31 +7006,45 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+     logDebug("convert_tool_length_offset: using index=%d spindle_toolno=%d pocket_toolno=%d",
+ 	     idx, settings->tool_table[0].toolno,settings->tool_table[settings->current_pocket].toolno);
+ 
+-    tool_offset.tran.x = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.x + settings->tool_table[idx].wear_offset.tran.x);
+-    tool_offset.tran.y = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.y + settings->tool_table[idx].wear_offset.tran.y);
+-    tool_offset.tran.z = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.z + settings->tool_table[idx].wear_offset.tran.z);
+-    tool_offset.a = USER_TO_PROGRAM_AX(AXIS_A, settings->tool_table[idx].offset.a + settings->tool_table[idx].wear_offset.a);
+-    tool_offset.b = USER_TO_PROGRAM_AX(AXIS_B, settings->tool_table[idx].offset.b + settings->tool_table[idx].wear_offset.b);
+-    tool_offset.c = USER_TO_PROGRAM_AX(AXIS_C, settings->tool_table[idx].offset.c + settings->tool_table[idx].wear_offset.c);
+-    tool_offset.u = USER_TO_PROGRAM_AX(AXIS_U, settings->tool_table[idx].offset.u + settings->tool_table[idx].wear_offset.u);
+-    tool_offset.v = USER_TO_PROGRAM_AX(AXIS_V, settings->tool_table[idx].offset.v + settings->tool_table[idx].wear_offset.v);
+-    tool_offset.w = USER_TO_PROGRAM_AX(AXIS_W, settings->tool_table[idx].offset.w + settings->tool_table[idx].wear_offset.w);
++    // the tool's own geometry plus wear, plus the offset of the pocket the
++    // tool table gives the tool
++    EmcPose pocket;
++    CHP(pocket_offset_of_tool(settings, idx, &pocket));
++    tool_offset.tran.x = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.x + settings->tool_table[idx].wear_offset.tran.x + pocket.tran.x);
++    tool_offset.tran.y = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.y + settings->tool_table[idx].wear_offset.tran.y + pocket.tran.y);
++    tool_offset.tran.z = USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.z + settings->tool_table[idx].wear_offset.tran.z + pocket.tran.z);
++    tool_offset.a = USER_TO_PROGRAM_AX(AXIS_A, settings->tool_table[idx].offset.a + settings->tool_table[idx].wear_offset.a + pocket.a);
++    tool_offset.b = USER_TO_PROGRAM_AX(AXIS_B, settings->tool_table[idx].offset.b + settings->tool_table[idx].wear_offset.b + pocket.b);
++    tool_offset.c = USER_TO_PROGRAM_AX(AXIS_C, settings->tool_table[idx].offset.c + settings->tool_table[idx].wear_offset.c + pocket.c);
++    tool_offset.u = USER_TO_PROGRAM_AX(AXIS_U, settings->tool_table[idx].offset.u + settings->tool_table[idx].wear_offset.u + pocket.u);
++    tool_offset.v = USER_TO_PROGRAM_AX(AXIS_V, settings->tool_table[idx].offset.v + settings->tool_table[idx].wear_offset.v + pocket.v);
++    tool_offset.w = USER_TO_PROGRAM_AX(AXIS_W, settings->tool_table[idx].offset.w + settings->tool_table[idx].wear_offset.w + pocket.w);
++    pocket_part.tran.x = USER_TO_PROGRAM_LEN(pocket.tran.x);
++    pocket_part.tran.y = USER_TO_PROGRAM_LEN(pocket.tran.y);
++    pocket_part.tran.z = USER_TO_PROGRAM_LEN(pocket.tran.z);
++    pocket_part.a = USER_TO_PROGRAM_AX(AXIS_A, pocket.a);
++    pocket_part.b = USER_TO_PROGRAM_AX(AXIS_B, pocket.b);
++    pocket_part.c = USER_TO_PROGRAM_AX(AXIS_C, pocket.c);
++    pocket_part.u = USER_TO_PROGRAM_AX(AXIS_U, pocket.u);
++    pocket_part.v = USER_TO_PROGRAM_AX(AXIS_V, pocket.v);
++    pocket_part.w = USER_TO_PROGRAM_AX(AXIS_W, pocket.w);
+     settings->g43_with_zero_offset =
+       !(tool_offset.tran.x || tool_offset.tran.y || tool_offset.tran.z ||
+         tool_offset.a || tool_offset.b || tool_offset.c ||
+         tool_offset.u || tool_offset.v || tool_offset.w);
+   } else if (g_code == G_43_1) {
+     tool_offset = settings->tool_offset;
++    pocket_part = settings->tool_pocket_offset;
+     idx = -1;
+-    if(block->x_flag) tool_offset.tran.x = block->x_number;
+-    if(block->y_flag) tool_offset.tran.y = block->y_number;
+-    if(block->z_flag) tool_offset.tran.z = block->z_number;
+-    if(block->a_flag) tool_offset.a = block->a_number;
+-    if(block->b_flag) tool_offset.b = block->b_number;
+-    if(block->c_flag) tool_offset.c = block->c_number;
+-    if(block->u_flag) tool_offset.u = block->u_number;
+-    if(block->v_flag) tool_offset.v = block->v_number;
+-    if(block->w_flag) tool_offset.w = block->w_number;
++    if(block->x_flag) { tool_offset.tran.x = block->x_number; pocket_part.tran.x = 0; }
++    if(block->y_flag) { tool_offset.tran.y = block->y_number; pocket_part.tran.y = 0; }
++    if(block->z_flag) { tool_offset.tran.z = block->z_number; pocket_part.tran.z = 0; }
++    if(block->a_flag) { tool_offset.a = block->a_number; pocket_part.a = 0; }
++    if(block->b_flag) { tool_offset.b = block->b_number; pocket_part.b = 0; }
++    if(block->c_flag) { tool_offset.c = block->c_number; pocket_part.c = 0; }
++    if(block->u_flag) { tool_offset.u = block->u_number; pocket_part.u = 0; }
++    if(block->v_flag) { tool_offset.v = block->v_number; pocket_part.v = 0; }
++    if(block->w_flag) { tool_offset.w = block->w_number; pocket_part.w = 0; }
+   } else if (g_code == G_43_2) {
+     CHKS((block->h_flag && (block->x_flag || block->y_flag || block->z_flag
+          || block->a_flag || block->b_flag || block->c_flag || block->u_flag
+@@ -6996,6 +7053,7 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+          && !block->a_flag &&!block->b_flag && !block->c_flag && !block->u_flag
+          && !block->v_flag && !block->w_flag), (_("G43.2: No axes specified and H word missing")));
+     tool_offset = settings->tool_offset;
++    pocket_part = settings->tool_pocket_offset;
+     if (block->h_flag){
+         CHP((find_tool_index(settings, block->h_number, &idx)));
+         tool_offset.tran.x += USER_TO_PROGRAM_LEN(settings->tool_table[idx].offset.tran.x + settings->tool_table[idx].wear_offset.tran.x);
+@@ -7021,7 +7079,7 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+   } else {
+     ERS("BUG: Code not G43, G43.1, G43.2, G43.4, or G49");
+   }
+-  USE_TOOL_LENGTH_OFFSET(tool_offset);
++  USE_TOOL_LENGTH_OFFSET(tool_offset, pocket_part);
+ 
+   double dx, dy;
+ 
+@@ -7041,6 +7099,7 @@ int Interp::convert_tool_length_offset(int g_code,       //!< g_code being execu
+   settings->w_current += settings->tool_offset.w - tool_offset.w;
+ 
+   settings->tool_offset = tool_offset;
++  settings->tool_pocket_offset = pocket_part;
+ 
+   // Update parameters #5081-#5089 to reflect the tool length offset
+   // actually applied to motion (covers G43, G43Hn with n != loaded tool,
+@@ -7101,6 +7160,25 @@ int Interp::convert_tool_select(block_pointer block,     //!< pointer to a block
+   return INTERP_OK;
+ }
+ 
++// *offset is the offset, in user units, of the pocket the tool table gives
++// the tool at index idx: zero for pocket 0, a pocket without an offset, or
++// when no pocket offsets are set.  With pocket offsets set, a pocket past
++// [EMCIO]POCKETS is refused: its tool would cut off by a pocket's offset.
++int Interp::pocket_offset_of_tool(setup_pointer settings, int idx, EmcPose *offset)
++{
++  ZERO_EMC_POSE(*offset);
++  if (settings->pocket_offsets.empty() || idx < 0 || idx >= CANON_POCKETS_MAX) {
++    return INTERP_OK;
++  }
++  const int pocket = settings->tool_table[idx].pocketno;
++  const int count = (int)settings->pocket_offsets.size() - 1;
++  CHKS((pocket > count),
++       (_("Tool %d is in pocket %d, but [EMCIO]POCKETS = %d gives pockets 1 to %d")),
++       settings->tool_table[idx].toolno, pocket, count, count);
++  if (pocket >= 1) { *offset = settings->pocket_offsets[pocket]; }
++  return INTERP_OK;
++}
++
+ /* #5081-#5089 from the applied offset settings->tool_offset (program
+    units), in the user-unit convention of the other offset parameters. */
+ void Interp::set_applied_tool_offset_parameters(setup_pointer settings)
+diff --git a/src/emc/rs274ngc/interp_internal.hh b/src/emc/rs274ngc/interp_internal.hh
+index 8ffadca..88dfd7c 100644
+--- a/src/emc/rs274ngc/interp_internal.hh
++++ b/src/emc/rs274ngc/interp_internal.hh
+@@ -833,6 +833,10 @@ struct setup
+   char stack[STACK_LEN][STACK_ENTRY_LEN];      // stack of calls for error reporting
+   int stack_index;              // index into the stack
+   EmcPose tool_offset;          // tool length offset
++  EmcPose tool_pocket_offset;   // the part of tool_offset that is a pocket offset
++  // [POCKET_<n>] offsets in user units, indexed by pocket ([EMCIO]POCKETS + 1
++  // entries, [0] zero); empty when the INI file sets none
++  std::vector<EmcPose> pocket_offsets;
+   CANON_TOOL_TABLE tool_table[CANON_POCKETS_MAX];      // index is pocket number
+   double traverse_rate;         // rate for traverse motions
+   double orient_offset;         // added to M19 R word, from [RS274NGC]ORIENT_OFFSET
+diff --git a/src/emc/rs274ngc/pocket_offsets.hh b/src/emc/rs274ngc/pocket_offsets.hh
+new file mode 100644
+index 0000000..697cc06
+--- /dev/null
++++ b/src/emc/rs274ngc/pocket_offsets.hh
+@@ -0,0 +1,32 @@
++/*
++ *  This program is free software; you can redistribute it and/or
++ *  modify it under the terms of the GNU General Public License
++ *  as published by the Free Software Foundation; either version 2
++ *  of the License, or (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ */
++#ifndef POCKET_OFFSETS_HH
++#define POCKET_OFFSETS_HH
++
++#include <string>
++#include <vector>
++#include <emcpos.h>
++
++namespace linuxcnc { class IniFile; }
++
++/* The offsets of the pockets of a fixed-pocket tool changer, as the
++   interpreter reads them at init: [EMCIO]POCKETS pockets, and a
++   [POCKET_<n>] section for each pocket n that has an offset, with X_OFFSET
++   to W_OFFSET in machine units (a key left out is 0).  On success
++   *offsets holds POCKETS + 1 entries indexed by pocket ([0] zero), or none
++   when no [POCKET_<n>] section is set.  Returns 0, or -1 with the reason in
++   *err for a configuration the interpreter refuses.  Task and other
++   programs reading the INI file use this so that they agree with it. */
++int read_pocket_offsets(const linuxcnc::IniFile &ini, bool random_toolchanger,
++                        std::vector<EmcPose> *offsets, std::string *err);
++
++#endif
+diff --git a/src/emc/rs274ngc/rs274ngc_interp.hh b/src/emc/rs274ngc/rs274ngc_interp.hh
+index 2fb074a..a2ca3ee 100644
+--- a/src/emc/rs274ngc/rs274ngc_interp.hh
++++ b/src/emc/rs274ngc/rs274ngc_interp.hh
+@@ -141,6 +141,7 @@ public:
+  int default_tool_parameters();
+  int set_tool_parameters();
+  void set_applied_tool_offset_parameters(setup_pointer settings);
++ int pocket_offset_of_tool(setup_pointer settings, int idx, EmcPose *offset);
+ 
+  int on_abort(int reason, const char *message) override;
+ 
+diff --git a/src/emc/rs274ngc/rs274ngc_pre.cc b/src/emc/rs274ngc/rs274ngc_pre.cc
+index 85dd055..30b14b5 100644
+--- a/src/emc/rs274ngc/rs274ngc_pre.cc
++++ b/src/emc/rs274ngc/rs274ngc_pre.cc
+@@ -79,6 +79,7 @@ include an option for suppressing superfluous commands.
+ #include <math.h>
+ #include <string.h>
+ #include <ctype.h>
++#include <errno.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <stdarg.h>
+@@ -91,6 +92,7 @@ include an option for suppressing superfluous commands.
+ #include <new>
+ 
+ #include <inifile.hh>
++#include "pocket_offsets.hh"
+ #include "rs274ngc.hh"
+ #include "rs274ngc_return.hh"
+ #include "interp_internal.hh"	// interpreter private definitions
+@@ -830,6 +832,103 @@ always calls SET_FEED_REFERENCE(CANON_XYZ).
+ 
+ */
+ 
++
++// declared, with what it reads, in pocket_offsets.hh
++int read_pocket_offsets(const IniFile &ini, bool random_toolchanger,
++                        std::vector<EmcPose> *offsets, std::string *err)
++{
++    static const char prefix[] = "POCKET_";
++    static const char *const keys[9] = {
++        "X_OFFSET", "Y_OFFSET", "Z_OFFSET", "A_OFFSET", "B_OFFSET",
++        "C_OFFSET", "U_OFFSET", "V_OFFSET", "W_OFFSET"};
++    offsets->clear();
++
++    std::vector<std::string> sections;
++    for (const std::string &section : ini.findSections()) {
++        if (section.compare(0, sizeof(prefix) - 1, prefix) == 0) {
++            sections.push_back(section);
++        }
++    }
++    if (sections.empty()) { return 0; }
++
++    if (random_toolchanger) {
++        *err = "[" + sections[0] + "]: pocket offsets need a non-random tool "
++               "changer, [EMCIO]RANDOM_TOOLCHANGER = 0";
++        return -1;
++    }
++    auto count_text = ini.findString("POCKETS", "EMCIO");
++    if (!count_text) {
++        *err = "[" + sections[0] + "] needs [EMCIO]POCKETS, the number of pockets";
++        return -1;
++    }
++    char *end = nullptr;
++    errno = 0;
++    long count = strtol(count_text->c_str(), &end, 10);
++    if (count_text->empty() || *end || errno || count < 1 ||
++        count >= CANON_POCKETS_MAX || !isdigit((unsigned char)(*count_text)[0])) {
++        *err = "[EMCIO]POCKETS must be a number of pockets from 1 to " +
++               std::to_string(CANON_POCKETS_MAX - 1) + ", not " + *count_text;
++        return -1;
++    }
++
++    std::vector<EmcPose> table(count + 1);
++    std::vector<bool> seen(count + 1, false);
++    for (const std::string &section : sections) {
++        const std::string number = section.substr(sizeof(prefix) - 1);
++        long pocket = 0;
++        bool digits = !number.empty() && number.size() <= 9 && number[0] != '0';
++        for (char ch : number) { digits = digits && isdigit((unsigned char)ch); }
++        if (digits) { pocket = strtol(number.c_str(), nullptr, 10); }
++        if (!digits || pocket > count) {
++            *err = "[" + section + "]: not a pocket; [EMCIO]POCKETS = " +
++                   std::to_string(count) + " gives pockets 1 to " +
++                   std::to_string(count);
++            return -1;
++        }
++        if (seen[pocket]) {
++            *err = "[" + section + "] is set twice";
++            return -1;
++        }
++        seen[pocket] = true;
++        double values[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
++        bool set[9] = {false, false, false, false, false, false, false, false, false};
++        for (const auto &variable : ini.findVariables(section)) {
++            int axis = 0;
++            while (axis < 9 && variable.first != keys[axis]) { axis++; }
++            if (axis == 9) {
++                *err = "[" + section + "]: unknown key " + variable.first +
++                       "; a pocket takes X_OFFSET to W_OFFSET";
++                return -1;
++            }
++            if (set[axis]) {
++                *err = "[" + section + "]: " + variable.first + " is set twice";
++                return -1;
++            }
++            const char *text = variable.second.c_str();
++            errno = 0;
++            values[axis] = strtod(text, &end);
++            if (end == text || *end || errno || !std::isfinite(values[axis])) {
++                *err = "[" + section + "]: " + variable.first +
++                       " must be a number, not " + variable.second;
++                return -1;
++            }
++            set[axis] = true;
++        }
++        EmcPose &offset = table[pocket];
++        offset.tran.x = values[0];
++        offset.tran.y = values[1];
++        offset.tran.z = values[2];
++        offset.a = values[3];
++        offset.b = values[4];
++        offset.c = values[5];
++        offset.u = values[6];
++        offset.v = values[7];
++        offset.w = values[8];
++    }
++    *offsets = std::move(table);
++    return 0;
++}
++
+ int Interp::init()
+ {
+   int k;                        // starting index in parameters of origin offsets
+@@ -921,6 +1020,11 @@ int Interp::init()
+               }
+           }
+           _setup.random_toolchanger = inifile.findBoolV("RANDOM_TOOLCHANGER", "EMCIO", false);
++          std::string pockets_err;
++          if (read_pocket_offsets(inifile, _setup.random_toolchanger,
++                                  &_setup.pocket_offsets, &pockets_err)) {
++              ERS("%s", pockets_err.c_str());
++          }
+           _setup.num_spindles = inifile.findIntV("SPINDLES", "TRAJ", 1);
+ 
+           _setup.tolerance_default = inifile.findRealV("G64_DEFAULT_TOLERANCE", "RS274NGC", 0.0);
+@@ -1239,6 +1343,7 @@ int Interp::init()
+ //_setup.stack does not need initialization
+ //_setup.stack_index does not need initialization
+    ZERO_EMC_POSE(_setup.tool_offset);
++   ZERO_EMC_POSE(_setup.tool_pocket_offset);
+ //_setup.tool_max set in Interp::synch
+ //_setup.tool_table set in Interp::synch
+ //_setup.traverse_rate set in Interp::synch
+@@ -2148,6 +2253,7 @@ int Interp::synch()
+   _setup.tool_offset.u = GET_EXTERNAL_TOOL_LENGTH_UOFFSET();
+   _setup.tool_offset.v = GET_EXTERNAL_TOOL_LENGTH_VOFFSET();
+   _setup.tool_offset.w = GET_EXTERNAL_TOOL_LENGTH_WOFFSET();
++  _setup.tool_pocket_offset = GET_EXTERNAL_TOOL_POCKET_OFFSET();
+   set_applied_tool_offset_parameters(&_setup);
+   _setup.plane = GET_EXTERNAL_PLANE();
+   _setup.kins_type = GET_EXTERNAL_KINS_TYPE();
+diff --git a/src/emc/sai/saicanon.cc b/src/emc/sai/saicanon.cc
+index 5123d50..edce10f 100644
+--- a/src/emc/sai/saicanon.cc
++++ b/src/emc/sai/saicanon.cc
+@@ -553,9 +553,19 @@ void SET_TOOL_TABLE_ENTRY(int idx, int toolno, const EmcPose& offset,
+             frontangle, backangle, orientation);
+ }
+ 
+-void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
++void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset)
+ {
+     _sai._tool_offset = offset;
++    _sai._tool_pocket_offset = pocket_offset;
++    const EmcPose &p = pocket_offset;
++    if (p.tran.x || p.tran.y || p.tran.z || p.a || p.b || p.c || p.u || p.v || p.w) {
++        // the pocket part only when there is one, so output without pocket
++        // offsets reads as before
++        ECHO_WITH_ARGS("%.4f %.4f %.4f, %.4f %.4f %.4f, %.4f %.4f %.4f; pocket %.4f %.4f %.4f, %.4f %.4f %.4f, %.4f %.4f %.4f",
++             offset.tran.x, offset.tran.y, offset.tran.z, offset.a, offset.b, offset.c, offset.u, offset.v, offset.w,
++             p.tran.x, p.tran.y, p.tran.z, p.a, p.b, p.c, p.u, p.v, p.w);
++        return;
++    }
+     ECHO_WITH_ARGS("%.4f %.4f %.4f, %.4f %.4f %.4f, %.4f %.4f %.4f",
+          offset.tran.x, offset.tran.y, offset.tran.z, offset.a, offset.b, offset.c, offset.u, offset.v, offset.w);
+ }
+@@ -1111,6 +1121,11 @@ double GET_EXTERNAL_TOOL_LENGTH_WOFFSET()
+     return _sai._tool_offset.w;
+ }
+ 
++EmcPose GET_EXTERNAL_TOOL_POCKET_OFFSET()
++{
++    return _sai._tool_pocket_offset;
++}
++
+ void FINISH(void) {
+     PRINT("FINISH()\n");
+ }
+diff --git a/src/emc/sai/saicanon.hh b/src/emc/sai/saicanon.hh
+index f5946ef..3c00ec2 100644
+--- a/src/emc/sai/saicanon.hh
++++ b/src/emc/sai/saicanon.hh
+@@ -70,6 +70,7 @@ struct StandaloneInterpInternals
+   double _traverse_rate;
+ 
+   EmcPose _tool_offset;
++  EmcPose _tool_pocket_offset;
+   bool _toolchanger_fault;
+   int  _toolchanger_reason ;
+ };
+diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
+index 69401af..c93ec8e 100644
+--- a/src/emc/task/emccanon.cc
++++ b/src/emc/task/emccanon.cc
+@@ -3017,7 +3017,7 @@ void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset,
+   EMC has no tool length offset. To implement it, we save it here,
+   and apply it when necessary
+   */
+-void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
++void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset)
+ {
+     auto set_offset_msg = std::make_unique<EMC_TRAJ_SET_OFFSET>();
+ 
+@@ -3033,6 +3033,15 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+     canon.toolOffset.u = FROM_PROG_AX(AXIS_U, offset.u);
+     canon.toolOffset.v = FROM_PROG_AX(AXIS_V, offset.v);
+     canon.toolOffset.w = FROM_PROG_AX(AXIS_W, offset.w);
++    canon.toolPocketOffset.tran.x = FROM_PROG_LEN(pocket_offset.tran.x);
++    canon.toolPocketOffset.tran.y = FROM_PROG_LEN(pocket_offset.tran.y);
++    canon.toolPocketOffset.tran.z = FROM_PROG_LEN(pocket_offset.tran.z);
++    canon.toolPocketOffset.a = FROM_PROG_AX(AXIS_A, pocket_offset.a);
++    canon.toolPocketOffset.b = FROM_PROG_AX(AXIS_B, pocket_offset.b);
++    canon.toolPocketOffset.c = FROM_PROG_AX(AXIS_C, pocket_offset.c);
++    canon.toolPocketOffset.u = FROM_PROG_AX(AXIS_U, pocket_offset.u);
++    canon.toolPocketOffset.v = FROM_PROG_AX(AXIS_V, pocket_offset.v);
++    canon.toolPocketOffset.w = FROM_PROG_AX(AXIS_W, pocket_offset.w);
+ 
+     /* append it to interp list so it gets updated at the right time, not at
+        read-ahead time */
+@@ -3045,6 +3054,15 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+     set_offset_msg->offset.u = TO_EXT_AX(AXIS_U, canon.toolOffset.u);
+     set_offset_msg->offset.v = TO_EXT_AX(AXIS_V, canon.toolOffset.v);
+     set_offset_msg->offset.w = TO_EXT_AX(AXIS_W, canon.toolOffset.w);
++    set_offset_msg->pocket_offset.tran.x = TO_EXT_LEN(canon.toolPocketOffset.tran.x);
++    set_offset_msg->pocket_offset.tran.y = TO_EXT_LEN(canon.toolPocketOffset.tran.y);
++    set_offset_msg->pocket_offset.tran.z = TO_EXT_LEN(canon.toolPocketOffset.tran.z);
++    set_offset_msg->pocket_offset.a = TO_EXT_AX(AXIS_A, canon.toolPocketOffset.a);
++    set_offset_msg->pocket_offset.b = TO_EXT_AX(AXIS_B, canon.toolPocketOffset.b);
++    set_offset_msg->pocket_offset.c = TO_EXT_AX(AXIS_C, canon.toolPocketOffset.c);
++    set_offset_msg->pocket_offset.u = TO_EXT_AX(AXIS_U, canon.toolPocketOffset.u);
++    set_offset_msg->pocket_offset.v = TO_EXT_AX(AXIS_V, canon.toolPocketOffset.v);
++    set_offset_msg->pocket_offset.w = TO_EXT_AX(AXIS_W, canon.toolPocketOffset.w);
+ 
+     /* An offset commanded right behind a tool change (the automatic
+        activation of a built-in M6 or M61, or a G43/G49 in the same block)
+@@ -3058,11 +3076,13 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+         auto *load = static_cast<EMC_TOOL_LOAD *>(last);
+         load->apply_offset = true;
+         load->offset = set_offset_msg->offset;
++        load->pocket_offset = set_offset_msg->pocket_offset;
+         with_change = true;
+     } else if (last && last->_type == EMC_TOOL_SET_NUMBER_TYPE) {
+         auto *number = static_cast<EMC_TOOL_SET_NUMBER *>(last);
+         number->apply_offset = true;
+         number->offset = set_offset_msg->offset;
++        number->pocket_offset = set_offset_msg->pocket_offset;
+         with_change = true;
+     }
+ 
+@@ -3090,6 +3110,16 @@ void CANON_RESYNC_TOOL_OFFSET()
+     canon.toolOffset.u = FROM_EXT_AX(AXIS_U, applied.u);
+     canon.toolOffset.v = FROM_EXT_AX(AXIS_V, applied.v);
+     canon.toolOffset.w = FROM_EXT_AX(AXIS_W, applied.w);
++    const EmcPose &pocket = emcStatus->task.pocketOffset;
++    canon.toolPocketOffset.tran.x = FROM_EXT_LEN(pocket.tran.x);
++    canon.toolPocketOffset.tran.y = FROM_EXT_LEN(pocket.tran.y);
++    canon.toolPocketOffset.tran.z = FROM_EXT_LEN(pocket.tran.z);
++    canon.toolPocketOffset.a = FROM_EXT_AX(AXIS_A, pocket.a);
++    canon.toolPocketOffset.b = FROM_EXT_AX(AXIS_B, pocket.b);
++    canon.toolPocketOffset.c = FROM_EXT_AX(AXIS_C, pocket.c);
++    canon.toolPocketOffset.u = FROM_EXT_AX(AXIS_U, pocket.u);
++    canon.toolPocketOffset.v = FROM_EXT_AX(AXIS_V, pocket.v);
++    canon.toolPocketOffset.w = FROM_EXT_AX(AXIS_W, pocket.w);
+ }
+ 
+ /* CHANGE_TOOL results from M6 */
+@@ -3557,6 +3587,21 @@ double GET_EXTERNAL_TOOL_LENGTH_WOFFSET()
+     return TO_PROG_AX(AXIS_W, canon.toolOffset.w);
+ }
+ 
++EmcPose GET_EXTERNAL_TOOL_POCKET_OFFSET()
++{
++    EmcPose pocket;
++    pocket.tran.x = TO_PROG_LEN(canon.toolPocketOffset.tran.x);
++    pocket.tran.y = TO_PROG_LEN(canon.toolPocketOffset.tran.y);
++    pocket.tran.z = TO_PROG_LEN(canon.toolPocketOffset.tran.z);
++    pocket.a = TO_PROG_AX(AXIS_A, canon.toolPocketOffset.a);
++    pocket.b = TO_PROG_AX(AXIS_B, canon.toolPocketOffset.b);
++    pocket.c = TO_PROG_AX(AXIS_C, canon.toolPocketOffset.c);
++    pocket.u = TO_PROG_AX(AXIS_U, canon.toolPocketOffset.u);
++    pocket.v = TO_PROG_AX(AXIS_V, canon.toolPocketOffset.v);
++    pocket.w = TO_PROG_AX(AXIS_W, canon.toolPocketOffset.w);
++    return pocket;
++}
++
+ /*
+   INIT_CANON()
+   Initialize canonical local variables to defaults
+@@ -3603,6 +3648,7 @@ void INIT_CANON()
+     canon.linearFeedRate = 0.0;
+     canon.angularFeedRate = 0.0;
+     ZERO_EMC_POSE(canon.toolOffset);
++    ZERO_EMC_POSE(canon.toolPocketOffset);
+ 
+     {
+         std::string err;
+diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
+index f378a53..01ab718 100644
+--- a/src/emc/task/emctask.cc
++++ b/src/emc/task/emctask.cc
+@@ -130,6 +130,7 @@ int emcTaskInit()
+     struct stat buf;
+     IniFile inifile(emc_inifile);
+     ZERO_EMC_POSE(emcStatus->task.toolOffset);
++    ZERO_EMC_POSE(emcStatus->task.pocketOffset);
+ 
+     if(!inifile) {
+         return -1;
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index b5bce89..46c0a40 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -2546,9 +2546,10 @@ int emcTaskQueueCommand(std::unique_ptr<NMLmsg> &&cmd)
+ }
+ 
+ // issues command immediately
+-int emcToolApplyOffset(const EmcPose& offset)
++int emcToolApplyOffset(const EmcPose& offset, const EmcPose& pocket_offset)
+ {
+     emcStatus->task.toolOffset = offset;
++    emcStatus->task.pocketOffset = pocket_offset;
+     return emcTrajSetOffset(emcStatus->task.toolOffset);
+ }
+ 
+@@ -2894,6 +2895,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+     case EMC_TRAJ_SET_OFFSET_TYPE:
+ 	// update tool offset
+ 	emcStatus->task.toolOffset = (reinterpret_cast<EMC_TRAJ_SET_OFFSET *>(cmd))->offset;
++	emcStatus->task.pocketOffset = (reinterpret_cast<EMC_TRAJ_SET_OFFSET *>(cmd))->pocket_offset;
+         retval = emcTrajSetOffset(emcStatus->task.toolOffset);
+ 	break;
+ 
+@@ -3107,7 +3109,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+     case EMC_TOOL_LOAD_TYPE: {
+ 	auto *load_msg = reinterpret_cast<EMC_TOOL_LOAD *>(cmd);
+ 	// the offset, if any, takes effect when the change completes
+-	emcToolSetChangeOffset(load_msg->apply_offset, load_msg->offset);
++	emcToolSetChangeOffset(load_msg->apply_offset, load_msg->offset,
++	                       load_msg->pocket_offset);
+ 	retval = emcToolLoad();
+ 	break;
+     }
+@@ -3147,7 +3150,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	retval = emcToolSetNumber(emc_tool_set_number_msg->tool);
+ 	if (retval == 0 && emc_tool_set_number_msg->apply_offset) {
+ 	    // in the same cycle as the number
+-	    retval = emcToolApplyOffset(emc_tool_set_number_msg->offset);
++	    retval = emcToolApplyOffset(emc_tool_set_number_msg->offset,
++	                                emc_tool_set_number_msg->pocket_offset);
+ 	}
+ 	break;
+ 
+diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
+index 53f9833..b425708 100644
+--- a/src/emc/task/taskclass.cc
++++ b/src/emc/task/taskclass.cc
+@@ -27,6 +27,7 @@
+ 
+ #include "pythonplugin/python_plugin.hh"
+ #include "taskclass.hh"
++#include "emc/rs274ngc/pocket_offsets.hh"
+ #include <rtapi_string.h>
+ 
+ using namespace linuxcnc;
+@@ -133,18 +134,21 @@ int emcToolDelete(int toolno) { return task_methods->emcToolDelete(toolno); }
+ // dropped by emcIoAbort() together with the change.
+ static bool change_offset_pending = false;
+ static EmcPose change_offset;
++static EmcPose change_pocket_offset;
+ 
+-void emcToolSetChangeOffset(bool apply, const EmcPose& offset)
++void emcToolSetChangeOffset(bool apply, const EmcPose& offset,
++                            const EmcPose& pocket_offset)
+ {
+     change_offset_pending = apply;
+     change_offset = offset;
++    change_pocket_offset = pocket_offset;
+ }
+ 
+ // emcToolApplyOffset() lives with the motion interface in milltask, which
+ // registers it; the standalone interpreter links this file without one
+-static int (*apply_offset)(const EmcPose&) = nullptr;
++static int (*apply_offset)(const EmcPose&, const EmcPose&) = nullptr;
+ 
+-void emcToolRegisterApplyOffset(int (*fn)(const EmcPose&))
++void emcToolRegisterApplyOffset(int (*fn)(const EmcPose&, const EmcPose&))
+ {
+     apply_offset = fn;
+ }
+@@ -153,7 +157,7 @@ static int apply_change_offset()
+ {
+     if (!change_offset_pending) return 0;
+     change_offset_pending = false;
+-    return apply_offset ? apply_offset(change_offset) : 0;
++    return apply_offset ? apply_offset(change_offset, change_pocket_offset) : 0;
+ }
+ 
+ int emcTaskOnce(const char * /*filename*/, EMC_IO_STAT &emcioStatus)
+@@ -214,6 +218,14 @@ Task::Task(EMC_IO_STAT & emcioStatus_in) :
+             rcs_print_error("[EMCIO]DB_PROGRAM is not supported; "
+                             "configure [EMCIO]TOOL_TABLE instead.\n");
+         }
++        // the interpreter reads the offsets and refuses a configuration
++        // this fails on, so task does not start then
++        std::vector<EmcPose> pocket_offsets;
++        std::string pockets_err;
++        if (!read_pocket_offsets(inifile, random_toolchanger, &pocket_offsets,
++                                 &pockets_err) && !pocket_offsets.empty()) {
++            pocket_count = (int)pocket_offsets.size() - 1;
++        }
+     }
+ 
+ #ifdef TOOL_NML //{
+@@ -238,10 +250,12 @@ Task::Task(EMC_IO_STAT & emcioStatus_in) :
+     }
+ 
+     if (!unsupported_db_program) {
+-        if (0 == tooldata_load(tooltable_filename)) {
++        std::string why;
++        if (0 == load_configured_table(&why)) {
+             have_tool_table = true;
+         } else {
+-            rcs_print_error("can't load tool table.\n");
++            rcs_print_error("can't load tool table%s%s.\n",
++                            why.empty() ? "" : ": ", why.c_str());
+         }
+     }
+ 
+@@ -394,6 +408,39 @@ int Task::load_tool(int idx) {
+     return 0;
+ } // load_tool()
+ 
++// With pocket offsets set, a tool naming a pocket past [EMCIO]POCKETS would
++// get no pocket offset and cut off by one, so such a table is refused, with
++// the first such tool in *why.
++bool Task::pockets_fit(const CANON_TOOL_TABLE *table, int last,
++                       std::string *why) const
++{
++    if (random_toolchanger || pocket_count <= 0) return true;
++    for (int idx = 1; idx <= last; ++idx) {
++        if (table[idx].toolno < 0 || table[idx].pocketno <= pocket_count) continue;
++        *why = "tool " + std::to_string(table[idx].toolno) + " has pocket " +
++               std::to_string(table[idx].pocketno) + ", past [EMCIO]POCKETS = " +
++               std::to_string(pocket_count);
++        return false;
++    }
++    return true;
++}
++
++// tooldata_load() of the configured table, which also does not load when
++// pockets_fit() refuses it; it is then not saved over until a table loads.
++int Task::load_configured_table(std::string *why)
++{
++    CANON_TOOL_TABLE staged[CANON_POCKETS_MAX];
++    int last = 0;
++    bool refused_lines = false;
++    if (pocket_count > 0 &&
++        !tooldata_load_snapshot(tooltable_filename, staged, &last, &refused_lines) &&
++        !pockets_fit(staged, last, why)) {
++        tooldata_set_refused_lines(true);
++        return -1;
++    }
++    return tooldata_load(tooltable_filename);
++}
++
+ // A table has just been published. On a random changer the table says which
+ // tool is in the spindle; until one has loaded nothing was known, so the
+ // first one to load decides, as it would have at startup.
+@@ -432,13 +479,16 @@ int Task::emcIoInit()//EMC_TOOL_INIT
+         return -1;
+     }
+     if (tooltable_filename) {
+-        if (0 == tooldata_load(tooltable_filename)) {
++        std::string why;
++        if (0 == load_configured_table(&why)) {
+             tool_table_loaded();
+         } else {
+             // the machine starts without the table, and the file is not
+             // saved over until it loads
+-            emcOperatorError("can't load tool table %s: no tools until it is "
+-                             "corrected and reloaded", tooltable_filename);
++            if (!why.empty()) why += "; ";
++            emcOperatorError("can't load tool table %s: %sno tools until it is "
++                             "corrected and reloaded", tooltable_filename,
++                             why.c_str());
+         }
+     }
+     reload_tool_number(emcioStatus.tool.toolInSpindle);
+@@ -637,12 +687,15 @@ int Task::emcToolLoadToolTable(const char *file)//EMC_TOOL_LOAD_TOOL_TABLE_TYPE
+     bool refused_lines = false;
+     const int spindle_tool = emcioStatus.tool.toolInSpindle;
+     const char *problem = nullptr;
++    std::string pockets_problem;
+     const bool parsed =
+         !tooldata_load_snapshot(file, loaded, &loaded_last, &refused_lines);
+     if (!parsed) {
+         problem = "it could not be read";
+     } else if (!valid_table(loaded, loaded_last, random_toolchanger)) {
+         problem = "it has invalid or duplicate entries";
++    } else if (!pockets_fit(loaded, loaded_last, &pockets_problem)) {
++        problem = pockets_problem.c_str();
+     } else if (spindle_tool > 0 &&
+                find_tool(loaded, loaded_last, spindle_tool,
+                          random_toolchanger) < 0) {
+@@ -868,6 +921,11 @@ int Task::emcToolUpdate(const EMC_TOOL_UPDATE &update)
+         if (update.pocket <= 0 || update.pocket >= CANON_POCKETS_MAX) {
+             return refuse_tool_update(update.toolno, "pocket number out of range");
+         }
++        if (!random_toolchanger && pocket_count > 0 && update.pocket > pocket_count) {
++            const std::string reason = "pocket " + std::to_string(update.pocket) +
++                " is past [EMCIO]POCKETS = " + std::to_string(pocket_count);
++            return refuse_tool_update(update.toolno, reason.c_str());
++        }
+         const bool active = update.toolno == emcioStatus.tool.toolInSpindle ||
+                             idx == 0 || idx == emcioStatus.tool.pocketPrepped ||
+                             (hal_get_bool(iocontrol_data->tool_prepare) && idx == hal_get_si32(iocontrol_data->tool_prep_index)) ||
+diff --git a/src/emc/task/taskclass.hh b/src/emc/task/taskclass.hh
+index 6077e19..2457b9b 100644
+--- a/src/emc/task/taskclass.hh
++++ b/src/emc/task/taskclass.hh
+@@ -22,6 +22,7 @@
+ #include <inifile.hh>
+ #include <hal.h>
+ #include "tooldata/tooldata.hh"
++#include <string>
+ 
+ #define UNEXPECTED_MSG fprintf(stderr,"UNEXPECTED %s %d\n",__FILE__,__LINE__);
+ 
+@@ -85,6 +86,8 @@ public:
+     int read_tool_inputs(void);
+     void hal_init_pins(void);
+     void tool_table_loaded(void);
++    bool pockets_fit(const CANON_TOOL_TABLE *table, int last, std::string *why) const;
++    int load_configured_table(std::string *why);
+ 
+     EMC_IO_STAT &emcioStatus;
+     int random_toolchanger {0};
+@@ -94,6 +97,9 @@ public:
+     const char *tooltable_filename {};
+     bool unsupported_db_program {false};
+     bool have_tool_table {false};   // a table has loaded since startup
++    // [EMCIO]POCKETS when [POCKET_<n>] offsets are set, else 0: no tool
++    // may name a pocket past it
++    int pocket_count {0};
+     int tool_status;
+ };
+ 
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index f0e5ebd..6d04e64 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -1306,6 +1306,10 @@ static PyObject *Stat_tool_offset(pyStatChannel *s, void *) {
+     return pose(s->status.task.toolOffset);
+ }
+ 
++static PyObject *Stat_pocket_offset(pyStatChannel *s, void *) {
++    return pose(s->status.task.pocketOffset);
++}
++
+ static PyObject *Stat_position(pyStatChannel *s, void *) {
+     return pose(s->status.motion.traj.position);
+ }
+@@ -1659,6 +1663,9 @@ static PyGetSetDef Stat_getsetlist[] = {
+         "feed rate, spindle speed, and G64 blend and naive CAM tolerances.", NULL
+     },
+     {(char*)"tool_offset", (getter)Stat_tool_offset, NULL, NULL, NULL},
++    {(char*)"pocket_offset", (getter)Stat_pocket_offset, (setter)NULL,
++        (char*)"The part of tool_offset that is the offset of the tool's pocket.", NULL
++    },
+     {(char*)"tool_table", (getter)Stat_tool_table, (setter)NULL,
+         (char*)"The tooltable, expressed as a list of tools.  Each tool is a dict with the\n"
+         "tool id (tool number), diameter, offsets, etc.", NULL
+diff --git a/tests/interp/compile/use-rs274.cc b/tests/interp/compile/use-rs274.cc
+index f253fbb..68fc8b6 100644
+--- a/tests/interp/compile/use-rs274.cc
++++ b/tests/interp/compile/use-rs274.cc
+@@ -146,7 +146,7 @@ void USE_NO_SPINDLE_FORCE() {}
+ void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset,
+                                  const EmcPose& wear_offset, double diameter,
+                                  double frontangle, double backangle, int orientation) {}
+-void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset) {}
++void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset) {}
+ void CHANGE_TOOL() {}	
+ void SELECT_TOOL(int tool) {}	
+ void CHANGE_TOOL_NUMBER(int number) {}
+@@ -244,6 +244,7 @@ double GET_EXTERNAL_TOOL_LENGTH_COFFSET() { return 0.0; }
+ double GET_EXTERNAL_TOOL_LENGTH_UOFFSET() { return 0.0; }
+ double GET_EXTERNAL_TOOL_LENGTH_VOFFSET() { return 0.0; }
+ double GET_EXTERNAL_TOOL_LENGTH_WOFFSET() { return 0.0; }
++EmcPose GET_EXTERNAL_TOOL_POCKET_OFFSET() { return EmcPose(); }
+ int GET_EXTERNAL_TOOL_SLOT() { return 0; }
+ int GET_EXTERNAL_SELECTED_TOOL_SLOT() { return 0; }
+ CANON_TOOL_TABLE GET_EXTERNAL_TOOL_TABLE(int pocket) { CANON_TOOL_TABLE retval; memset(&retval, 0, sizeof(retval)); return retval; }

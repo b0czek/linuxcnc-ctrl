@@ -1,0 +1,4 @@
+T1 P1 ;drill
+T2 P2 ;drill
+T3 P3 X-2.000000 Z+5.000000 WZ+0.100000 ;turning tool
+T4 P1 X+1.000000 ;shares pocket 1

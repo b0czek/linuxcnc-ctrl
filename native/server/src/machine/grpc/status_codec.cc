@@ -46,6 +46,7 @@ void fill_status(const NmlStatusSnapshot& source, LinuxCNCStat* target) {
   fill_pose(task_source.g30_position, task->mutable_g30_position());
   task->set_rotation_xy(task_source.rotation_xy);
   fill_pose(task_source.tool_offset, task->mutable_tool_offset());
+  fill_pose(task_source.pocket_offset, task->mutable_pocket_offset());
   auto* g_codes = task->mutable_active_g_codes();
   if (task_source.active_g_codes.size() > 1)
     g_codes->set_motion_mode(task_source.active_g_codes[1]);
@@ -293,6 +294,7 @@ bool copy_task_delta(const TaskStat& previous, const TaskStat& current,
   COPY_TASK_MESSAGE(g28_position)
   COPY_TASK_MESSAGE(g30_position)
   COPY_TASK_MESSAGE(tool_offset)
+  COPY_TASK_MESSAGE(pocket_offset)
   COPY_TASK_MESSAGE(active_g_codes)
   COPY_TASK_MESSAGE(active_m_codes)
   COPY_TASK_MESSAGE(active_settings)

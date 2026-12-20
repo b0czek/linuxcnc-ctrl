@@ -1,0 +1,5 @@
+T1 P1 X+10 Z+20 WZ+0.1 ;pocket 1, with wear
+T2 P2 ;drill in pocket 2
+T3 P0 Z+5 ;no pocket
+T4 P1 Z+1 ;shares pocket 1
+T5 P3 Z+7 ;pocket without an offset
