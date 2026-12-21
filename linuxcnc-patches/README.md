@@ -248,8 +248,9 @@ Tests: `resumable-stop/general`, `resumable-stop/threading`,
 Adds NML commands to update part of a tool and to delete a tool. Task
 validates the request against the changer, saves the table atomically
 (fsync and rename, following symlinks) and only then publishes it. Random
-changers address pockets directly and hold one tool per pocket; on other
-changers the pocket number is a label that several tools may share.
+changers address pockets directly and hold one tool per pocket, and refuse
+pocket 0, their spindle. On other changers the pocket number is a label that
+several tools may share, and pocket 0 means the tool has no pocket.
 
 - Requires a file-backed `[EMCIO]TOOL_TABLE`; `[EMCIO]DB_PROGRAM` is refused
   at startup, so upstream's `tests/tooldb` is skipped.

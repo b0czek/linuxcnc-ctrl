@@ -1096,7 +1096,7 @@ index b5bce89..46c0a40 100644
  	break;
  
 diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
-index 53f9833..b425708 100644
+index 84b7552..d1331ea 100644
 --- a/src/emc/task/taskclass.cc
 +++ b/src/emc/task/taskclass.cc
 @@ -27,6 +27,7 @@
@@ -1247,9 +1247,9 @@ index 53f9833..b425708 100644
      } else if (spindle_tool > 0 &&
                 find_tool(loaded, loaded_last, spindle_tool,
                           random_toolchanger) < 0) {
-@@ -868,6 +921,11 @@ int Task::emcToolUpdate(const EMC_TOOL_UPDATE &update)
-         if (update.pocket <= 0 || update.pocket >= CANON_POCKETS_MAX) {
-             return refuse_tool_update(update.toolno, "pocket number out of range");
+@@ -873,6 +926,11 @@ int Task::emcToolUpdate(const EMC_TOOL_UPDATE &update)
+         if (random_toolchanger && update.pocket == 0) {
+             return refuse_tool_update(update.toolno, "pocket 0 is the spindle");
          }
 +        if (!random_toolchanger && pocket_count > 0 && update.pocket > pocket_count) {
 +            const std::string reason = "pocket " + std::to_string(update.pocket) +

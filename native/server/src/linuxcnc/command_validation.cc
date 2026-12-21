@@ -38,8 +38,10 @@ NmlCommandValidation configured_index(std::int32_t index, std::int32_t count,
 
 NmlCommandValidation validate_tool(const NmlToolEntry& tool) {
   if (tool.tool_no <= 0) return invalid("tool number must be positive");
-  if (tool.has_pocket_no && (tool.pocket_no <= 0 || tool.pocket_no > 1000))
-    return invalid("tool pocket must be between 1 and 1000");
+  // Pocket 0 is the spindle on a random changer and "no pocket" on a
+  // non-random one; LinuxCNC applies the changer's own rule.
+  if (tool.has_pocket_no && (tool.pocket_no < 0 || tool.pocket_no > 1000))
+    return invalid("tool pocket must be between 0 and 1000");
   if (tool.offset_values > tool.offset.values.size() ||
       tool.wear_offset_values > tool.wear_offset.values.size())
     return invalid("tool offsets must contain at most 9 axes");
