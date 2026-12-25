@@ -20,3 +20,5 @@ and volatile acquisition homing waits. Released motion state remains frozen
 while the raw HAL feedback pin stays live.
 The slowtask case acquires joints whose homes end between two status reads of
 a slow task cycle: task must still see that the home ran.
+The refuse case releases C and sends it moves, jogs, wheel counts, external
+offset counts and power feeds: each is refused or discarded with the machine still on.

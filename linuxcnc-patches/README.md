@@ -315,10 +315,7 @@ A released joint holds its position. Acquiring it checks feedback against that
 position, or homes it (the `G28.2` cycle) if it is unhomed. Controlled joints
 cannot use `HOME_SEQUENCE` or be homed by the user. Requests need an idle task,
 one at a time; Abort cancels them. Motion that would move an unavailable joint
-and commands that need an unavailable spindle are refused. Stopping one (M5,
-M6, abort) succeeds and drives none of its outputs. A spindle in `G96` is not
-sent its speed again on an offset change, such as the one M6 applies, while it
-is unavailable; the `M3` or `M4` after acquisition uses the current offset.
+and commands that need an unavailable spindle are refused.
 
 Tests: `runtime-availability`, `runtime-availability-regressions`,
 `availability-mcodes-regressions`, `interp/g28.2`.

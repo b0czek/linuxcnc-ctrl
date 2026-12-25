@@ -120,10 +120,10 @@ index ee94aea..9afaf4c 100644
                  log_print("JOG_POWER x_direction=%d, z_direction=%d, feed_per_rev=%.6g, taper_slope=%.6g\n",
                            c->power_x_direction, c->power_z_direction,
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index bc25963..24ad9d8 100644
+index f473879..6c22eed 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
-@@ -2160,6 +2160,15 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2210,6 +2210,15 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    }
  	    break;
  
@@ -139,7 +139,7 @@ index bc25963..24ad9d8 100644
      case EMCMOT_SET_SPINDLE_PARAMS:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "SPINDLE_SETUP: spindle %d/%d max_pos %f min_pos %f"
                  "max_neg %f min_neg %f, home: %f, %f, %d",
-@@ -2231,6 +2240,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2281,6 +2290,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	            emcmotStatus->spindle_status[n].brake = 0; //disengage brake
              }
              apply_spindle_limits(&emcmotStatus->spindle_status[n]);
@@ -147,7 +147,7 @@ index bc25963..24ad9d8 100644
              if (emcmotCommand->wait_for_spindle_at_speed ==
                      EMCMOT_SPINDLE_AT_SPEED_PRESERVE && emcmotCommand->state) {
                  /* A resumable Stop restoring this spindle: task waits for
-@@ -2270,6 +2280,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2320,6 +2330,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	        emcmotStatus->spindle_status[n].state = 0;
  	        emcmotStatus->spindle_status[n].speed = 0;
  	        emcmotStatus->spindle_status[n].direction = 0;
@@ -155,7 +155,7 @@ index bc25963..24ad9d8 100644
  	        emcmotStatus->spindle_status[n].brake = 1; // engage brake
  	        if (hal_get_bool(emcmot_hal_data->spindle[n].spindle_orient))
  		    rtapi_print_msg(RTAPI_MSG_DBG, "SPINDLE_ORIENT cancelled by SPINDLE_OFF");
-@@ -2326,6 +2337,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2376,6 +2387,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		    /* SET_MOTION_ERROR_FLAG(1); */
  	        }
  	        emcmotStatus->spindle_status[n].orient_state = EMCMOT_ORIENT_IN_PROGRESS;
@@ -164,7 +164,7 @@ index bc25963..24ad9d8 100644
  	        emcmotStatus->spindle_status[n].direction = 0;
  	        // so far like spindle stop, except opening brake
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index 2d668eb..e76aaee 100644
+index dc8816b..f872c91 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -707,6 +707,9 @@ void availability_begin_joint_release(int n)
@@ -257,7 +257,7 @@ index 2d668eb..e76aaee 100644
  
  		old_motion_index[spindle_num] =
 diff --git a/src/emc/motion/mot_priv.h b/src/emc/motion/mot_priv.h
-index a0b6ea1..ddfb204 100644
+index f831941..374c34c 100644
 --- a/src/emc/motion/mot_priv.h
 +++ b/src/emc/motion/mot_priv.h
 @@ -380,6 +380,9 @@ void availability_begin_joint_release(int n);
@@ -268,8 +268,8 @@ index a0b6ea1..ddfb204 100644
 +void cancel_spindle_index_reference_arm(int n);
 +void clear_spindle_index_reference(int n);
  int availability_transition_busy(void);
- int power_jog_permitted(int spindle);
- 
+ /* How far a target may be from the held position of an unavailable joint, in
+  * joint units (length or degrees). Covers kinematics and unit roundoff. */
 diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
 index 0f5b27c..820cbd4 100644
 --- a/src/emc/motion/motion.h

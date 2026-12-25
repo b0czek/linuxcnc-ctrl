@@ -69,10 +69,10 @@ it, so they agree on the offsets and on what is refused.
  create mode 100644 src/emc/rs274ngc/pocket_offsets.hh
 
 diff --git a/docs/src/config/ini-config.adoc b/docs/src/config/ini-config.adoc
-index e93f55a..03c2e62 100644
+index 82f1073..ffe78be 100644
 --- a/docs/src/config/ini-config.adoc
 +++ b/docs/src/config/ini-config.adoc
-@@ -1564,6 +1564,25 @@ Control screens can limit these settings further.
+@@ -1570,6 +1570,25 @@ Control screens can limit these settings further.
  * `RANDOM_TOOLCHANGER = 1` - (bool)
    This is for machines that cannot place the tool back into the pocket it came from.
    For example, machines that exchange the tool in the active pocket with the tool in the spindle.

@@ -30,19 +30,33 @@ left such a line READING forever (seen in tests/tool-wear-abort after
 E-stop). tests/interp/m98m99/12-M99-endless-main-program expectations
 gain the availability configuration and reordered ABORT, as in the
 other motion-logger tests.
+
+Stopping an unavailable spindle (M5, M6, abort) succeeds and drives none of
+its outputs. A spindle in G96 is not sent its speed again on an offset
+change, such as the one M6 applies, while it is unavailable; the M3 or M4
+after acquisition uses the current offset.
+
+A move or jog that would move an unavailable joint is refused with an error
+at admission, and the machine stays on. Axis jogs find the joint through
+the inverse kinematics. Wheel and external offset counts for such an axis
+are discarded, not replayed after acquisition. The machine switches off
+when a handover fails, when an acknowledgment is lost, or if kinematics
+would move an unavailable joint part way through an accepted move; the
+servo-loop check stays for that last case.
 ---
- docs/src/config/ini-config.adoc               |  33 +
+ docs/src/config/ini-config.adoc               |  39 ++
  docs/src/config/python-interface.adoc         |  29 +-
  docs/src/man/man9/motion.9.adoc               |  26 +
  src/emc/ini/inijoint.cc                       |  36 +-
  src/emc/ini/inispindle.cc                     |  29 +
  src/emc/ini/linuxcnc_check_ini.py             |   7 +-
  src/emc/motion-logger/motion-logger.c         |  22 +
- src/emc/motion/axis.c                         |   2 +-
- src/emc/motion/command.c                      | 376 +++++++++++-
- src/emc/motion/control.c                      | 575 ++++++++++++++++--
+ src/emc/motion/axis.c                         |  11 +-
+ src/emc/motion/axis.h                         |   6 +-
+ src/emc/motion/command.c                      | 420 ++++++++++++-
+ src/emc/motion/control.c                      | 577 ++++++++++++++++--
  src/emc/motion/homing.h                       |   4 +-
- src/emc/motion/mot_priv.h                     |  21 +
+ src/emc/motion/mot_priv.h                     |  25 +
  src/emc/motion/motion.c                       |  19 +
  src/emc/motion/motion.h                       |  66 +-
  src/emc/nml_intf/emc.cc                       |  29 +
@@ -59,13 +73,13 @@ other motion-logger tests.
  .../basic/expected.builtin-startup.in         |  16 +-
  .../mountaindew/expected.motion-logger        |  11 +-
  .../expected.motion-logger.in                 |   9 +-
- 28 files changed, 1738 insertions(+), 107 deletions(-)
+ 29 files changed, 1804 insertions(+), 112 deletions(-)
 
 diff --git a/docs/src/config/ini-config.adoc b/docs/src/config/ini-config.adoc
-index 2d7a99e..e93f55a 100644
+index 2d7a99e..82f1073 100644
 --- a/docs/src/config/ini-config.adoc
 +++ b/docs/src/config/ini-config.adoc
-@@ -1266,6 +1266,32 @@ These parameters are Homing related, for a better explanation read the <<cha:hom
+@@ -1266,6 +1266,38 @@ These parameters are Homing related, for a better explanation read the <<cha:hom
  * `VOLATILE_HOME = 0` - (bool)
    When enabled (set to `1`) this joint will be unhomed if the Machine Power is off or if E-Stop is on.
    This is useful if your machine has home switches and does not have position feedback such as a step and direction driven machine.
@@ -88,9 +102,15 @@ index 2d7a99e..e93f55a 100644
 +already homed, acquisition verifies physical feedback against the held position
 +using the joint's minimum following-error tolerance; a mismatch faults without
 +changing the held position. `VOLATILE_HOME = 1` only controls whether release
-+invalidates that reference. Other motion is allowed only if it leaves
-+unavailable joints at their held command positions. Released joints do not
-+require homing to permit Run or MDI.
++invalidates that reference. Released joints do not require homing to permit Run
++or MDI.
++
++Other motion is allowed only if it leaves unavailable joints at their held
++command positions. A programmed move or jog that would move an unavailable joint
++is refused with an error; the machine stays on. Jogwheel and external offset
++counts for its axis are discarded, and are not replayed when the joint becomes
++available. If kinematics would still move an unavailable joint part way through
++an accepted move, the machine is switched off.
 +
 +NML/Python commands acquire and release resources while the task is idle.
 +Only one operation may be pending; use Abort to cancel it. Completion waits for
@@ -98,7 +118,7 @@ index 2d7a99e..e93f55a 100644
  
  ==== Servos
  
-@@ -1506,6 +1532,13 @@ Control screens can limit these settings further.
+@@ -1506,6 +1538,13 @@ Control screens can limit these settings further.
  * `HOME_SEQUENCE = 0` - (int) FIXME: Spindle homing not yet working
    Controls where in the general homing sequence the spindle homing rotations occur.
    Set the `HOME_SEARCH_VELOCITY` to zero to avoid spindle rotation during the homing sequence.
@@ -402,10 +422,20 @@ index 36b77e5..4c5da32 100644
                  log_print("SET_SPINDLESYNC sync=%06f, flags=0x%08x\n", c->spindlesync, c->flags);
                  break;
 diff --git a/src/emc/motion/axis.c b/src/emc/motion/axis.c
-index e814320..029af60 100644
+index e814320..138bbf0 100644
 --- a/src/emc/motion/axis.c
 +++ b/src/emc/motion/axis.c
-@@ -398,7 +398,7 @@ void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, boo
+@@ -365,7 +365,8 @@ bool axis_jog_is_active(void)
+     return 0;
+ }
+ 
+-void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, bool homing_is_active)
++void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, bool homing_is_active,
++                           int (*unavailable_joint)(int axis_num))
+ {
+     int axis_num;
+     emcmot_axis_t *axis;
+@@ -398,11 +399,13 @@ void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, boo
          }
          if (!motion_teleop_flag) {
              axis->teleop_tp.enable = 0;
@@ -414,8 +444,49 @@ index e814320..029af60 100644
          }
          if (!motion_enable_flag)              { continue; }
          if (!hal_get_bool(axis_data->ajog_enable)) { continue; }
+         if (homing_is_active)                 { continue; }
++        /* discard counts for an axis whose joint is unavailable */
++        if (unavailable_joint(axis_num) >= 0) { continue; }
+         if (axis->kb_ajog_active)             { continue; }
+ 
+         if (axis->locking_joint >= 0) {
+@@ -477,7 +480,8 @@ void axis_apply_ext_offsets_to_carte_pos(int extfactor, double *pcmd_p[])
+     }
+ }
+ 
+-bool axis_plan_external_offsets(double servo_period, bool motion_enable_flag, bool all_homed)
++bool axis_plan_external_offsets(double servo_period, bool motion_enable_flag, bool all_homed,
++                                int (*unavailable_joint)(int axis_num))
+ {
+     static int first_pass = 1;
+     int n;
+@@ -544,6 +548,7 @@ bool axis_plan_external_offsets(double servo_period, bool motion_enable_flag, bo
+         if (delta == 0)           { continue; }
+         if (!all_homed)           { continue; }
+         if (!motion_enable_flag)  { continue; }
++        if (unavailable_joint(n) >= 0) { continue; }
+ 
+         axis->ext_offset_tp.pos_cmd   += delta *  hal_get_real(axis_data->eoffset_scale);
+         hal_set_real(axis_data->external_offset_requested, axis->ext_offset_tp.pos_cmd);
+diff --git a/src/emc/motion/axis.h b/src/emc/motion/axis.h
+index 5d61f0b..e92dbd2 100644
+--- a/src/emc/motion/axis.h
++++ b/src/emc/motion/axis.h
+@@ -13,8 +13,10 @@ void axis_init_all(void);
+ void axis_initialize_external_offsets(void);
+ int axis_init_hal_io(int mot_comp_id);
+ 
+-void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, bool homing_is_active);
+-bool axis_plan_external_offsets(double servo_period, bool motion_enable_flag, bool all_homed);
++void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, bool homing_is_active,
++                           int (*unavailable_joint)(int axis_num));
++bool axis_plan_external_offsets(double servo_period, bool motion_enable_flag, bool all_homed,
++                                int (*unavailable_joint)(int axis_num));
+ void axis_check_constraints(double pos[], int failing_axes[]);
+ 
+ void axis_jog_cont(int axis_num, double vel, long servo_period);
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index 5a91505..b12691f 100644
+index 5a91505..b6bd30c 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
 @@ -80,6 +80,16 @@ extern int motion_num_spindles;
@@ -435,7 +506,7 @@ index 5a91505..b12691f 100644
  /* ===== BEGIN PLANNER_SWITCH_DEFER (reversible) =====================================
   * Deferred PLANNER_TYPE switching. Switching 0<->1 mid-motion causes an acceleration
   * discontinuity (the very thing the S-curve planner exists to avoid), so a switch
-@@ -115,6 +125,38 @@ void emcmotApplyPendingPlannerType(void)
+@@ -115,6 +125,91 @@ void emcmotApplyPendingPlannerType(void)
  }
  /* ===== END PLANNER_SWITCH_DEFER ==================================================== */
  
@@ -471,10 +542,82 @@ index 5a91505..b12691f 100644
 +    return 1;
 +}
 +
++STATIC int joint_is_unavailable(int n)
++{
++    const availability_status_t *a = &emcmotStatus->joint_status[n].availability;
++    return a->controlled && a->state != EMCMOT_AVAILABILITY_AVAILABLE;
++}
++
++/* Returns the unavailable joint that moving this axis would move, or -1.
++ * Compares the inverse kinematics of the commanded pose with those of a pose
++ * slightly further along the axis. */
++int axis_unavailable_joint(int axis_num)
++{
++    const double probe = 1e-3;
++    double here[EMCMOT_MAX_JOINTS] = {0}, there[EMCMOT_MAX_JOINTS] = {0};
++    EmcPose pose = emcmotStatus->carte_pos_cmd;
++    double *const coordinate[EMCMOT_MAX_AXIS] = {
++        &pose.tran.x, &pose.tran.y, &pose.tran.z,
++        &pose.a, &pose.b, &pose.c, &pose.u, &pose.v, &pose.w
++    };
++    KINEMATICS_FORWARD_FLAGS probe_fflags = fflags;
++    int n, any = 0;
++
++    if (axis_num < 0 || axis_num >= EMCMOT_MAX_AXIS) return -1;
++    for (n = 0; n < NO_OF_KINS_JOINTS; n++) {
++        here[n] = there[n] = joints[n].coarse_pos;
++        any |= joint_is_unavailable(n);
++    }
++    if (!any) return -1;
++    if (kinematicsInverse(&pose, here, &iflags, &probe_fflags) != 0) return -1;
++    *coordinate[axis_num] += probe;
++    probe_fflags = fflags;
++    if (kinematicsInverse(&pose, there, &iflags, &probe_fflags) != 0) return -1;
++    for (n = 0; n < NO_OF_KINS_JOINTS; n++) {
++        if (joint_is_unavailable(n) && fabs(there[n] - here[n]) > 1e-9) return n;
++    }
++    return -1;
++}
++
++/* Refuses a jog that would move an unavailable joint. */
++STATIC int jog_moves_unavailable_joint(int joint_num, int axis_num)
++{
++    if (!GET_MOTION_TELEOP_FLAG()) {
++        if (!joint_is_unavailable(joint_num)) return 0;
++        reportError(_("Can't jog unavailable joint %d."), joint_num);
++    } else {
++        joint_num = axis_unavailable_joint(axis_num);
++        if (joint_num < 0) return 0;
++        reportError(_("Can't jog axis %c: joint %d is unavailable."),
++                    "XYZABCUVW"[axis_num], joint_num);
++    }
++    emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
++    return 1;
++}
++
  /* limits_ok() returns 1 if none of the hard limits are set,
     0 if any are set. Called on a linear and circular move. */
  STATIC int limits_ok(void)
-@@ -523,6 +565,43 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -281,6 +376,18 @@ STATIC int inRange(EmcPose pos, int id, char *move_type)
+ 	/* point to joint data */
+ 	joint = &joints[joint_num];
+ 
++	if (joint_is_unavailable(joint_num)) {
++	    /* The servo loop faults on a target this far from the held
++	       position, so refuse the move here. */
++	    double held =
++		emcmotStatus->joint_status[joint_num].availability.held_position;
++	    if (!(fabs(joint_pos[joint_num] - held) <= EMCMOT_HELD_POSITION_TOLERANCE)) {
++		reportError(_("%s move on line %d would move unavailable joint %d"),
++			    move_type, id, joint_num);
++		in_range = 0;
++	    }
++	    continue;
++	}
+ 	if (!GET_JOINT_ACTIVE_FLAG(joint)) {
+ 	    /* if joint is not active, don't even look at its limits */
+ 	    continue;
+@@ -523,6 +630,43 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
                    return;
              }
          }
@@ -518,7 +661,7 @@ index 5a91505..b12691f 100644
  	switch (emcmotCommand->command) {
  	case EMCMOT_ABORT:
  	    /* abort motion */
-@@ -534,6 +613,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -534,6 +678,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	       does yet), and if in free mode, it disables the free mode traj
  	       planners which stops joint motion */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "ABORT");
@@ -526,7 +669,7 @@ index 5a91505..b12691f 100644
  	    /* the override release is queued behind the cycle, drop it here */
  	    emcmotStatus->enables_new &= ~SS_LOCKED;
  	    /* End a hold in every mode: one issued during a queued G28.2 is
-@@ -578,6 +658,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -578,6 +723,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		    }
  		}
  	    }
@@ -534,7 +677,7 @@ index 5a91505..b12691f 100644
              SET_MOTION_ERROR_FLAG(0);
  	    /* clear joint errors (regardless of mode) */
  	    for (joint_num = 0; joint_num < ALL_JOINTS; joint_num++) {
-@@ -610,6 +691,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -610,6 +756,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    /* abort one joint number or axis number */
  	    /* can happen at any time */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "JOG_ABORT: %i", joint_num);
@@ -546,7 +689,7 @@ index 5a91505..b12691f 100644
  	    if (GET_MOTION_TELEOP_FLAG()) {
  	        /* tell teleop planner to stop */
  	        if ((emcmotCommand->axis >= 0) && (emcmotCommand->axis < EMCMOT_MAX_AXIS)) {
-@@ -644,6 +730,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -644,6 +795,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_COORD:
@@ -557,7 +700,7 @@ index 5a91505..b12691f 100644
  	    /* change the mode to coordinated axis motion */
  	    /* can be done at any time */
  	    /* this code doesn't actually make the transition, it merely
-@@ -666,6 +756,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -666,6 +821,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_TELEOP:
@@ -568,7 +711,7 @@ index 5a91505..b12691f 100644
  	    rtapi_print_msg(RTAPI_MSG_DBG, "TELEOP");
              switch_to_teleop_mode();
  	    break;
-@@ -740,10 +834,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -740,10 +899,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	case EMCMOT_UPDATE_JOINT_HOMING_PARAMS:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "UPDATE_JOINT_HOMING_PARAMS");
  	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
@@ -587,52 +730,31 @@ index 5a91505..b12691f 100644
  	    update_joint_homing_params(joint_num,
  	                               emcmotCommand->offset,
  	                               emcmotCommand->home,
-@@ -856,6 +957,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -856,6 +1022,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
-+	    if (!GET_MOTION_TELEOP_FLAG() &&
-+	        emcmotStatus->joint_status[joint_num].availability.controlled &&
-+	        emcmotStatus->joint_status[joint_num].availability.state !=
-+	            EMCMOT_AVAILABILITY_AVAILABLE) {
-+		reportError(_("Can't jog unavailable joint %d."), joint_num);
-+		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
-+		break;
-+	    }
++	    if (jog_moves_unavailable_joint(joint_num, emcmotCommand->axis)) break;
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -925,6 +1034,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -925,6 +1092,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
-+	    if (!GET_MOTION_TELEOP_FLAG() &&
-+	        emcmotStatus->joint_status[joint_num].availability.controlled &&
-+	        emcmotStatus->joint_status[joint_num].availability.state !=
-+	            EMCMOT_AVAILABILITY_AVAILABLE) {
-+		reportError(_("Can't jog unavailable joint %d."), joint_num);
-+		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
-+		break;
-+	    }
++	    if (jog_moves_unavailable_joint(joint_num, emcmotCommand->axis)) break;
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -1005,6 +1122,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1005,6 +1173,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		SET_JOINT_ERROR_FLAG(joint, 1);
  		break;
  	    }
-+	    if (!GET_MOTION_TELEOP_FLAG() &&
-+	        emcmotStatus->joint_status[joint_num].availability.controlled &&
-+	        emcmotStatus->joint_status[joint_num].availability.state !=
-+	            EMCMOT_AVAILABILITY_AVAILABLE) {
-+		reportError(_("Can't jog unavailable joint %d."), joint_num);
-+		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
-+		break;
-+	    }
++	    if (jog_moves_unavailable_joint(joint_num, emcmotCommand->axis)) break;
              // cannot jog if jog-inhibit is TRUE
              if (hal_get_bool(emcmot_hal_data->jog_inhibit)){
                      reportError(_("Cannot jog while jog-inhibit is active."));
-@@ -1068,6 +1193,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1068,6 +1237,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    break;
  
  	case EMCMOT_SET_SPINDLESYNC:
@@ -650,7 +772,7 @@ index 5a91505..b12691f 100644
  		tpSetSpindleSync(&emcmotInternal->coord_tp, emcmotCommand->spindle, emcmotCommand->spindlesync, emcmotCommand->flags);
  		break;
  
-@@ -1484,6 +1620,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1484,6 +1664,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	       controller cycle (it *will* be honored) */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "DISABLE");
  	    emcmotInternal->enabling = 0;
@@ -658,7 +780,7 @@ index 5a91505..b12691f 100644
  	    if (emcmotConfig->kinType == KINEMATICS_INVERSE_ONLY) {
  		emcmotInternal->teleoperating = 0;
  		emcmotInternal->coordinating = 0;
-@@ -1496,10 +1633,16 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1496,10 +1677,16 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    /* set the emcmotInternal->enabling flag to defer enable until
  	       controller cycle */
  	    rtapi_print_msg(RTAPI_MSG_DBG, "ENABLE");
@@ -676,7 +798,7 @@ index 5a91505..b12691f 100644
  		if (emcmotConfig->kinType == KINEMATICS_INVERSE_ONLY) {
  		    emcmotInternal->teleoperating = 0;
  		    emcmotInternal->coordinating = 0;
-@@ -1516,6 +1659,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1516,6 +1703,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (joint == 0) {
  		break;
  	    }
@@ -690,7 +812,7 @@ index 5a91505..b12691f 100644
  	    SET_JOINT_ACTIVE_FLAG(joint, 1);
  	    break;
  
-@@ -1528,6 +1678,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1528,6 +1722,13 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (joint == 0) {
  		break;
  	    }
@@ -704,7 +826,7 @@ index 5a91505..b12691f 100644
  	    SET_JOINT_ACTIVE_FLAG(joint, 0);
  	    break;
  
-@@ -1539,6 +1696,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1539,6 +1740,14 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    rtapi_print_msg(RTAPI_MSG_DBG, "JOINT_HOME");
  	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
  
@@ -719,7 +841,7 @@ index 5a91505..b12691f 100644
  	    /* Normally homing requires free (joint) mode. The queued G28.2 path
  	     * (emctaskmain EMC_TASK_EXEC::WAITING_FOR_HOMING) dips motion into
  	     * FREE before issuing this command; while that transition is still
-@@ -1571,9 +1736,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1571,9 +1780,17 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    if (!GET_MOTION_ENABLE_FLAG()) {
  		break;
  	    }
@@ -737,7 +859,7 @@ index 5a91505..b12691f 100644
  	    break;
  
  	case EMCMOT_JOINT_UNHOME:
-@@ -1587,6 +1760,26 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1587,6 +1804,26 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
                  return;
              }
  
@@ -764,7 +886,7 @@ index 5a91505..b12691f 100644
              // For configs that require homing and have joints configured as VOLATILE_HOME
              // 'get_allhomed()' will change from TRUE to FALSE. If that happens we need to
              // switch motion mode to 'free'.
-@@ -1605,6 +1798,160 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1605,6 +1842,160 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  
              break;
  
@@ -925,7 +1047,7 @@ index 5a91505..b12691f 100644
  	case EMCMOT_CLEAR_PROBE_FLAGS:
  	    rtapi_print_msg(RTAPI_MSG_DBG, "CLEAR_PROBE_FLAGS");
  	    emcmotStatus->probing = 0;
-@@ -1801,6 +2148,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1801,6 +2192,11 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -937,7 +1059,7 @@ index 5a91505..b12691f 100644
          for (n = s0; n<=s1; n++){
  
  	        if (hal_get_bool(emcmot_hal_data->spindle[n].spindle_orient))
-@@ -1906,8 +2258,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1906,8 +2302,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -951,7 +1073,7 @@ index 5a91505..b12691f 100644
  	        if (n > emcmotConfig->numSpindles){
                  rtapi_print_msg(RTAPI_MSG_ERR, "spindle number <%d> too high in M19",n);
                  break;
-@@ -1957,6 +2313,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1957,6 +2357,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -962,7 +1084,7 @@ index 5a91505..b12691f 100644
          for (n = s0; n<=s1; n++){
  	        if (emcmotStatus->spindle_status[n].speed > 0) {
  		    emcmotStatus->spindle_status[n].speed += emcmotStatus->spindle_status[n].increment;
-@@ -1981,6 +2341,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1981,6 +2385,10 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -973,7 +1095,7 @@ index 5a91505..b12691f 100644
          for (n = s0; n<=s1; n++){
              if (emcmotStatus->spindle_status[n].speed > emcmotStatus->spindle_status[n].increment) {
                  emcmotStatus->spindle_status[n].speed -= emcmotStatus->spindle_status[n].increment;
-@@ -2027,8 +2391,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -2027,8 +2435,12 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
              s0 = 0;
              s1 = motion_num_spindles - 1;
          }
@@ -988,7 +1110,7 @@ index 5a91505..b12691f 100644
          }
  	    break;
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index 3cabd5b..711beca 100644
+index 3cabd5b..ba8f18f 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -45,6 +45,9 @@ static int    switchkins_type = 0;
@@ -1028,7 +1150,7 @@ index 3cabd5b..711beca 100644
 +    axis_handle_jogwheels(GET_MOTION_TELEOP_FLAG(),
 +        GET_MOTION_ENABLE_FLAG() && !availability_transition_busy() &&
 +        !emcmotStatus->on_soft_limit && !hal_get_bool(emcmot_hal_data->jog_inhibit),
-+        get_homing_is_active());
++        get_homing_is_active(), axis_unavailable_joint);
 +    int availability_homing = 0, homing_cleanup = 0;
 +    for (int n = 0; n < ALL_JOINTS; n++) {
 +        availability_status_t *a = &emcmotStatus->joint_status[n].availability;
@@ -1052,6 +1174,15 @@ index 3cabd5b..711beca 100644
  
      /* PLANNER_SWITCH_DEFER (reversible): apply a latched PLANNER_TYPE switch once the
       * coordinated queue has gone idle. No-op unless a switch is pending + motion idle. */
+@@ -272,7 +293,7 @@ void emcmotController(void *arg, long period)
+ 
+     get_pos_cmds(period);
+     compute_screw_comp();
+-    hal_set_bool(emcmot_hal_data->eoffset_active, axis_plan_external_offsets(servo_period, GET_MOTION_ENABLE_FLAG(), get_allhomed()));
++    hal_set_bool(emcmot_hal_data->eoffset_active, axis_plan_external_offsets(servo_period, GET_MOTION_ENABLE_FLAG(), get_allhomed(), axis_unavailable_joint));
+     output_to_hal();
+     write_homing_out_pins(ALL_JOINTS);
+     update_status();
 @@ -415,7 +436,14 @@ static void process_inputs(void)
  				hal_get_real(emcmot_hal_data->spindle[spindle_num].spindle_revs);
  		emcmotStatus->spindle_status[spindle_num].spindleSpeedIn =
@@ -1632,7 +1763,7 @@ index 3cabd5b..711beca 100644
 +        if (a->controlled && a->state != EMCMOT_AVAILABILITY_AVAILABLE) {
 +            /* Absolute tolerance in configured joint units (length or degrees).
 +             * Never move the reference after accepting roundoff. */
-+            if (fabs(positions[n] - a->held_position) > 1e-9) {
++            if (fabs(positions[n] - a->held_position) > EMCMOT_HELD_POSITION_TOLERANCE) {
 +                reportError(_("motion would command unavailable joint %d"), n);
 +                return -1;
 +            }
@@ -1789,7 +1920,7 @@ index b6a51c4..af883eb 100644
  // per-joint controls
  // Abort an in-progress homing of joint jno.
 diff --git a/src/emc/motion/mot_priv.h b/src/emc/motion/mot_priv.h
-index 6e02b16..e5b8373 100644
+index 6e02b16..b4b9a52 100644
 --- a/src/emc/motion/mot_priv.h
 +++ b/src/emc/motion/mot_priv.h
 @@ -70,6 +70,13 @@ typedef struct {
@@ -1820,7 +1951,7 @@ index 6e02b16..e5b8373 100644
      hal_bool_t unlock;          /* WPI: command that axis should unlock for rotation */
      hal_bool_t is_unlocked;     /* RPI: axis is currently unlocked */
  
-@@ -361,4 +375,11 @@ typedef enum {
+@@ -361,4 +375,15 @@ typedef enum {
  motion_joint_release_state_t motion_joint_release_state(int joint_num);
  void motion_cancel_joint(int joint_num);
  
@@ -1830,6 +1961,10 @@ index 6e02b16..e5b8373 100644
 +void availability_release_spindle(int n, availability_fault_t fault);
 +void availability_cancel(int all);
 +int availability_transition_busy(void);
++/* How far a target may be from the held position of an unavailable joint, in
++ * joint units (length or degrees). Covers kinematics and unit roundoff. */
++#define EMCMOT_HELD_POSITION_TOLERANCE 1e-9
++int axis_unavailable_joint(int axis_num);
 +
  #endif /* MOT_PRIV_H */
 diff --git a/src/emc/motion/motion.c b/src/emc/motion/motion.c

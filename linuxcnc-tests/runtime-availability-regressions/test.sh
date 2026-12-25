@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
 python3 ../runtime-availability/make-fixtures.py
-for scenario in ${AVAILABILITY_REGRESSION_CASES:-fault wheel jointwheel tail amp power index jogstop joghome slowtask atspeed extra sequence}; do
+for scenario in ${AVAILABILITY_REGRESSION_CASES:-fault wheel jointwheel tail amp power index jogstop joghome slowtask atspeed refuse extra sequence}; do
     ini=test.ini
     case "$scenario" in
         fault) ini=fault.ini ;;
         tail) ini=tail.ini ;;
-        power) ini=xzc.ini ;;
+        power|refuse) ini=xzc.ini ;;
         joghome) ini=joghome.ini ;;
         slowtask) ini=slowtask.ini ;;
         atspeed) ini=atspeed.ini ;;
