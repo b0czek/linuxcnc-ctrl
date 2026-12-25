@@ -111,12 +111,14 @@ reset()
 c.mode(linuxcnc.MODE_MDI); done()
 mdi('G0 X1 Y0 Z0')
 assert abs(s.joint_position[0]-1) < .01
-# First prohibited actual target faults the whole coordinated operation.
+# A move that includes an unavailable joint is refused whole; Machine stays On.
 c.mdi('G1 X10 Y10 F60')
-wait(lambda: s.task_state != linuxcnc.STATE_ON, 'illegal Y did not fault')
+assert c.wait_complete(3) == linuxcnc.RCS_ERROR, 'illegal Y not refused'
+time.sleep(.05); s.poll()
+assert s.enabled and abs(s.joint_position[0]-1) < .01
 assert abs(s.joint_position[1]) < 1e-9
-reset()
-# Direct joint jogging is rejected; teleop uses the same actual-target guard.
+c.abort(); done(); manual()
+# Joint and teleop jogs of an unavailable joint are rejected.
 c.teleop_enable(0); done()
 wait(lambda: s.motion_mode == linuxcnc.TRAJ_MODE_FREE, "joint mode")
 c.jog(linuxcnc.JOG_INCREMENT, 1, 1, 1, 1)
@@ -126,8 +128,9 @@ c.abort(); done()
 c.teleop_enable(1); done()
 wait(lambda: s.motion_mode == linuxcnc.TRAJ_MODE_TELEOP, "teleop mode")
 c.jog(linuxcnc.JOG_INCREMENT, 0, 1, 1, 1)
-wait(lambda: not s.enabled, 'illegal teleop target did not fault')
-assert abs(s.joint_position[1]) < 1e-9
+assert c.wait_complete(3) == linuxcnc.RCS_ERROR, 'illegal teleop jog not refused'
+time.sleep(.05); s.poll()
+assert s.enabled and abs(s.joint_position[1]) < 1e-9
 reset()
 # Abort then late ACK cannot complete a pending acquisition.
 c.set_joint_availability(1, True)

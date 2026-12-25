@@ -205,10 +205,10 @@ index 777efc6..9f81e3d 100644
  |G | General function (See table  <<cap:modal-groups,G-code Modal Groups>>)
  |H | Tool length offset index
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index 6cd29b3..bc25963 100644
+index a8e4e8d..f473879 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
-@@ -1233,7 +1233,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+@@ -1283,7 +1283,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  		    emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
  		    break;
  		}

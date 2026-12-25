@@ -13,7 +13,7 @@ other halui u32 pins.
  src/emc/motion-logger/motion-logger.c |   6 ++
  src/emc/motion/axis.c                 |  68 ++++++++++++-
  src/emc/motion/axis.h                 |   5 +-
- src/emc/motion/command.c              |  29 ++++++
+ src/emc/motion/command.c              |  35 +++++++
  src/emc/motion/control.c              |   9 +-
  src/emc/motion/mot_priv.h             |   1 +
  src/emc/motion/motion.c               |   7 ++
@@ -29,7 +29,7 @@ other halui u32 pins.
  src/emc/tp/sp_scurve.h                |   7 ++
  src/emc/usr_intf/halui.cc             |  14 +++
  src/emc/usr_intf/halui_power_feed.hh  |  67 +++++++++++++
- 22 files changed, 513 insertions(+), 4 deletions(-)
+ 22 files changed, 519 insertions(+), 4 deletions(-)
  create mode 100644 src/emc/motion/power_jog.c
  create mode 100644 src/emc/motion/power_jog.h
  create mode 100644 src/emc/usr_intf/halui_power_feed.hh
@@ -115,7 +115,7 @@ index 4c5da32..ee94aea 100644
                  log_print("SET_SPINDLESYNC sync=%06f, flags=0x%08x\n", c->spindlesync, c->flags);
                  break;
 diff --git a/src/emc/motion/axis.c b/src/emc/motion/axis.c
-index 029af60..dd8641e 100644
+index 138bbf0..4fec432 100644
 --- a/src/emc/motion/axis.c
 +++ b/src/emc/motion/axis.c
 @@ -5,6 +5,7 @@
@@ -202,7 +202,7 @@ index 029af60..dd8641e 100644
      int n;
      emcmot_axis_t *axis;
      for (n = 0; n < EMCMOT_MAX_AXIS; n++) {
-@@ -392,6 +426,7 @@ void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, boo
+@@ -393,6 +427,7 @@ void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, boo
          delta = new_ajog_counts - axis->old_ajog_counts;
          axis->old_ajog_counts = new_ajog_counts;
          if ( first_pass ) { continue; }
@@ -210,7 +210,7 @@ index 029af60..dd8641e 100644
          if ( delta == 0 ) {
              //just update counts
              continue;
-@@ -439,6 +474,7 @@ void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, boo
+@@ -442,6 +477,7 @@ void axis_handle_jogwheels(bool motion_teleop_flag, bool motion_enable_flag, boo
  
  void axis_sync_teleop_tp_to_carte_pos(int extfactor, double *pcmd_p[])
  {
@@ -218,7 +218,7 @@ index 029af60..dd8641e 100644
      int n;
      // expect extfactor =  -1 || 0 || +1
      //
-@@ -671,11 +707,38 @@ static int update_teleop_with_check(int axis_num, simple_tp_t *the_tp, double se
+@@ -676,11 +712,38 @@ static int update_teleop_with_check(int axis_num, simple_tp_t *the_tp, double se
      return 0;
  }
  
@@ -258,7 +258,7 @@ index 029af60..dd8641e 100644
  
      for (axis_num = 0; axis_num < EMCMOT_MAX_AXIS; axis_num++) {
          axis = &axis_array[axis_num];
-@@ -684,7 +747,8 @@ int axis_calc_motion(double servo_period)
+@@ -689,7 +752,8 @@ int axis_calc_motion(double servo_period)
          if (axis->teleop_tp.max_vel > axis->vel_limit) {
              axis->teleop_tp.max_vel = axis->vel_limit;
          }
@@ -269,10 +269,10 @@ index 029af60..dd8641e 100644
          }
  
 diff --git a/src/emc/motion/axis.h b/src/emc/motion/axis.h
-index 5d61f0b..f1ce1d7 100644
+index e92dbd2..b1dda52 100644
 --- a/src/emc/motion/axis.h
 +++ b/src/emc/motion/axis.h
-@@ -18,6 +18,8 @@ bool axis_plan_external_offsets(double servo_period, bool motion_enable_flag, bo
+@@ -20,6 +20,8 @@ bool axis_plan_external_offsets(double servo_period, bool motion_enable_flag, bo
  void axis_check_constraints(double pos[], int failing_axes[]);
  
  void axis_jog_cont(int axis_num, double vel, long servo_period);
@@ -281,7 +281,7 @@ index 5d61f0b..f1ce1d7 100644
  void axis_jog_incr(int axis_num, double offset, double vel, long servo_period);
  void axis_jog_abs(int axis_num, double offset, double vel);
  bool axis_jog_abort_all(bool immediate);
-@@ -51,7 +53,8 @@ void axis_apply_ext_offsets_to_carte_pos(int extfactor, double *pcmd_p[]);
+@@ -53,7 +55,8 @@ void axis_apply_ext_offsets_to_carte_pos(int extfactor, double *pcmd_p[]);
  
  int axis_update_coord_with_bound(double *pcmd_p[], double servo_period);
  
@@ -292,7 +292,7 @@ index 5d61f0b..f1ce1d7 100644
  
  #ifdef __cplusplus
 diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
-index 5948f92..6cd29b3 100644
+index 6ba58c5..a8e4e8d 100644
 --- a/src/emc/motion/command.c
 +++ b/src/emc/motion/command.c
 @@ -157,6 +157,19 @@ STATIC int spindle_range_is_available(int first, int last)
@@ -312,10 +312,10 @@ index 5948f92..6cd29b3 100644
 +        emcmotStatus->spindle_status[spindle].direction;
 +}
 +
- /* limits_ok() returns 1 if none of the hard limits are set,
-    0 if any are set. Called on a linear and circular move. */
- STATIC int limits_ok(void)
-@@ -946,6 +959,22 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ STATIC int joint_is_unavailable(int n)
+ {
+     const availability_status_t *a = &emcmotStatus->joint_status[n].availability;
+@@ -1011,6 +1024,28 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
  	    joint->min_ferror = emcmotCommand->minFerror;
  	    break;
  
@@ -327,6 +327,12 @@ index 5948f92..6cd29b3 100644
 +                axis_power_jog_request(0, 0, 0, 0, 0);
 +                break;
 +            }
++            /* A taper moves both axes. */
++            int taper = emcmotCommand->power_taper_slope != 0.0;
++            if (power_jog_permitted(spindle) &&
++                (((x || taper) && jog_moves_unavailable_joint(0, 0)) ||
++                 ((z || taper) && jog_moves_unavailable_joint(0, 2))))
++                break;
 +            if (!power_jog_permitted(spindle) ||
 +                axis_power_jog_request(x, z, emcmotCommand->power_feed_per_rev,
 +                    spindle, emcmotCommand->power_taper_slope)) {
@@ -339,7 +345,7 @@ index 5948f92..6cd29b3 100644
  	    /* do a continuous jog, implemented as an incremental jog to the
  	       limit.  When the user lets go of the button an abort will
 diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
-index 629247f..2d668eb 100644
+index b290b98..dc8816b 100644
 --- a/src/emc/motion/control.c
 +++ b/src/emc/motion/control.c
 @@ -2013,7 +2013,14 @@ static void get_pos_cmds(long period)
@@ -359,13 +365,13 @@ index 629247f..2d668eb 100644
              ext_offset_coord_limit = 0; //in case was set in prior coord motion
          }
 diff --git a/src/emc/motion/mot_priv.h b/src/emc/motion/mot_priv.h
-index e5b8373..a0b6ea1 100644
+index b4b9a52..f831941 100644
 --- a/src/emc/motion/mot_priv.h
 +++ b/src/emc/motion/mot_priv.h
-@@ -381,5 +381,6 @@ void availability_release_joint(int n, availability_fault_t fault);
- void availability_release_spindle(int n, availability_fault_t fault);
- void availability_cancel(int all);
- int availability_transition_busy(void);
+@@ -385,5 +385,6 @@ int availability_transition_busy(void);
+  * joint units (length or degrees). Covers kinematics and unit roundoff. */
+ #define EMCMOT_HELD_POSITION_TOLERANCE 1e-9
+ int axis_unavailable_joint(int axis_num);
 +int power_jog_permitted(int spindle);
  
  #endif /* MOT_PRIV_H */

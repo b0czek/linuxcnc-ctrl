@@ -201,6 +201,109 @@ elif case == 'slowtask':
     assert s.joint[1]['available']
     assert not errors, errors
 
+elif case == 'refuse':
+    # Commands that would move released joint 1 (C) are refused. The machine
+    # stays on, C holds, and the next valid command runs.
+    def held(what):
+        settle()
+        s.poll()
+        assert s.enabled and s.task_state == linuxcnc.STATE_ON, f'{what} switched the machine off: {errors}'
+        c_position = hal.get_value('joint.1.pos-cmd')
+        assert abs(c_position - held_position) < 1e-9, f'{what} moved C to {c_position}'
+
+    def refused(what, message):
+        wait(lambda: any(message in text for _, text in errors), f'{what} not refused')
+        held(what)
+        errors.clear()
+
+    def move_x(what):
+        c.mode(linuxcnc.MODE_MDI); done()
+        x = 1 if s.position[0] < .5 else 0
+        c.mdi(f'G90 G1 X{x} F2000'); done()
+        assert abs(s.position[0] - x) < 1e-6, f'X did not move after {what}'
+        assert not errors, errors
+
+    c.mode(linuxcnc.MODE_MDI); done()
+    c.mdi('G0 C5'); done()
+    c.mdi('G30.1'); done()
+    c.mode(linuxcnc.MODE_MANUAL); done()
+    release('joint.1')
+    held_position = hal.get_value('joint.1.pos-cmd')
+    errors.clear()
+
+    # G28 returns every axis; its reference position is C0.
+    for line in ('G0 C10', 'G1 X.2 C10 F1000', 'G18 G2 X.2 Z0 C10 R1 F1000',
+                 'G38.3 C10 F1000', 'G28'):
+        c.mode(linuxcnc.MODE_MDI); done()
+        c.mdi(line)
+        refused(line, 'would move unavailable joint 1')
+        c.wait_complete(8)
+        move_x(line)
+
+    # G30 returns to the position C is held at.
+    c.mode(linuxcnc.MODE_MDI); done()
+    c.mdi('G30'); done()
+    held('G30')
+    assert not errors, errors
+
+    # The program stops at the refused line.
+    run('refuse.ngc')
+    refused('program', 'on line 2 would move unavailable joint 1')
+    wait(lambda: s.interp_state == linuxcnc.INTERP_IDLE, 'refused program ended')
+    assert not hal.get_value('motion.digital-out-00'), 'program continued past the refused line'
+    move_x('program')
+
+    c.mode(linuxcnc.MODE_MANUAL); done()
+    c.teleop_enable(1); done()
+    for what, jog in (('continuous jog', (linuxcnc.JOG_CONTINUOUS, 0, 5, 10)),
+                      ('incremental jog', (linuxcnc.JOG_INCREMENT, 0, 5, 10, 1))):
+        c.jog(*jog)
+        refused(what, "Can't jog axis C: joint 1 is unavailable")
+        x = s.position[0]
+        c.jog(linuxcnc.JOG_INCREMENT, 0, 0, 10, .1)
+        wait(lambda: abs(s.position[0] - x - .1) < 1e-6, 'X jog after ' + what)
+    assert not errors, errors
+
+    # Counts are discarded, not replayed once C is available.
+    for name, scale in (('jog', 'axis.c.jog'), ('external offset', 'axis.c.eoffset')):
+        pin(scale + '-enable', 1)
+        pin(scale + '-scale', 1)
+        pin(scale + '-counts', 3)
+        held(name + ' counts')
+        settle(.3)
+        acquire('joint.1')
+        settle(.3)
+        held(name + ' counts after acquisition')
+        assert not errors, errors
+        pin(scale + '-counts', 4)
+        wait(lambda: abs(hal.get_value('joint.1.pos-cmd') - 6) < 1e-6, 'fresh ' + name + ' count')
+        pin(scale + '-counts', 3)
+        wait(lambda: abs(hal.get_value('joint.1.pos-cmd') - 5) < 1e-6, name + ' count back')
+        wait(lambda: s.inpos, 'jog completion')
+        settle(.3)
+        release('joint.1')
+        held_position = hal.get_value('joint.1.pos-cmd')
+
+    # Power feed: a Z feed with a taper also moves X.
+    acquire('spindle.0')
+    c.spindle(linuxcnc.SPINDLE_FORWARD, 600, 0); done()
+    release('joint.0')
+    pin('spindle.0.speed-in', 10)
+    pin('halui.power-feed.per-rev', .1)
+    for direction, slope in (('x.plus', 0), ('z.plus', .5)):
+        pin('halui.power-feed.taper-slope', slope)
+        settle()
+        pin('halui.power-feed.' + direction, 1)
+        refused('power feed ' + direction, "Can't jog axis X: joint 0 is unavailable")
+        pin('halui.power-feed.' + direction, 0)
+    pin('halui.power-feed.taper-slope', 0)
+    settle()
+    z = s.position[2]
+    pin('halui.power-feed.z.plus', 1)
+    wait(lambda: s.position[2] > z + .1, 'straight Z power feed')
+    pin('halui.power-feed.z.plus', 0)
+    assert not errors, errors
+
 else:
     raise AssertionError('unknown scenario ' + case)
 print(f'availability regression {case} ok')
