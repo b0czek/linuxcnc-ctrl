@@ -475,10 +475,10 @@ index a45ebab..5123d50 100644
  
  int GET_EXTERNAL_DIGITAL_INPUT(int /*index*/, int def) { return def; }
 diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
-index 2276d89..69401af 100644
+index fcad389..23b5ed4 100644
 --- a/src/emc/task/emccanon.cc
 +++ b/src/emc/task/emccanon.cc
-@@ -1404,13 +1404,14 @@ void STOP_CUTTER_RADIUS_COMPENSATION()
+@@ -1413,13 +1413,14 @@ void STOP_CUTTER_RADIUS_COMPENSATION()
  
  
  

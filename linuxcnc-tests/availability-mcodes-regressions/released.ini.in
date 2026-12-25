@@ -1,0 +1,12 @@
+# Spindle 0 is availability-controlled, spindle 1 is always available.
+[FIXTURE]
+BASE = ../runtime-availability-regressions/base.ini
+
+[HAL]
+HALFILE = released.hal
+
+[TRAJ]
+SPINDLES = 2
+
+[EMCIO]
+TOOL_TABLE = ../runtime-availability-regressions/tool.tbl

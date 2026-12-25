@@ -357,10 +357,10 @@ index faeae9f..a45ebab 100644
  {PRINT("SPINDLE_RETRACT()\n");}
  
 diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
-index d6e8437..2276d89 100644
+index 421a0e7..fcad389 100644
 --- a/src/emc/task/emccanon.cc
 +++ b/src/emc/task/emccanon.cc
-@@ -2933,6 +2933,24 @@ void STOP_SPINDLE_TURNING(int s, int wait_for_atspeed)
+@@ -2942,6 +2942,24 @@ void STOP_SPINDLE_TURNING(int s, int wait_for_atspeed)
      canon.spindle[s].dir = 0;
  }
  
