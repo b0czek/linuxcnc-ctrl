@@ -30,6 +30,19 @@ left such a line READING forever (seen in tests/tool-wear-abort after
 E-stop). tests/interp/m98m99/12-M99-endless-main-program expectations
 gain the availability configuration and reordered ABORT, as in the
 other motion-logger tests.
+
+Stopping an unavailable spindle (M5, M6, abort) succeeds and drives none of
+its outputs. A spindle in G96 is not sent its speed again on an offset
+change, such as the one M6 applies, while it is unavailable; the M3 or M4
+after acquisition uses the current offset.
+
+A move or jog that would move an unavailable joint is refused with an error
+at admission, and the machine stays on. Axis jogs find the joint through
+the inverse kinematics. Wheel and external offset counts for such an axis
+are discarded, not replayed after acquisition. The machine switches off
+when a handover fails, when an acknowledgment is lost, or if kinematics
+would move an unavailable joint part way through an accepted move; the
+servo-loop check stays for that last case.
 ---
  docs/src/config/ini-config.adoc               |  39 ++
  docs/src/config/python-interface.adoc         |  29 +-
