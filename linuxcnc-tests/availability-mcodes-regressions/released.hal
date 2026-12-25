@@ -1,0 +1,3 @@
+source ../runtime-availability-regressions/atspeed.hal
+net tool-prepare iocontrol.0.tool-prepare => iocontrol.0.tool-prepared
+net tool-change iocontrol.0.tool-change => iocontrol.0.tool-changed

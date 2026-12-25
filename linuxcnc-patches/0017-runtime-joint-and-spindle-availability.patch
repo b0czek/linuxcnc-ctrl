@@ -49,6 +49,7 @@ other motion-logger tests.
  src/emc/nml_intf/emc.hh                       |  19 +-
  src/emc/nml_intf/emc_nml.hh                   |  29 +
  src/emc/nml_intf/emcops.cc                    |  10 +-
+ src/emc/task/emccanon.cc                      |  15 +-
  src/emc/task/emctask.cc                       |   1 +
  src/emc/task/emctaskmain.cc                   | 306 +++++++++-
  src/emc/task/task.hh                          |   1 +
@@ -58,7 +59,7 @@ other motion-logger tests.
  .../basic/expected.builtin-startup.in         |  16 +-
  .../mountaindew/expected.motion-logger        |  11 +-
  .../expected.motion-logger.in                 |   9 +-
- 27 files changed, 1726 insertions(+), 104 deletions(-)
+ 28 files changed, 1738 insertions(+), 107 deletions(-)
 
 diff --git a/docs/src/config/ini-config.adoc b/docs/src/config/ini-config.adoc
 index 2d7a99e..e93f55a 100644
@@ -2254,6 +2255,53 @@ index 6010ecb..72fd7d4 100644
  {
  }
  
+diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
+index d6e8437..421a0e7 100644
+--- a/src/emc/task/emccanon.cc
++++ b/src/emc/task/emccanon.cc
+@@ -489,6 +489,15 @@ static double toExtVel(double vel) {
+ 
+ static double toExtAcc(double acc) { return toExtVel(acc); }
+ 
++/* A spindle in G96 is sent its speed again when an offset moves the X origin.
++   Not while its availability is released: motion refuses it a speed, and the
++   spindle is stopped, so the M3 or M4 that starts it again sends the current
++   origin. Acquire and release are queue busters, so status is current here. */
++static bool css_follows_offsets(int s) {
++    return canon.spindle[s].css_maximum &&
++        emcStatus->motion.spindle[s].available;
++}
++
+ static void send_g5x_msg(int index) {
+     flush_segments();
+ 
+@@ -501,7 +510,7 @@ static void send_g5x_msg(int index) {
+     set_g5x_msg->origin = to_ext_pose(canon.g5xOffset);
+ 
+     for (int s = 0; s < emcStatus->motion.traj.spindles; s++){
+-        if(canon.spindle[s].css_maximum) {
++        if (css_follows_offsets(s)) {
+             SET_SPINDLE_SPEED(s, canon.spindle[s].speed);
+         }
+     }
+@@ -518,7 +527,7 @@ static void send_g92_msg(void) {
+     set_g92_msg->origin = to_ext_pose(canon.g92Offset);
+ 
+     for (int s = 0; s < emcStatus->motion.traj.spindles; s++){
+-        if(canon.spindle[s].css_maximum) {
++        if (css_follows_offsets(s)) {
+             SET_SPINDLE_SPEED(s, canon.spindle[s].speed);
+         }
+     }
+@@ -3048,7 +3057,7 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+     }
+ 
+     for (int s = 0; s < emcStatus->motion.traj.spindles; s++){
+-        if(canon.spindle[s].css_maximum) {
++        if (css_follows_offsets(s)) {
+             SET_SPINDLE_SPEED(s, canon.spindle[s].speed);
+         }
+     }
 diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
 index d2634e9..f889dd3 100644
 --- a/src/emc/task/emctask.cc

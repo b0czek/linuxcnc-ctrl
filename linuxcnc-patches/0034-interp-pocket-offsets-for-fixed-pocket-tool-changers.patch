@@ -934,10 +934,10 @@ index f5946ef..3c00ec2 100644
    int  _toolchanger_reason ;
  };
 diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
-index 69401af..c93ec8e 100644
+index 23b5ed4..14f597f 100644
 --- a/src/emc/task/emccanon.cc
 +++ b/src/emc/task/emccanon.cc
-@@ -3017,7 +3017,7 @@ void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset,
+@@ -3026,7 +3026,7 @@ void SET_TOOL_TABLE_ENTRY(int pocket, int toolno, const EmcPose& offset,
    EMC has no tool length offset. To implement it, we save it here,
    and apply it when necessary
    */
@@ -946,7 +946,7 @@ index 69401af..c93ec8e 100644
  {
      auto set_offset_msg = std::make_unique<EMC_TRAJ_SET_OFFSET>();
  
-@@ -3033,6 +3033,15 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+@@ -3042,6 +3042,15 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
      canon.toolOffset.u = FROM_PROG_AX(AXIS_U, offset.u);
      canon.toolOffset.v = FROM_PROG_AX(AXIS_V, offset.v);
      canon.toolOffset.w = FROM_PROG_AX(AXIS_W, offset.w);
@@ -962,7 +962,7 @@ index 69401af..c93ec8e 100644
  
      /* append it to interp list so it gets updated at the right time, not at
         read-ahead time */
-@@ -3045,6 +3054,15 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+@@ -3054,6 +3063,15 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
      set_offset_msg->offset.u = TO_EXT_AX(AXIS_U, canon.toolOffset.u);
      set_offset_msg->offset.v = TO_EXT_AX(AXIS_V, canon.toolOffset.v);
      set_offset_msg->offset.w = TO_EXT_AX(AXIS_W, canon.toolOffset.w);
@@ -978,7 +978,7 @@ index 69401af..c93ec8e 100644
  
      /* An offset commanded right behind a tool change (the automatic
         activation of a built-in M6 or M61, or a G43/G49 in the same block)
-@@ -3058,11 +3076,13 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
+@@ -3067,11 +3085,13 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset)
          auto *load = static_cast<EMC_TOOL_LOAD *>(last);
          load->apply_offset = true;
          load->offset = set_offset_msg->offset;
@@ -992,7 +992,7 @@ index 69401af..c93ec8e 100644
          with_change = true;
      }
  
-@@ -3090,6 +3110,16 @@ void CANON_RESYNC_TOOL_OFFSET()
+@@ -3099,6 +3119,16 @@ void CANON_RESYNC_TOOL_OFFSET()
      canon.toolOffset.u = FROM_EXT_AX(AXIS_U, applied.u);
      canon.toolOffset.v = FROM_EXT_AX(AXIS_V, applied.v);
      canon.toolOffset.w = FROM_EXT_AX(AXIS_W, applied.w);
@@ -1009,7 +1009,7 @@ index 69401af..c93ec8e 100644
  }
  
  /* CHANGE_TOOL results from M6 */
-@@ -3557,6 +3587,21 @@ double GET_EXTERNAL_TOOL_LENGTH_WOFFSET()
+@@ -3566,6 +3596,21 @@ double GET_EXTERNAL_TOOL_LENGTH_WOFFSET()
      return TO_PROG_AX(AXIS_W, canon.toolOffset.w);
  }
  
@@ -1031,7 +1031,7 @@ index 69401af..c93ec8e 100644
  /*
    INIT_CANON()
    Initialize canonical local variables to defaults
-@@ -3603,6 +3648,7 @@ void INIT_CANON()
+@@ -3612,6 +3657,7 @@ void INIT_CANON()
      canon.linearFeedRate = 0.0;
      canon.angularFeedRate = 0.0;
      ZERO_EMC_POSE(canon.toolOffset);

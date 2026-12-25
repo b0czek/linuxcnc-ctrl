@@ -69,6 +69,61 @@ elif case == 'step':
     settle(.3)
     held_at(1, True)
 
+elif case == 'toolchange':
+    # G96 stays modal while its spindle is released. Offset changes, such as
+    # the one M6 applies, must leave that spindle alone.
+    acquire('spindle.0')
+    c.mode(linuxcnc.MODE_MDI); done()
+    c.mdi('G96 D2000 S100 M3 $0'); done()
+    c.mdi('M5'); done()
+    c.mdi('M55 $0')
+    wait(lambda: not hal.get_value('spindle.0.availability-request'), 'M55 release')
+    pin('spindle.0.availability-ack', 0); done()
+    c.mdi('T1 M6'); done()
+    wait(lambda: s.tool_in_spindle == 1, 'tool change with a released spindle')
+    for offset in ('G55', 'G92 X1', 'G43 H1'):
+        c.mdi(offset); done()
+    settle()
+    assert not errors, errors
+    assert not hal.get_value('spindle.0.on')
+
+    # Commands that address the released spindle are still refused.
+    for command in ('M3 $0', 'S200 $0'):
+        c.mdi(command)
+        assert c.wait_complete(8) == linuxcnc.RCS_ERROR, command + ' accepted'
+        wait(lambda: any('unavailable spindle' in text for _, text in errors),
+             command + ' error')
+        errors.clear()
+        c.abort(); done()
+
+    # G96 applies again once the spindle is back: 100 m/min at radius 1 mm
+    # is above the D limit of 2000 rpm.
+    acquire('spindle.0')
+    c.mode(linuxcnc.MODE_MDI); done()
+    c.mdi('G0 X1'); done()
+    c.mdi('M3 $0'); done()
+    wait(lambda: hal.get_value('spindle.0.on')
+         and abs(hal.get_value('spindle.0.speed-out') - 2000) < 1e-6,
+         'G96 speed after reacquisition')
+
+elif case == 'stopall':
+    assert not s.spindle[0]['available'], 'spindle 0 not released'
+    c.mode(linuxcnc.MODE_MDI); done()
+    for stop in ('M5', 'abort'):
+        c.mdi('M3 $1 S500'); done()
+        wait(lambda: hal.get_value('spindle.1.on'), 'spindle 1 start')
+        if stop == 'abort':
+            c.abort()
+        else:
+            c.mdi(stop)
+        done()
+        wait(lambda: not hal.get_value('spindle.1.on')
+             and hal.get_value('spindle.1.speed-out') == 0, stop + ' of spindle 1')
+        settle()
+        assert not errors, (stop, errors)
+        assert not hal.get_value('spindle.0.on')
+        assert not hal.get_value('spindle.0.brake'), 'brake of a released spindle driven'
+
 else:
     raise AssertionError(case)
 print(f'availability M-code regression {case} ok')
