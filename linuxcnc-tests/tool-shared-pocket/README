@@ -2,3 +2,7 @@ A tool update that gives a tool the pocket number of another tool: without a
 random changer the pocket number is only a label, so both tools keep it and
 the table saves; a random changer holds one tool per pocket and refuses it,
 leaving the table as it was.
+
+A tool update to pocket 0: without a random changer it means the tool has no
+pocket, the table saves and the tool can still be changed to; a random
+changer refuses it, since its pocket 0 is the spindle.

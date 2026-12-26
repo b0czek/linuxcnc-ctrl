@@ -25,12 +25,15 @@ tests/tooldb tests, which need a db program, are skipped.
 Without a random changer a pocket number is only a label, so several tools
 may share one; only a random changer refuses an update that moves a tool
 into a pocket another tool holds, as the table check does.
+
+Pocket 0 likewise means "no pocket" without a random changer, so an update
+may set it; a random changer refuses it, since its pocket 0 is the spindle.
 ---
  src/emc/nml_intf/emc.cc                       |  33 ++
  src/emc/nml_intf/emc.hh                       |   5 +
  src/emc/nml_intf/emc_nml.hh                   |  44 ++
  src/emc/task/emctaskmain.cc                   |  72 +++-
- src/emc/task/taskclass.cc                     | 378 +++++++++++++++--
+ src/emc/task/taskclass.cc                     | 383 +++++++++++++++--
  src/emc/task/taskclass.hh                     |   7 +-
  src/emc/tooldata/tooldata.hh                  |  21 +
  src/emc/tooldata/tooldata_common.cc           | 386 ++++++++++++++----
@@ -39,7 +42,7 @@ into a pocket another tool holds, as the table check does.
  .../reload-tool/non-random/test-ui.py         |  14 +
  .../toolchanger/reload-tool/random/test-ui.py |   3 +-
  tests/tooldb/db-g10-offset/skip               |   3 +
- 13 files changed, 950 insertions(+), 134 deletions(-)
+ 13 files changed, 955 insertions(+), 134 deletions(-)
  create mode 100644 tests/tooldb/db-g10-offset/skip
 
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
@@ -321,7 +324,7 @@ index d7e8387..c5a76f5 100644
  		} else {
  		    emcStatus->task.execState = emcTaskCheckPostconditions(emcTaskCommand.get());
 diff --git a/src/emc/task/taskclass.cc b/src/emc/task/taskclass.cc
-index 1d72ad6..53f9833 100644
+index 1d72ad6..84b7552 100644
 --- a/src/emc/task/taskclass.cc
 +++ b/src/emc/task/taskclass.cc
 @@ -17,6 +17,7 @@
@@ -518,7 +521,7 @@ index 1d72ad6..53f9833 100644
      reload_tool_number(emcioStatus.tool.toolInSpindle);
      return 0;
  }
-@@ -642,16 +728,252 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset,
+@@ -642,16 +728,257 @@ int Task::emcToolSetOffset(int idx, int toolno, const EmcPose& offset,
          emcOperatorError("tool %d: offsets not stored, tool table unchanged", toolno);
          return -1;
      }
@@ -666,8 +669,13 @@ index 1d72ad6..53f9833 100644
 +
 +    int destination = idx;
 +    if (update.fields & EMC_TOOL_UPDATE_POCKET) {
-+        if (update.pocket <= 0 || update.pocket >= CANON_POCKETS_MAX) {
++        if (update.pocket < 0 || update.pocket >= CANON_POCKETS_MAX) {
 +            return refuse_tool_update(update.toolno, "pocket number out of range");
++        }
++        // pocket 0 is the spindle of a random changer; without one it means
++        // the tool has no pocket
++        if (random_toolchanger && update.pocket == 0) {
++            return refuse_tool_update(update.toolno, "pocket 0 is the spindle");
 +        }
 +        const bool active = update.toolno == emcioStatus.tool.toolInSpindle ||
 +                            idx == 0 || idx == emcioStatus.tool.pocketPrepped ||

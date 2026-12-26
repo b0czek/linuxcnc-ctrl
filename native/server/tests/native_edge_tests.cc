@@ -858,6 +858,12 @@ void command_validation_test() {
   command.tool.diameter = 5.0;
   assert(validate_nml_command(command, &configuration));
   command.tool.pocket_no = 0;
+  assert(validate_nml_command(command, &configuration));
+  command.tool.pocket_no = 1000;
+  assert(validate_nml_command(command, &configuration));
+  command.tool.pocket_no = -1;
+  assert(!validate_nml_command(command, &configuration));
+  command.tool.pocket_no = 1001;
   assert(!validate_nml_command(command, &configuration));
   command.tool.pocket_no = 42;
   command.tool.diameter = -1.0;
