@@ -43,7 +43,8 @@ void NmlCommandCompletionTracker::channel_failed() {
     failed.swap(pending_);
   }
   for (auto& pending : failed)
-    pending.failed("LinuxCNC NML status channel is unavailable");
+    pending.failed("LinuxCNC NML status channel is unavailable",
+                   CommandFailure::OutcomeUnknown);
 }
 
 void NmlCommandCompletionTracker::error_read(std::int32_t command_serial,
@@ -174,19 +175,23 @@ void NmlCommandCompletionTracker::finish(const Ready& ready) {
       ready.pending.completed();
       break;
     case Resolution::Rejected:
-      ready.pending.failed(ready.reason.empty() ? kRejectedMessage
-                                                : ready.reason);
+      ready.pending.failed(
+          ready.reason.empty() ? kRejectedMessage : ready.reason,
+          CommandFailure::Refused);
       break;
     case Resolution::Cancelled:
       ready.pending.failed(
           "LinuxCNC dropped the command before it ran: an abort, E-stop or "
-          "machine off came first");
+          "machine off came first",
+          CommandFailure::Refused);
       break;
     case Resolution::TimedOut:
-      ready.pending.failed("timed out waiting for LinuxCNC command completion");
+      ready.pending.failed("timed out waiting for LinuxCNC command completion",
+                           CommandFailure::OutcomeUnknown);
       break;
     case Resolution::Unavailable:
-      ready.pending.failed("LinuxCNC NML status channel is unavailable");
+      ready.pending.failed("LinuxCNC NML status channel is unavailable",
+                           CommandFailure::OutcomeUnknown);
       break;
     case Resolution::Pending:
       break;

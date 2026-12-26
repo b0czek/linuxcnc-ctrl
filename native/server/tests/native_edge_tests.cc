@@ -227,7 +227,7 @@ void command_priority_and_reserved_capacity_test() {
 void deferred_command_completion_test() {
   CommandCoordinator coordinator(1);
   std::function<void()> complete;
-  std::function<void(std::string)> fail;
+  std::function<void(std::string, CommandFailure)> fail;
   auto ticket =
       submitted(coordinator.submit_with_context([&](CommandContext& context) {
         complete = context.mark_completed;
@@ -246,7 +246,7 @@ void deferred_command_completion_test() {
   complete();
   assert(ticket.wait_for(std::chrono::seconds(1), &result));
   assert(result.state == CommandState::Completed);
-  fail("late failure");
+  fail("late failure", CommandFailure::Refused);
   assert(ticket.wait().state == CommandState::Completed);
   coordinator.shutdown();
 }
@@ -735,6 +735,8 @@ void queued_command_timeout_releases_hold_test() {
   require(timed_out.state == CommandState::Failed, "a timeout is a failure");
   require(timed_out.error.find("timed out") != std::string::npos,
           "the error reports the timeout");
+  require(timed_out.failure == CommandFailure::OutcomeUnknown,
+          "a command that timed out may still have run");
   require(commands.log.wait_for(11), "a timeout releases the hold");
   commands.tracker.observe(task_status(11, detail::kNmlRcsStatusDone));
   (void)finished(next, "the next command resolves");

@@ -47,6 +47,15 @@ enum class CommandSubmitStatus {
   Stopped,
 };
 
+enum class CommandFailure {
+  // The command did not take effect as asked: it was refused, dropped or
+  // never written.
+  Refused,
+  // The command was written, but its result can no longer be learned. It may
+  // have run.
+  OutcomeUnknown,
+};
+
 struct CommandResult {
   // Internal sequence assigned when work enters the daemon coordinator.
   std::uint64_t sequence = 0;
@@ -55,6 +64,8 @@ struct CommandResult {
   std::uint64_t accepted_sequence = 0;
   CommandState state = CommandState::Queued;
   std::string error;
+  // Meaningful only when state is Failed.
+  CommandFailure failure = CommandFailure::Refused;
 };
 
 struct CommandContext {
@@ -67,7 +78,7 @@ struct CommandContext {
   // status multiplexer later resolves the ticket through these callbacks.
   std::function<void()> defer_completion;
   std::function<void()> mark_completed;
-  std::function<void(std::string)> mark_failed;
+  std::function<void(std::string, CommandFailure)> mark_failed;
   // Stops later normal-priority commands from starting until the returned
   // callable runs or the limit passes, whichever is first. The callable may run
   // on any thread, more than once, and after a newer hold replaced this one.
@@ -172,7 +183,8 @@ class CommandCoordinator {
   void release_hold(std::uint64_t generation);
   static void transition(const std::shared_ptr<CommandTicket::State>& state,
                          CommandState result, std::string error = {},
-                         std::uint64_t accepted_sequence = 0);
+                         std::uint64_t accepted_sequence = 0,
+                         CommandFailure failure = CommandFailure::Refused);
 
   const std::size_t capacity_;
   const std::size_t safety_capacity_;

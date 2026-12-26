@@ -584,6 +584,10 @@ message ExecuteCommandRequest {
   }
 }
 
+// A response with an error means LinuxCNC refused or dropped the command. When
+// the command was written but its result cannot be learned (LinuxCNC's status
+// is lost, or completion times out), the call fails with UNKNOWN instead: the
+// command may have run.
 message ExecuteCommandResponse {
   // LinuxCNC's serial for the written command, shared by all clients of the
   // instance. Errors LinuxCNC raised while handling this command carry the
