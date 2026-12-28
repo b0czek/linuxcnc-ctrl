@@ -1,0 +1,2 @@
+#!/bin/sh
+test "$(grep -c '^reduced speed ok$' "$1")" = 2
