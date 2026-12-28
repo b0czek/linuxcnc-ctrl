@@ -514,3 +514,29 @@ without measuring again; touch it off again where finish accuracy matters.
 
 Tests: `interp/pocket-offsets`, `pocket-offsets-task`,
 `pocket-offsets-refused`.
+
+### 0035 — Reduced speed limits and program inhibit
+
+For setting up a machine: lower speeds, and no program start.
+
+- `motion.reduced-speed` requests the reduced limits and
+  `motion.reduced-speed-active` reports them. They switch, on and off, only
+  while no axis or joint moves and no spindle is on or being oriented; until
+  then the request waits. A paused program counts as at rest.
+- `motion.reduced-speed-linear` and `motion.reduced-speed-angular` (machine
+  units per second) cap every axis, joint and G-code move: jogs, wheel jogs,
+  power feed (0020), MDI. `spindle.N.reduced-speed-limit` (RPM) caps the
+  spindle in either direction, also below its configured minimum. The values
+  are read when the limits switch on. 0, the default, allows no motion, so a
+  machine that requests the limits sets all of them. Lower configured limits
+  still apply.
+- A position-synchronized move (G33, G76, rigid tapping) follows the spindle,
+  so only the spindle limit slows it.
+- `motion.program-inhibit` makes task refuse Run, Resume and Step with an
+  operator error, whichever client sends them. A running program continues, a
+  step can still be armed in it (0011), and MDI and jogs are not affected.
+
+These are functional limits. They do not replace a safety function of the
+drives or the safety circuit.
+
+Tests: `reduced-speed`.

@@ -1,0 +1,8 @@
+Reduced speed limits and the program inhibit of motion.
+
+Checks, on real motion with two linear axes and a rotary one, that the limits
+switch only while the axes and the spindle are at rest, cap joint and axis
+jogs, power feed, G-code moves and the spindle, by axis type, and give the
+configured speeds back. Also checks that the inhibit refuses Run, Resume and
+Step but leaves a running program, a step armed in it, and MDI alone. Runs
+with the trapezoidal and the S-curve planner.

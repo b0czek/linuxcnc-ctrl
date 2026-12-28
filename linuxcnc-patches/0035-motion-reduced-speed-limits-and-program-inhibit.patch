@@ -1,0 +1,524 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Mon, 28 Dec 2026 12:06:09 +0100
+Subject: [PATCH] motion: reduced speed limits and program inhibit
+
+A machine being set up needs lower speeds than in production, and no
+program start. HAL could only approximate that outside motion: an axis or
+spindle command cut down after the planner gives following errors and
+wrong feedback.
+
+motion.reduced-speed requests reduced limits, and
+motion.reduced-speed-active reports them. motion.reduced-speed-linear and
+motion.reduced-speed-angular, in units per second, cap every axis, joint
+and G-code move; spindle.N.reduced-speed-limit, in RPM, caps the spindle
+in either direction, also below its configured minimum. The limits switch
+only while no axis or joint moves and no spindle is on, so a speed never
+changes during a move; a request waits until then. A paused program counts
+as at rest. The values are read when the limits switch on, and 0, the
+default, allows no motion. Lower configured limits still apply, and
+configured limits changed meanwhile hold for afterwards.
+
+The planner keeps sizing arcs and blends with the configured limits, so a
+program queued before the switch stays valid, and the following error
+limit keeps its configured slope. Moves synchronized to the spindle
+position follow the spindle.
+
+motion.program-inhibit makes task refuse Run, Resume and Step with an
+operator error. A running program continues, a step can still be armed in
+it, and MDI and jogs are not affected.
+
+These are functional limits, not safety functions.
+---
+ docs/src/man/man9/motion.9.adoc | 22 +++++++++
+ src/emc/motion/axis.c           | 32 +++++++++++--
+ src/emc/motion/axis.h           |  3 ++
+ src/emc/motion/command.c        |  7 ++-
+ src/emc/motion/control.c        | 85 ++++++++++++++++++++++++++++++++-
+ src/emc/motion/mot_priv.h       |  8 ++++
+ src/emc/motion/motion.c         |  7 +++
+ src/emc/motion/motion.h         |  5 +-
+ src/emc/nml_intf/emc.hh         |  2 +
+ src/emc/task/emctaskmain.cc     | 11 +++++
+ src/emc/task/taskintf.cc        |  6 +++
+ src/emc/tp/tp.c                 |  3 ++
+ src/emc/tp/tp_types.h           |  1 +
+ 13 files changed, 182 insertions(+), 10 deletions(-)
+
+diff --git a/docs/src/man/man9/motion.9.adoc b/docs/src/man/man9/motion.9.adoc
+index 82fe047..17b9278 100644
+--- a/docs/src/man/man9/motion.9.adoc
++++ b/docs/src/man/man9/motion.9.adoc
+@@ -161,6 +161,24 @@ Motion resumes when this pin goes FALSE.
+ 
+ Note: feed-inhibit applies to G-code commands -- not jogs.
+ 
++*motion.program-inhibit* IN BIT::
++  While TRUE, starting, resuming and stepping a program are refused. A
++  program that is already running continues, and MDI and jogs are not affected.
++*motion.reduced-speed* IN BIT::
++  Requests the reduced speed limits below, or with FALSE the configured ones.
++  The limits change only while no axis or joint moves and no spindle is on or
++  being oriented; a paused program counts as not moving. Until then the
++  request waits.
++*motion.reduced-speed-active* OUT BIT::
++  TRUE while the reduced speed limits apply. This is a functional limit, not a
++  safety function.
++*motion.reduced-speed-linear* IN FLOAT, *motion.reduced-speed-angular* IN FLOAT::
++  Largest speed of each linear and each rotary axis or joint, and of G-code
++  moves, in machine units per second. Read when the reduced limits switch on;
++  0, the default, allows no motion. Lower configured limits still apply. A move
++  of linear and rotary axes together is limited by its linear speed. Spindle
++  position-synchronized moves (G33, G76, rigid tapping) follow the spindle.
++
+ *motion.feed-upm* OUT FLOAT::
+   Current feed rate in G-code program units per minute for
+   motion.motion-type feed(2) and arc(3). Value is the G-code program F
+@@ -537,6 +555,10 @@ Example: loadrt motmod ... **unlock_joints_mask=**0x38 creates unlock pins for j
+   that arm.
+ **spindle.**_M_**.inhibit** IN BIT::
+   When TRUE, the spindle speed is set and held to 0.
++**spindle.**_M_**.reduced-speed-limit** IN FLOAT::
++  Largest spindle speed in RPM, in either direction, while
++  motion.reduced-speed-active is TRUE. Read when the limits switch on; 0, the
++  default, keeps the spindle from turning.
+ **spindle.**_M_**.is-oriented** IN BIT::
+   Acknowledge pin for spindle-orient. Completes orient cycle.
+   If spindle-orient was true when spindle-is-oriented was asserted,
+diff --git a/src/emc/motion/axis.c b/src/emc/motion/axis.c
+index 4fec432..3b24a68 100644
+--- a/src/emc/motion/axis.c
++++ b/src/emc/motion/axis.c
+@@ -12,7 +12,8 @@ typedef struct {
+     double teleop_vel_cmd;          /* commanded axis velocity */
+     double max_pos_limit;           /* upper soft limit on axis pos */
+     double min_pos_limit;           /* lower soft limit on axis pos */
+-    double vel_limit;               /* upper limit of axis speed */
++    double vel_limit;               /* upper limit of axis speed in effect */
++    double config_vel_limit;        /* as configured */
+     double acc_limit;               /* upper limit of axis accel */
+     double jerk_limit;	/* upper limit of axis jerk */
+     simple_tp_t teleop_tp;          /* planner for teleop mode motion */
+@@ -22,7 +23,8 @@ typedef struct {
+     int wheel_ajog_active;          /* non-zero during a wheel jog */
+     int locking_joint;              /* locking_joint number, -1 ==> notused */
+ 
+-    double ext_offset_vel_limit;    /* upper limit of axis speed for ext offset */
++    double ext_offset_vel_limit;    /* upper limit of axis speed for ext offset in effect */
++    double config_ext_offset_vel_limit; /* as configured */
+     double ext_offset_acc_limit;    /* upper limit of axis accel for ext offset */
+     rtapi_sint old_eoffset_counts;
+     simple_tp_t ext_offset_tp;      /* planner for external coordinate offsets*/
+@@ -204,7 +206,7 @@ void axis_set_min_pos_limit(int axis_num, double minLimit)
+ 
+ void axis_set_vel_limit(int axis_num, double vel)
+ {
+-    axis_array[axis_num].vel_limit = vel;
++    axis_array[axis_num].config_vel_limit = vel;
+ }
+ 
+ void axis_set_acc_limit(int axis_num, double acc)
+@@ -219,7 +221,7 @@ void axis_set_jerk_limit(int axis_num, double jerk)
+ 
+ void axis_set_ext_offset_vel_limit(int axis_num, double vel)
+ {
+-    axis_array[axis_num].ext_offset_vel_limit = vel;
++    axis_array[axis_num].config_ext_offset_vel_limit = vel;
+ }
+ 
+ void axis_set_ext_offset_acc_limit(int axis_num, double acc)
+@@ -243,9 +245,29 @@ double axis_get_max_pos_limit(int axis_num)
+     return axis_array[axis_num].max_pos_limit;
+ }
+ 
++/* The configured limit: the planner sizes its arcs and blends with it. */
+ double axis_get_vel_limit(int axis_num)
+ {
+-    return axis_array[axis_num].vel_limit;
++    return axis_array[axis_num].config_vel_limit;
++}
++
++void axis_cap_vel_limits(double linear, double angular)
++{
++    for (int n = 0; n < EMCMOT_MAX_AXIS; n++) {
++        emcmot_axis_t *axis = &axis_array[n];
++        double cap = (n >= 3 && n <= 5) ? angular : linear;
++        axis->vel_limit = fmin(axis->config_vel_limit, cap);
++        axis->ext_offset_vel_limit =
++            fmin(axis->config_ext_offset_vel_limit, cap);
++    }
++}
++
++bool axis_teleop_is_moving(void)
++{
++    for (int n = 0; n < EMCMOT_MAX_AXIS; n++) {
++        if (axis_array[n].teleop_tp.active) return 1;
++    }
++    return 0;
+ }
+ 
+ double axis_get_acc_limit(int axis_num)
+diff --git a/src/emc/motion/axis.h b/src/emc/motion/axis.h
+index b1dda52..9df33fd 100644
+--- a/src/emc/motion/axis.h
++++ b/src/emc/motion/axis.h
+@@ -42,6 +42,9 @@ void axis_set_locking_joint(int axis_num, int joint);
+ double axis_get_min_pos_limit(int axis_num);
+ double axis_get_max_pos_limit(int axis_num);
+ double axis_get_vel_limit(int axis_num);
++/* Cap every axis below its configured speed; angular is for A, B and C. */
++void axis_cap_vel_limits(double linear, double angular);
++bool axis_teleop_is_moving(void);
+ double axis_get_acc_limit(int axis_num);
+ int axis_get_locking_joint(int axis_num);
+ double axis_get_compound_velocity(void);
+diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
+index 6c22eed..7f77094 100644
+--- a/src/emc/motion/command.c
++++ b/src/emc/motion/command.c
+@@ -1430,7 +1430,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* set the absolute max velocity for all subsequent moves */
+ 	    /* can do it at any time */
+ 	    emcmotConfig->limitVel = emcmotCommand->vel;
+-	    tpSetVlimit(&emcmotInternal->coord_tp, emcmotConfig->limitVel);
++	    apply_speed_limits();
+ 	    break;
+ 
+ 	case EMCMOT_SET_JOINT_VEL_LIMIT:
+@@ -1443,7 +1443,9 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    if (joint == 0) {
+ 		break;
+ 	    }
+-	    joint->vel_limit = emcmotCommand->vel;
++	    joint->type = emcmotCommand->joint_type;
++	    joint->config_vel_limit = emcmotCommand->vel;
++	    apply_speed_limits();
+ 	    break;
+ 
+ 	case EMCMOT_SET_JOINT_ACC_LIMIT:
+@@ -2575,6 +2577,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+             }
+             axis_set_vel_limit(emcmotCommand->axis, emcmotCommand->vel);
+             axis_set_ext_offset_vel_limit(emcmotCommand->axis, emcmotCommand->ext_offset_vel);
++            apply_speed_limits();
+             break;
+ 
+         case EMCMOT_SET_AXIS_ACC_LIMIT:
+diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
+index f872c91..3edc9fb 100644
+--- a/src/emc/motion/control.c
++++ b/src/emc/motion/control.c
+@@ -138,6 +138,9 @@ static void check_for_faults(void);
+ */
+ static void set_operating_mode(void);
+ 
++/* Switches the reduced speed limits on and off while the machine is at rest. */
++static void update_reduced_speed(void);
++
+ /* 'handle_jjogwheels()' reads jogwheels, decides if they should be
+    enabled, and if so, changes the free mode planner's target position
+    when the jogwheel(s) turn.
+@@ -261,6 +264,7 @@ void emcmotController(void *arg, long period)
+     process_probe_inputs();
+     check_for_faults();
+     set_operating_mode();
++    update_reduced_speed();
+     if (!hal_get_bool(emcmot_hal_data->jog_inhibit)) {
+         handle_jjogwheels();
+     }
+@@ -322,6 +326,73 @@ static bool joint_jog_is_active(void) {
+     return 0;
+ }
+ 
++/* The limits in effect are latched when they are switched on. */
++static struct {
++    bool active;
++    double linear, angular;
++    double spindle[EMCMOT_MAX_SPINDLES];
++} reduced;
++
++void apply_speed_limits(void)
++{
++    double linear = reduced.active ? reduced.linear : 1e99;
++    double angular = reduced.active ? reduced.angular : 1e99;
++
++    for (int n = 0; n < EMCMOT_MAX_JOINTS; n++) {
++        joints[n].vel_limit = fmin(joints[n].config_vel_limit,
++                                   joints[n].type ? angular : linear);
++    }
++    axis_cap_vel_limits(linear, angular);
++    tpSetVlimit(&emcmotInternal->coord_tp, fmin(emcmotConfig->limitVel, linear));
++    emcmotInternal->coord_tp.vLimitRotary = angular;
++}
++
++/* No axis or joint moves and no spindle is commanded on. A held program
++   counts as at rest once its hold has stopped the axes. */
++static bool machine_at_rest(void)
++{
++    for (int n = 0; n < emcmotConfig->numSpindles; n++) {
++        if (emcmotStatus->spindle_status[n].state ||
++            hal_get_bool(emcmot_hal_data->spindle[n].spindle_orient)) return 0;
++    }
++    if (!GET_MOTION_ENABLE_FLAG()) return 1;
++    if (get_homing_is_active() || joint_jog_is_active() ||
++        axis_jog_is_active()) return 0;
++    if (GET_MOTION_COORD_FLAG()) {
++        return tpIsDone(&emcmotInternal->coord_tp) ||
++            (emcmotStatus->paused && emcmotStatus->stopped);
++    }
++    if (GET_MOTION_TELEOP_FLAG()) return !axis_teleop_is_moving();
++    for (int n = 0; n < ALL_JOINTS; n++) {
++        if (GET_JOINT_ACTIVE_FLAG(&joints[n]) && joints[n].free_tp.active) return 0;
++    }
++    return 1;
++}
++
++/* A limit pin that is negative or not a number allows no motion. */
++static double reduced_limit(hal_real_t pin)
++{
++    double limit = hal_get_real(pin);
++    return limit > 0.0 ? limit : 0.0;
++}
++
++static void update_reduced_speed(void)
++{
++    bool requested = hal_get_bool(emcmot_hal_data->reduced_speed);
++    if (requested != reduced.active && machine_at_rest()) {
++        reduced.active = requested;
++        reduced.linear = reduced_limit(emcmot_hal_data->reduced_speed_linear);
++        reduced.angular = reduced_limit(emcmot_hal_data->reduced_speed_angular);
++        for (int n = 0; n < emcmotConfig->numSpindles; n++) {
++            reduced.spindle[n] =
++                reduced_limit(emcmot_hal_data->spindle[n].reduced_speed_limit);
++        }
++        apply_speed_limits();
++    }
++    hal_set_bool(emcmot_hal_data->reduced_speed_active, reduced.active);
++    emcmotStatus->program_inhibit = hal_get_bool(emcmot_hal_data->program_inhibit);
++}
++
+ static void handle_kinematicsSwitch(void) {
+     int joint_num;
+     int hal_switchkins_type = 0;
+@@ -600,9 +671,10 @@ static void process_inputs(void)
+ 	}
+ 
+ 	/* calculate following error limit */
+-	if (joint->vel_limit > 0.0) {
++	if (joint->config_vel_limit > 0.0) {
+ 	    joint->ferror_limit =
+-		joint->max_ferror * fabs(joint->vel_cmd) / joint->vel_limit;
++		joint->max_ferror * fabs(joint->vel_cmd) /
++		joint->config_vel_limit;
+ 	} else {
+ 	    joint->ferror_limit = 0;
+ 	}
+@@ -1898,6 +1970,10 @@ static void get_pos_cmds(long period)
+                    joint->free_tp.max_vel = vel_lim;
+             } else {
+                 /* except if homing, when we set free_tp max vel in do_homing */
++                /* a joint jog brings its own speed, checked by task only
++                   against the configured limit */
++                if (reduced.active && joint->free_tp.max_vel > joint->vel_limit)
++                    joint->free_tp.max_vel = joint->vel_limit;
+             }
+             /* set acc limit in free TP */
+             /* execute free TP */
+@@ -2597,6 +2673,11 @@ static void output_to_hal(void)
+             }
+         }
+ 
++	if (reduced.active) {
++	    /* also below the spindle's configured minimum */
++	    double cap = reduced.spindle[spindle_num];
++	    speed = fmax(-cap, fmin(speed, cap));
++	}
+ 	if (!spindle_available) speed = 0.0;
+ 	if (!spindle_available) {
+ 	    hal_set_bool(emcmot_hal_data->spindle[spindle_num].spindle_orient, 0);
+diff --git a/src/emc/motion/mot_priv.h b/src/emc/motion/mot_priv.h
+index 374c34c..00f9740 100644
+--- a/src/emc/motion/mot_priv.h
++++ b/src/emc/motion/mot_priv.h
+@@ -58,6 +58,7 @@ typedef struct {
+     hal_real_t spindle_speed_in;  /* spindle speed measured */
+     hal_bool_t spindle_index_enable; /* spindle inde I/O pin */
+     hal_bool_t spindle_inhibit;
++    hal_real_t reduced_speed_limit; /* RPI: rpm allowed at reduced speed */
+     hal_real_t spindle_revs;
+     hal_bool_t spindle_is_atspeed;
+     hal_bool_t spindle_amp_fault;
+@@ -143,6 +144,11 @@ typedef struct {
+     hal_bool_t feed_hold;	/* RPI: set TRUE to stop motion maskable with g53 P1*/
+     hal_bool_t feed_inhibit;	/* RPI: set TRUE to stop motion (non maskable)*/
+     hal_bool_t homing_inhibit;	/* RPI: set TRUE to inhibit homing*/
++    hal_bool_t program_inhibit;	/* RPI: set TRUE to refuse starting a program */
++    hal_bool_t reduced_speed;	/* RPI: request the reduced speed limits */
++    hal_bool_t reduced_speed_active; /* RPI: the reduced speed limits apply */
++    hal_real_t reduced_speed_linear; /* RPI: linear limit, units/s */
++    hal_real_t reduced_speed_angular; /* RPI: angular limit, units/s */
+     hal_bool_t jog_inhibit;	/* RPI: set TRUE to inhibit jogging*/
+     hal_bool_t jog_stop;	/* RPI: set TRUE to stop jogging following accel values*/
+     hal_bool_t jog_stop_immediate;	/* RPI: set TRUE to stop jogging immediately*/
+@@ -389,5 +395,7 @@ int availability_transition_busy(void);
+ #define EMCMOT_HELD_POSITION_TOLERANCE 1e-9
+ int axis_unavailable_joint(int axis_num);
+ int power_jog_permitted(int spindle);
++/* Recompute every speed limit in effect: as configured, or reduced. */
++void apply_speed_limits(void);
+ 
+ #endif /* MOT_PRIV_H */
+diff --git a/src/emc/motion/motion.c b/src/emc/motion/motion.c
+index 43efa8c..3be11a9 100644
+--- a/src/emc/motion/motion.c
++++ b/src/emc/motion/motion.c
+@@ -533,6 +533,11 @@ static int init_hal_io(void)
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->feed_hold), 0, "motion.feed-hold"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->feed_inhibit), 0, "motion.feed-inhibit"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->homing_inhibit), 0, "motion.homing-inhibit"));
++    CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->program_inhibit), 0, "motion.program-inhibit"));
++    CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->reduced_speed), 0, "motion.reduced-speed"));
++    CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_OUT, &(emcmot_hal_data->reduced_speed_active), 0, "motion.reduced-speed-active"));
++    CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_IN, &(emcmot_hal_data->reduced_speed_linear), 0.0, "motion.reduced-speed-linear"));
++    CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_IN, &(emcmot_hal_data->reduced_speed_angular), 0.0, "motion.reduced-speed-angular"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->jog_inhibit), 0, "motion.jog-inhibit"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->jog_stop), 0, "motion.jog-stop"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->jog_stop_immediate), 0, "motion.jog-stop-immediate"));
+@@ -731,6 +736,7 @@ static int export_spindle(int num, spindle_hal_t * addr){
+     CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_OUT, &(addr->spindle_speed_out_rps_abs), 0.0, "spindle.%d.speed-out-rps-abs", num));
+     CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_OUT, &(addr->spindle_speed_cmd_rps), 0.0, "spindle.%d.speed-cmd-rps", num));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(addr->spindle_inhibit), 0, "spindle.%d.inhibit", num));
++    CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_IN, &(addr->reduced_speed_limit), 0.0, "spindle.%d.reduced-speed-limit", num));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(addr->spindle_amp_fault), 0, "spindle.%d.amp-fault-in", num));
+ 
+     // spindle orient pins
+@@ -965,6 +971,7 @@ static int init_comm_buffers(void)
+ 	joint->max_pos_limit = 1.0;
+ 	joint->min_pos_limit = -1.0;
+ 	joint->vel_limit = 1.0;
++	joint->config_vel_limit = 1.0;
+ 	joint->acc_limit = 1.0;
+     joint->jerk_limit = 1.0;
+ 	joint->min_ferror = 0.01;
+diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
+index 820cbd4..665e574 100644
+--- a/src/emc/motion/motion.h
++++ b/src/emc/motion/motion.h
+@@ -239,6 +239,7 @@ extern "C" {
+ 	int termCond;		/* termination condition */
+ 	double tolerance;	/* tolerance for path deviation in CONTINUOUS mode */
+ 	int joint;		/* which joint index to use for below */
++	int joint_type;		/* 0 = linear, 1 = rotary, with SET_JOINT_VEL_LIMIT */
+ 	int axis;		/* which axis index to use for below */
+ 	int spindle; 	/* which spindle to use */
+         int power_x_direction, power_z_direction;
+@@ -511,7 +512,8 @@ Suggestion: Split this in to an Error and a Status flag register..
+ 	double min_pos_limit;	/* lower soft limit on joint pos */
+ 	double max_jog_limit;	/* jog limits change when not homed */
+ 	double min_jog_limit;
+-	double vel_limit;	/* upper limit of joint speed */
++	double vel_limit;	/* upper limit of joint speed in effect */
++	double config_vel_limit; /* as configured, without reduced speed */
+ 	double acc_limit;	/* upper limit of joint accel */
+ 	double jerk_limit;	/* upper limit of joint jerk */
+ 	double min_ferror;	/* zero speed following error limit */
+@@ -716,6 +718,7 @@ Suggestion: Split this in to an Error and a Status flag register..
+ 	int queueFull;		/* Flag to indicate the tc queue is full */
+ 	int paused;		/* Flag to signal motion paused */
+ 	int stopped;		/* a hold (Pause or Stop) has come to rest */
++	int program_inhibit;	/* motion.program-inhibit: task refuses to start */
+ 	int overrideLimitMask;	/* non-zero means one or more limits ignored */
+ 				/* 1 << (joint-num*2) = ignore neg limit */
+ 				/* 2 << (joint-num*2) = ignore pos limit */
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index 3cb52fc..2fe6e5a 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -458,6 +458,8 @@ extern int emcMotionSetDout(unsigned char index, unsigned char start,
+ 			    unsigned char end, unsigned char now);
+ 
+ extern int emcMotionUpdate(EMC_MOTION_STAT * stat);
++/* motion.program-inhibit: a program may not be started or continued. */
++extern bool emcMotionProgramInhibited();
+ 
+ extern int emcAbortCleanup(EMC_ABORT reason,const char *message = "");
+ 
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index 46c0a40..b824e5e 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -1572,6 +1572,17 @@ static int emcTaskPlan(void)
+         return retval;
+     }
+ 
++    // Arming a step while the program runs starts nothing.
++    bool step_starts = emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE ||
++        emcStatus->task.interpState == EMC_TASK_INTERP::IDLE ||
++        emcStatus->task.interpState == EMC_TASK_INTERP::PAUSED;
++    if ((type == EMC_TASK_PLAN_RUN_TYPE || type == EMC_TASK_PLAN_RESUME_TYPE ||
++         (type == EMC_TASK_PLAN_STEP_TYPE && step_starts)) &&
++            emcMotionProgramInhibited()) {
++        emcOperatorError(_("The machine inhibits starting a program"));
++        return -1;
++    }
++
+     if (emcStatus->task.stopState != EMC_TASK_STOP_STATE::IDLE &&
+             (type == EMC_TASK_PLAN_RUN_TYPE ||
+              type == EMC_TASK_PLAN_RESUME_TYPE ||
+diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
+index 4e04b26..3b1242b 100644
+--- a/src/emc/task/taskintf.cc
++++ b/src/emc/task/taskintf.cc
+@@ -387,6 +387,7 @@ int emcJointSetMaxVelocity(int joint, double vel)
+ 
+     emcmotCommand.command = EMCMOT_SET_JOINT_VEL_LIMIT;
+     emcmotCommand.joint = joint;
++    emcmotCommand.joint_type = JointConfig[joint].Type == EMC_ANGULAR;
+     emcmotCommand.vel = vel;
+     
+     int retval = usrmotWriteEmcmotCommand(&emcmotCommand);
+@@ -2301,6 +2302,11 @@ int emcSpindleSetAvailability(int spindle, int available)
+     return usrmotWriteEmcmotCommand(&emcmotCommand);
+ }
+ 
++bool emcMotionProgramInhibited()
++{
++    return emcmotStatus.program_inhibit;
++}
++
+ int emcMotionUpdate(EMC_MOTION_STAT * stat)
+ {
+     int r1, r2, r3, r4;
+diff --git a/src/emc/tp/tp.c b/src/emc/tp/tp.c
+index 2e00513..ad7a913 100644
+--- a/src/emc/tp/tp.c
++++ b/src/emc/tp/tp.c
+@@ -379,6 +379,8 @@ STATIC inline double tpGetMaxTargetVel(TP_STRUCT const * const tp, TC_STRUCT con
+      */
+     if (tc->vlimit_scale > 0.0 && tc->synchronized != TC_SYNC_POSITION) {
+         v_max_target = fmin(v_max_target, tp->vLimit * tc->vlimit_scale);
++    } else if (tc->vlimit_scale <= 0.0) {
++        v_max_target = fmin(v_max_target, tp->vLimitRotary);
+     }
+ 
+     return v_max_target;
+@@ -554,6 +556,7 @@ int tpInit(TP_STRUCT * const tp)
+     tp->cycleTime = 0.0;
+     //Velocity limits
+     tp->vLimit = 0.0;
++    tp->vLimitRotary = 1e99;
+     tp->ini_maxvel = 0.0;
+     tp->ini_maxjerk = 0.0;
+     //Accelerations
+diff --git a/src/emc/tp/tp_types.h b/src/emc/tp/tp_types.h
+index cd9a282..be311ef 100644
+--- a/src/emc/tp/tp_types.h
++++ b/src/emc/tp/tp_types.h
+@@ -126,6 +126,7 @@ typedef struct {
+                                    constraints (INI file) for
+                                    subsequent moves */
+     double vLimit;		/* absolute upper limit on all vels */
++    double vLimitRotary;	/* the same for moves vLimit does not apply to */
+ 
+     double aMax;        /* max accel (unused) */
+     double ini_maxjerk;

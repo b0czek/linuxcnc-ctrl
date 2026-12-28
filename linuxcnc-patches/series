@@ -28,3 +28,4 @@
 0029-interp-tp-spindle-start-angle-D-word-for-G33-and-G76.patch
 0030-motion-export-spindle-position-and-index-reference.patch
 0034-interp-pocket-offsets-for-fixed-pocket-tool-changers.patch
+0035-motion-reduced-speed-limits-and-program-inhibit.patch
