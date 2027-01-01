@@ -537,7 +537,7 @@ message ExecuteCommandRequest {
     RunProgram run_program = 8;
     EmptyCommand pause_program = 9;
     EmptyCommand resume_program = 10;
-    EmptyCommand step_program = 11;
+    StepProgram step_program = 11;
     EmptyCommand reverse_program = 12;
     EmptyCommand forward_program = 13;
     EmptyCommand stop_program = 14;
@@ -603,6 +603,10 @@ message SetTaskState { TaskState state = 1; }
 message ProgramOpen { ProgramHandle entry = 1; }
 
 message RunProgram { int32 start_line = 1; }
+
+// Starts an idle program from start_line, stopped before its first step, or
+// runs the next step of one that has started, which ignores start_line.
+message StepProgram { int32 start_line = 1; }
 
 message SetBool { bool enable = 1; }
 

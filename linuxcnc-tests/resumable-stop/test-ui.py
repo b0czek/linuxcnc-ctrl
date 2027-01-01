@@ -2816,6 +2816,63 @@ def run_g76_angle_single_step_test():
     check_thread_phases(sampler, 3, 180.0, "G76 D180 Single Step")
 
 
+def check_steps(*positions):
+    """Steps through the lines that move to these X positions."""
+    for target in positions:
+        start = s.position[0]
+        low, high = sorted((start, target))
+        travel = []
+        c.auto(linuxcnc.AUTO_STEP)
+        wait_for(
+            lambda: travel.append(s.position[0])
+            or math.isclose(s.position[0], target, abs_tol=0.01)
+            and abs(s.current_vel) < 0.001,
+            "Single Step did not stop at X%g" % target,
+        )
+        if min(travel) < low - 0.01 or max(travel) > high + 0.01:
+            fail("Single Step to X%g moved through X%g..X%g"
+                 % (target, min(travel), max(travel)))
+        time.sleep(0.3)
+        s.poll()
+        if not math.isclose(s.position[0], target, abs_tol=0.01):
+            fail("Single Step went on past X%g" % target)
+
+
+def run_step_from_line_test():
+    open_auto_program("start-line.ngc")
+    c.auto(linuxcnc.AUTO_STEP, 4)
+    wait_for(
+        lambda: s.interp_state == linuxcnc.INTERP_PAUSED and s.task_paused,
+        "Single Step from a line did not prime the program",
+    )
+    time.sleep(0.3)
+    s.poll()
+    if not math.isclose(s.position[0], 0.0, abs_tol=0.001):
+        fail("Single Step from a line moved before the next Step")
+    check_steps(10.0, 15.0)
+    c.auto(linuxcnc.AUTO_RESUME)
+    wait_for_program_complete(15.0)
+
+
+def run_start_line_one_test():
+    for command in (linuxcnc.AUTO_RUN, linuxcnc.AUTO_STEP):
+        open_auto_program("start-line.ngc")
+        c.auto(command, 1)
+        if command == linuxcnc.AUTO_STEP:
+            wait_for(lambda: s.interp_state == linuxcnc.INTERP_PAUSED,
+                     "Single Step from line 1 did not prime the program")
+            c.auto(linuxcnc.AUTO_RESUME)
+        wait_for(lambda: s.position[0] > 20.0, "the first move did not run")
+        speed = hal.get_value("spindle.0.speed-out")
+        if not math.isclose(speed, 300.0, abs_tol=0.01):
+            fail("line 1 did not start the spindle: %g rpm" % speed)
+        wait_for_program_complete(15.0)
+        c.mode(linuxcnc.MODE_MDI)
+        wait_complete("did not enter MDI")
+        c.mdi("G0 X0")
+        wait_complete("did not return to X0")
+
+
 def run_pause_after_program_end_read_test():
     # A short program is read to its end (M2 and the closing %) while its
     # motion still runs. Pause and Resume there must not read the file again:
@@ -2844,6 +2901,8 @@ SCENARIOS = {
     "idle-rejected": run_idle_program_stop_rejected_test,
     "ordinary": run_ordinary_stop_resume_test,
     "single-step": run_stop_single_step_test,
+    "step-from-line": run_step_from_line_test,
+    "start-line-one": run_start_line_one_test,
     "inflight-single-step": run_inflight_single_step_test,
     "rapid-no-atspeed": run_rapid_resume_without_at_speed_test,
     "paused-resume": lambda: run_stop_while_program_paused_test(False),

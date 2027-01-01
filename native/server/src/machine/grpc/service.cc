@@ -391,6 +391,7 @@ class MachineServiceImpl final : public MachineService::CallbackService,
         break;
       case ExecuteCommandRequest::kStepProgram:
         command.kind = NmlCommandKind::Step;
+        command.integer = request->step_program().start_line();
         break;
       case ExecuteCommandRequest::kReverseProgram:
         command.kind = NmlCommandKind::Reverse;
