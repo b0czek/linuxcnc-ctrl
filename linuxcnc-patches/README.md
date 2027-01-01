@@ -514,3 +514,16 @@ without measuring again; touch it off again where finish accuracy matters.
 
 Tests: `interp/pocket-offsets`, `pocket-offsets-task`,
 `pocket-offsets-refused`.
+
+### 0038 — Single Step from a start line
+
+Starting an idle program with Single Step takes a start line, like Run:
+Python `c.auto(linuxcnc.AUTO_STEP, line)`, NML `EMC_TASK_PLAN_STEP::line`,
+gRPC `step_program.start_line`. The program is then paused before that line
+and each further Step runs one line. Without a line it starts from the
+beginning; a program that has started ignores the line.
+
+Start line 1 is the start of the program for Run and Step. It used to drop
+what line 1 itself queues, such as its M3.
+
+Tests: `resumable-stop/general` (`step-from-line`, `start-line-one`).

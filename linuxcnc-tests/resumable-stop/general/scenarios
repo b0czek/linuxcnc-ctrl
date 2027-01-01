@@ -35,3 +35,5 @@ manual-spindle-reverse-stopping
 pause-dwell
 pause-step-empty-queue
 pause-after-program-end-read
+step-from-line
+start-line-one

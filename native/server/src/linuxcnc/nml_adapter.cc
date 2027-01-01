@@ -637,9 +637,12 @@ CommandSubmission NmlAdapter::submit(
             case NmlCommandKind::Resume:
               message = std::make_unique<EMC_TASK_PLAN_RESUME>();
               break;
-            case NmlCommandKind::Step:
-              message = std::make_unique<EMC_TASK_PLAN_STEP>();
+            case NmlCommandKind::Step: {
+              auto value = std::make_unique<EMC_TASK_PLAN_STEP>();
+              value->line = command.integer;
+              message = std::move(value);
               break;
+            }
             case NmlCommandKind::Reverse:
               message = std::make_unique<EMC_TASK_PLAN_REVERSE>();
               break;

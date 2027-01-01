@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Fri, 1 Jan 2027 22:25:04 +0100
+Subject: [PATCH] task: start a program from a line with Single Step
+
+AUTO_STEP on an idle program always started it from the first line, so a
+program could not be stepped from the line an operator chose. The Step
+command now carries a start line like Run's. A program that has started
+ignores it, and without one Step starts from the beginning as before.
+
+Start line 1 is now the start of the program for Run and Step, as the
+message documents. It used to throw away what line 1 itself queues: a
+program with M3 on its first line moved with the spindle stopped.
+---
+ docs/src/config/python-interface.adoc         | 1 +
+ src/emc/nml_intf/emc.cc                       | 1 +
+ src/emc/nml_intf/emc_nml.hh                   | 6 +++++-
+ src/emc/task/emctaskmain.cc                   | 9 +++++----
+ src/emc/usr_intf/axis/extensions/emcmodule.cc | 7 ++++++-
+ 5 files changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
+index a9a64e6..c83bbf8 100644
+--- a/docs/src/config/python-interface.adoc
++++ b/docs/src/config/python-interface.adoc
+@@ -628,6 +628,7 @@ c.abort()
+ 
+ c.auto(linuxcnc.AUTO_RUN, program_start_line)
+ c.auto(linuxcnc.AUTO_STEP)
++c.auto(linuxcnc.AUTO_STEP, program_start_line) # from idle
+ c.auto(linuxcnc.AUTO_PAUSE)
+ c.auto(linuxcnc.AUTO_RESUME)
+ 
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index 40a4da9..e82956b 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -1786,6 +1786,7 @@ void EMC_SET_DEBUG::update(CMS * cms)
+ void EMC_TASK_PLAN_STEP::update(CMS * cms)
+ {
+     EMC_TASK_CMD_MSG::update(cms);
++    cms->update(line);
+ }
+ 
+ /*
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index bbbdf07..e5e63bf 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -1410,13 +1410,17 @@ class EMC_TASK_PLAN_FORWARD:public EMC_TASK_CMD_MSG {
+ class EMC_TASK_PLAN_STEP:public EMC_TASK_CMD_MSG {
+   public:
+     EMC_TASK_PLAN_STEP()
+-      : EMC_TASK_CMD_MSG(EMC_TASK_PLAN_STEP_TYPE, sizeof(EMC_TASK_PLAN_STEP))
++      : EMC_TASK_CMD_MSG(EMC_TASK_PLAN_STEP_TYPE, sizeof(EMC_TASK_PLAN_STEP)),
++        line(0)
+     {};
+ 
+     // For internal NML/CMS use only.
+     // Sub-class update() calls base-class update()
+     // cppcheck-suppress duplInheritedMember
+     void update(CMS * cms);
++
++    int line;			// line to start an idle program from, as in
++    // EMC_TASK_PLAN_RUN; ignored by a program that has started
+ };
+ 
+ class EMC_TASK_PLAN_RESUME:public EMC_TASK_CMD_MSG {
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index 46c0a40..e768690 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -1951,9 +1951,8 @@ static int emcTaskPlan(void)
+ 
+ 		case EMC_TASK_PLAN_STEP_TYPE:
+ 		    // handles case where first action is to step the program
+-		    taskPlanRunCmd.line = 0;	// run from start
+-		    /*! \todo FIXME-- can have GUI set this; send a run instead of a
+-		       step */
++		    taskPlanRunCmd.line =
++			static_cast<EMC_TASK_PLAN_STEP *>(emcCommand)->line;
+ 		    retval = emcTaskIssueCommand(&taskPlanRunCmd);
+ 		    if(retval != 0) break;
+ 		    emcTrajPause();
+@@ -3464,7 +3463,9 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	    emcTaskPlanOpen(emcStatus->task.file);
+ 	}
+ 	run_msg = reinterpret_cast<EMC_TASK_PLAN_RUN *>(cmd);
+-	programStartLine = run_msg->line;
++	// Line 1 is the start: nothing precedes it to skip, and skipping to it
++	// would throw away what the line itself queues.
++	programStartLine = run_msg->line == 1 ? 0 : run_msg->line;
+ 	emcStatus->task.interpState = EMC_TASK_INTERP::READING;
+ 	emcStatus->task.task_paused = 0;
+ 	retval = 0;
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index 6d04e64..aebf441 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -2237,8 +2237,13 @@ static PyObject *emcauto(pyCommandChannel *s, PyObject *o) {
+     EMC_TASK_PLAN_RESUME resume;
+     EMC_TASK_PLAN_STEP step;
+ 
+-    if(PyArg_ParseTuple(o, "ii", &fn, &run.line) && fn == LOCAL_AUTO_RUN) {
++    int line = 0;
++    if(PyArg_ParseTuple(o, "ii", &fn, &line) && fn == LOCAL_AUTO_RUN) {
++        run.line = line;
+         emcSendCommand(s, run);
++    } else if(!PyErr_Occurred() && fn == LOCAL_AUTO_STEP) {
++        step.line = line;
++        emcSendCommand(s, step);
+     } else {
+         PyErr_Clear();
+         if(!PyArg_ParseTuple(o, "i", &fn)) return NULL;
