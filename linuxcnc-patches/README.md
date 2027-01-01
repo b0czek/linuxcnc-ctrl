@@ -534,7 +534,7 @@ off. A program that only sets modes therefore no longer leaves them set.
 - A spindle still on when the program is over (an interpreter error, or a
   file that ends without M2 or M30) keeps the program's S and G96/G97;
   another speed would change how fast it turns. The other modes are restored.
-- Every G95 feed (`G1`, `G2`, `G3`, `G38.n`) carries the spindle and the feed
+- Every G95 feed (`G1`, `G2`, `G3`) carries the spindle and the feed
   per revolution it follows, and motion applies them before it takes the move.
   So no G95 feed runs unsynchronized after a restore, an abort, E-stop,
   machine off or G33, all of which make motion forget the synchronization.
