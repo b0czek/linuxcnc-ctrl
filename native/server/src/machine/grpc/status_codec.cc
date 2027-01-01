@@ -130,6 +130,7 @@ void fill_status(const NmlStatusSnapshot& source, LinuxCNCStat* target) {
   trajectory->set_id(source_traj.id);
   trajectory->set_paused(source_traj.paused);
   trajectory->set_single_stepping(source_traj.single_stepping);
+  trajectory->set_powering_up(source_traj.powering_up);
   trajectory->set_feed_rate_override(source_traj.feed_rate_override);
   trajectory->set_rapid_rate_override(source_traj.rapid_rate_override);
   fill_pose(source_traj.position, trajectory->mutable_position());
@@ -338,6 +339,7 @@ bool copy_trajectory_delta(const TrajectoryStat& previous,
   COPY_TRAJ_SCALAR(id)
   COPY_TRAJ_SCALAR(paused)
   COPY_TRAJ_SCALAR(single_stepping)
+  COPY_TRAJ_SCALAR(powering_up)
   COPY_TRAJ_SCALAR(feed_rate_override)
   COPY_TRAJ_SCALAR(rapid_rate_override)
   COPY_TRAJ_SCALAR(acceleration)

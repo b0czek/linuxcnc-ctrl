@@ -1,0 +1,5 @@
+Turning the machine on with drives that need time: motion.drives-ready,
+motion.power-up-time and motion.power-up-timeout. Covers what is refused
+meanwhile (jogs, jog wheels, homing), the amplifiers staying enabled, both
+ways of becoming ready, and every way it ends without turning on: timeout,
+Machine Off, E-stop and a failed spindle acquisition.

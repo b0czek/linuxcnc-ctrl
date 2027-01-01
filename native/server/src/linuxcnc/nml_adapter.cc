@@ -444,6 +444,7 @@ NmlStatusPoll NmlAdapter::poll_status(NmlStatusSnapshot* snapshot) {
   traj.id = source_traj.id;
   traj.paused = source_traj.paused;
   traj.single_stepping = source_traj.single_stepping;
+  traj.powering_up = source_traj.powering_up;
   traj.feed_rate_override = source_traj.scale;
   traj.rapid_rate_override = source_traj.rapid_scale;
   traj.position = from_emc_pose(source_traj.position);

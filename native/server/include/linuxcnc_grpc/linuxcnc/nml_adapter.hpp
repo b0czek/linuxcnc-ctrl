@@ -213,6 +213,7 @@ struct NmlTrajectoryStatus {
   std::int32_t id = 0;
   bool paused = false;
   bool single_stepping = false;
+  bool powering_up = false;
   double feed_rate_override = 0.0;
   double rapid_rate_override = 0.0;
   NmlPose position;
