@@ -500,12 +500,14 @@ def refused_feed(line):
     check(list(status.position), place, "place after " + line)
 
 
-def synchronized_feed(line, distance):
-    begin = hal.get_value("spindle.0.revs")
+def synchronized_feed(line, distance, spindle=0):
+    begin = hal.get_value("integ.%d.out" % spindle)
     mdi(line)
-    turned = hal.get_value("spindle.0.revs") - begin
-    check(turned >= distance / 0.5, True,
-          "%s in %.2f revolutions" % (line, turned))
+    turned = hal.get_value("integ.%d.out" % spindle) - begin
+    needed = distance / 0.5
+    # a little more to start, stop and see it finish
+    check(needed <= turned < needed + 3, True,
+          "%s in %.2f revolutions, not %.2f" % (line, turned, needed))
 
 
 def released_spindle():
@@ -537,6 +539,130 @@ def released_spindle():
         synchronized_feed("G1 X14", 2)
         check(texts_of_errors(), [], "errors with the spindle back")
         mdi("M5")
+
+
+def held_feed(line):
+    """A G95 feed while its spindle stands: it waits and does not creep."""
+    status.poll()
+    place = list(status.position)
+    command.mdi(line)
+    time.sleep(0.4)
+    status.poll()
+    moved = max(abs(a - b) for a, b in zip(status.position, place))
+    check(moved < 0.001, True, "%s with the spindle off moved %f" %
+          (line, moved))
+    command.abort()
+    settle()
+    status.poll()
+    return status.position[0]
+
+
+def g95_follows_its_own_spindle():
+    """G96 and G97 lines name another spindle than G95 does."""
+    for lines, other, own in (
+            (("G95 $0 F0.5", "G97 S600", "G97 $1 S300"), 1, 0),
+            (("G95 $1 F0.5", "G97 $1 S600", "G97 S300"), 0, 1)):
+        for program in ("G94 F600\nG1 X11\nM2\n",
+                        "G94 F60\nG1 X15\nM2\n"):
+            before = prepare("G21 G90 G8", *lines)
+            start(program)
+            if "F60\n" in program:
+                moving()
+                command.abort()
+            settle()
+            check_modes(before)
+            mdi("M3 $%d S300" % other, "G0 X10")
+            held_feed("G1 X13")
+            mdi("G0 X10", "M3 $%d S600" % own)
+            synchronized_feed("G1 X13", 3, own)
+            mdi("M5 $-1")
+
+
+def g95_survives_what_stops_motion():
+    """An abort, E-stop or machine off clears motion's synchronization."""
+    def off():
+        command.state(linuxcnc.STATE_OFF)
+        wait(lambda: status.task_state != linuxcnc.STATE_ON, "machine off")
+
+    def estop():
+        hal.set_p("iocontrol.0.emc-enable-in", "0")
+        wait(lambda: status.task_state == linuxcnc.STATE_ESTOP, "E-stop")
+        hal.set_p("iocontrol.0.emc-enable-in", "1")
+        command.state(linuxcnc.STATE_ESTOP_RESET)
+
+    def abort_feed():
+        mdi("M3")
+        command.mdi("G1 X40")
+        moving()
+        command.abort()
+
+    for stop in (off, estop, abort_feed):
+        before = prepare("G21 G90 G8", "G95 F0.5", "G97 S600")
+        start("G1 X10\nM2\n")
+        settle()
+        stop()
+        settle()
+        command.state(linuxcnc.STATE_ON)
+        settle()
+        check_modes(before)
+        mdi("M5")
+        place = held_feed("G1 X30")
+        held_feed("G2 X30 Y10 I%f J0" % ((30 - place) / 2))
+        mdi("G0 X10", "M3")
+        synchronized_feed("G1 X13", 3)
+        mdi("M5")
+
+
+def g95_after_threading():
+    """G33 and G76 have the spindle to themselves; G95 goes on after them."""
+    prepare("G21 G18 G90 G8", "G95 F0.5", "G97 S600", "G0 X10 Z0")
+    mdi("M3")
+    for thread in ("G33 Z-4 K2", "G76 P1 Z-4 I-1 J0.3 K0.6 R1"):
+        mdi("G0 X10 Z0", thread)
+        synchronized_feed("G1 Z-7", 7 + status.position[2])
+    mdi("M5")
+
+
+def many_aborts():
+    """Aborts in quick succession while the axes still slow down."""
+    hal.set_p("ini.x.max_acceleration", "200")
+    hal.set_p("ini.0.max_acceleration", "200")
+    time.sleep(0.1)
+    before = prepare("G21 G90 G8", "G57", "G95 F0.5", "G97 S600")
+    start("G54 G94 F12000\nG1 X290\nM2\n")
+    moving(100)
+    for _ in range(15):
+        command.abort()
+        time.sleep(0.03)
+    settle()
+    check_modes(before)
+    held_feed("G91 G1 X-3")
+    mdi("G90")
+    hal.set_p("ini.x.max_acceleration", "5000")
+    hal.set_p("ini.0.max_acceleration", "5000")
+    time.sleep(0.1)
+
+
+def many_aborts_while_releasing():
+    """Aborts while M55 waits for the spindle's answer."""
+    mdi("M54 $0")
+    before = prepare("G21 G90 G8", "G57", "G95 F0.5", "G97 S600")
+    texts_of_errors()
+    hal.set_p("or2.0.in1", "1")
+    start("G54 G94 F600\nG1 X11\nM55 $0\nG1 X12\nM2\n")
+    wait(lambda: not hal.get_value("spindle.0.availability-request"),
+         "release asked for")
+    for _ in range(15):
+        command.abort()
+        time.sleep(0.03)
+    hal.set_p("or2.0.in1", "0")
+    settle()
+    time.sleep(0.3)
+    check(len(texts_of_errors()) <= 1, True, "no flood of errors")
+    check_modes(before)
+    mdi("M54 $0", "G0 X10", "M3")
+    synchronized_feed("G1 X13", 3)
+    mdi("M5")
 
 
 def estop_with_released_spindle():
@@ -666,7 +792,11 @@ GROUP_SCENARIOS = {
         hook_has_the_last_word, abort_in_sub_and_remap, single_step,
         pause_and_resume, run_from_line, g92],
     "remap": [restore_runs_no_remap],
-    "released": [released_spindle, estop_with_released_spindle],
+    "released": [released_spindle, many_aborts_while_releasing,
+                 estop_with_released_spindle],
+    "feed-per-rev": [
+        g95_follows_its_own_spindle, g95_survives_what_stops_motion,
+        g95_after_threading, many_aborts],
 }
 for function in GROUP_SCENARIOS[os.environ["RESTORE_MODES_GROUP"]]:
     scenario(function)

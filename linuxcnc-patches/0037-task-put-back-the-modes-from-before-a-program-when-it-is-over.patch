@@ -30,14 +30,18 @@ On a normal end the modes are restored once everything the program queued is
 done. On an abort they are restored after the queue is cleared and before
 ON_ABORT_COMMAND, which has the last word. Restoring queues commands for
 motion and status; a second abort may discard them, so they are queued again
-until they have been issued, a limited number of times. A refused command is
-never queued again. This replaces emcTaskStateRestore().
+until they have been issued. A refused command is never queued again. This
+replaces emcTaskStateRestore().
 
-A program can release the spindle (M55) that the restored G95 follows. Motion
-refuses to synchronize to it, so task keeps the synchronization and asks for
-it at the next G95 feed: synchronized if the spindle is back, refused
-otherwise, and never run as G94. Rapid moves go on working. The same goes for
-a G95 that motion refused, and for its return after a rapid move.
+Motion forgets the G95 synchronization on an abort, E-stop, machine off and
+after G33, and nothing set it again until the next F word or rapid move, so
+that a G95 feed ran unsynchronized, even with the spindle off. Every G95 feed
+move now carries the spindle and the feed per revolution it follows, and
+motion applies them, if they differ, before it takes the move. Restoring G95
+therefore sends nothing motion could refuse: if the program has released the
+spindle (M55), rapid moves go on working and G95 feeds are refused until the
+spindle is back. The spindle G95 follows is saved on its own, as G96 and G97
+lines may name another one.
 
 Run from a line sends the coordinate system, path control and feed mode when
 it reaches the start line. The skipped lines' commands are thrown away, so a
@@ -51,22 +55,26 @@ program after an abort. tests/motion-logger/mountaindew starts from a
 line and expects the modes sent there.
 ---
  docs/src/gcode/m-code.adoc                    |  20 ++
- src/emc/nml_intf/canon.hh                     |  18 +-
- src/emc/nml_intf/emc.cc                       |   1 +
- src/emc/nml_intf/emc_nml.hh                   |   6 +-
+ src/emc/motion/command.c                      |  15 ++
+ src/emc/motion/motion.h                       |   3 +
+ src/emc/nml_intf/canon.hh                     |  17 +-
+ src/emc/nml_intf/emc.cc                       |   6 +
+ src/emc/nml_intf/emc.hh                       |  16 +-
+ src/emc/nml_intf/emc_nml.hh                   |   3 +
  src/emc/rs274ngc/interp_base.hh               |   5 +
- src/emc/rs274ngc/interp_convert.cc            | 184 +++++++++++++++++-
- src/emc/rs274ngc/interp_internal.hh           |  25 +++
+ src/emc/rs274ngc/interp_convert.cc            | 188 +++++++++++++++++-
+ src/emc/rs274ngc/interp_internal.hh           |  28 +++
  src/emc/rs274ngc/rs274ngc_interp.hh           |   2 +
  src/emc/rs274ngc/rs274ngc_pre.cc              |  16 +-
- src/emc/task/emccanon.cc                      |  61 +++++-
- src/emc/task/emctask.cc                       | 121 +++++++++++-
- src/emc/task/emctaskmain.cc                   |  86 +++++++-
+ src/emc/task/emccanon.cc                      |  82 +++++++-
+ src/emc/task/emctask.cc                       | 104 +++++++++-
+ src/emc/task/emctaskmain.cc                   |  36 +++-
  src/emc/task/task.hh                          |   5 +-
+ src/emc/task/taskintf.cc                      |  18 +-
  .../mountaindew/expected.motion-logger        |   2 +
  tests/statbuffer-g5x-abort/README             |   6 +-
  tests/statbuffer-g5x-abort/test-ui.py         |  25 +--
- 16 files changed, 538 insertions(+), 45 deletions(-)
+ 20 files changed, 543 insertions(+), 54 deletions(-)
 
 diff --git a/docs/src/gcode/m-code.adoc b/docs/src/gcode/m-code.adoc
 index 757bf92..4f4c7ef 100644
@@ -99,8 +107,48 @@ index 757bf92..4f4c7ef 100644
  [NOTE]
  Lines of code after M2/M30 will not be executed. Pressing `Cycle Start`
  will start the program at the beginning of the file.
+diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
+index 6c22eed..e3aaf47 100644
+--- a/src/emc/motion/command.c
++++ b/src/emc/motion/command.c
+@@ -661,6 +661,21 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+             default: break;
+             }
+         }
++        /* A G95 feed brings its synchronization along: an abort or a disable
++           may have cleared the planner's. Only a change is set, so that
++           consecutive feeds leave the planner alone. */
++        if ((emcmotCommand->command == EMCMOT_SET_LINE ||
++             emcmotCommand->command == EMCMOT_SET_CIRCLE ||
++             emcmotCommand->command == EMCMOT_PROBE) &&
++            emcmotCommand->feed_sync != 0.0) {
++            TP_STRUCT *tp = &emcmotInternal->coord_tp;
++            if (tp->synchronized != TC_SYNC_VELOCITY ||
++                tp->spindle.spindle_num != emcmotCommand->feed_sync_spindle ||
++                tp->uu_per_rev != emcmotCommand->feed_sync) {
++                tpSetSpindleSync(tp, emcmotCommand->feed_sync_spindle,
++                                 emcmotCommand->feed_sync, 1, 0.0);
++            }
++        }
+         /* tcSetupState inherits the planner's modal spindle dependency. */
+         switch (emcmotCommand->command) {
+         case EMCMOT_SET_LINE:
+diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
+index 820cbd4..066aff9 100644
+--- a/src/emc/motion/motion.h
++++ b/src/emc/motion/motion.h
+@@ -228,6 +228,9 @@ extern "C" {
+         int motion_type;        /* this move is because of traverse, feed, arc, or toolchange */
+         double spindlesync;     /* user units per spindle revolution, 0 = no sync */
+         double angular_offset_degrees; /* spindle angle offset for threading start (D word) */
++        double feed_sync;       /* moves: user units per revolution a G95 feed
++                                   follows, 0 = any other move */
++        int feed_sync_spindle;  /* moves: the spindle it follows */
+ 	double acc;		/* max acceleration */
+ 	double jerk;			/* jerk for traj */
+     double ini_maxjerk;
 diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
-index 45022c1..e711eb1 100644
+index 45022c1..a6b5ba9 100644
 --- a/src/emc/nml_intf/canon.hh
 +++ b/src/emc/nml_intf/canon.hh
 @@ -151,7 +151,8 @@ typedef struct {
@@ -121,63 +169,124 @@ index 45022c1..e711eb1 100644
      double xy_rotation;
      int rotary_unlock_for_traverse; // jointnumber or -1
  
-@@ -268,6 +270,20 @@ extern void CANON_RESYNC_TOOL_OFFSET();
+@@ -268,6 +270,19 @@ extern void CANON_RESYNC_TOOL_OFFSET();
     tool offset, which USE_TOOL_LENGTH_OFFSET sets at read-ahead time, goes
     back to the offset motion was actually given. */
  
 +extern void CANON_HOLD_SPINDLES(bool hold, unsigned running);
 +/* Called from emctask around restoring the modes from before a program.
 +   While held, SET_SPINDLE_SPEED records the speed and sends motion nothing,
-+   so that no spindle starts or changes speed, and a G95 that the spindle is
-+   not available for waits for the next feed. running has a bit set for each
-+   spindle that is on. */
++   so that no spindle starts or changes speed, and a restored G95 asks motion
++   for nothing: its feeds bring their synchronization along. running has a bit
++   set for each spindle that is on. */
 +
 +extern void CANON_RESEND_MODES();
 +/* Called from emctask when a program is over: queues the coordinate system,
-+   path control mode and feed synchronization canon holds. An abort discards
-+   queued commands, so motion and status may not have been given them. The
-+   synchronization comes last: motion can refuse it, and that discards what
-+   follows. */
++   path control mode canon holds, and ends a synchronization of the program.
++   An abort discards queued commands, so motion and status may not have been
++   given them. */
 +
  extern void USE_LENGTH_UNITS(CANON_UNITS u);
  
  /* Use the specified units for length. Conceptually, the units must
 diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
-index 40a4da9..7c7b5e1 100644
+index 40a4da9..f634260 100644
 --- a/src/emc/nml_intf/emc.cc
 +++ b/src/emc/nml_intf/emc.cc
-@@ -1224,6 +1224,7 @@ void EMC_TRAJ_SET_SPINDLESYNC::update(CMS * cms)
-     cms->update(feed_per_revolution);
-     cms->update(velocity_mode);
-     cms->update(angular_offset_degrees);
-+    cms->update(modal);
+@@ -1176,6 +1176,8 @@ void EMC_TRAJ_LINEAR_MOVE::update(CMS * cms)
+     cms->update(indexer_jnum);
+     cms->update(g76_pass_id);
+     cms->update(g76_pass_clearance);
++    cms->update(feed_sync.spindle);
++    cms->update(feed_sync.per_revolution);
  }
  
  /*
+@@ -1200,6 +1202,8 @@ void EMC_TRAJ_CIRCULAR_MOVE::update(CMS * cms)
+     cms->update(acc);
+     cms->update(vlimit_scale);
+     cms->update(feed_mode);
++    cms->update(feed_sync.spindle);
++    cms->update(feed_sync.per_revolution);
+ }
+ 
+ /*
+@@ -2220,6 +2224,8 @@ void EMC_TRAJ_PROBE::update(CMS * cms)
+     cms->update(acc);
+     cms->update(vlimit_scale);
+     cms->update(probe_type);
++    cms->update(feed_sync.spindle);
++    cms->update(feed_sync.per_revolution);
+ }
+ 
+ /*
+diff --git a/src/emc/nml_intf/emc.hh b/src/emc/nml_intf/emc.hh
+index 3cb52fc..1d01045 100644
+--- a/src/emc/nml_intf/emc.hh
++++ b/src/emc/nml_intf/emc.hh
+@@ -420,13 +420,22 @@ extern int emcTrajForward();
+ extern int emcTrajStep();
+ extern int emcTrajResume();
+ extern int emcTrajDelay(double delay);
++// What a G95 feed follows. Each such move carries it, as an abort or a disable
++// makes motion forget it. per_revolution is 0 for any other move.
++struct FEED_SYNC {
++    int spindle = 0;
++    double per_revolution = 0.0;
++};
++
+ extern int emcTrajLinearMove(const EmcPose& end, int type, double vel,
+                              double ini_maxvel, double acc, double ini_maxjerk,
+                              double vlimit_scale, int indexer_jnum,
+-                             int g76_pass_id, int g76_pass_clearance);
++                             int g76_pass_id, int g76_pass_clearance,
++			const FEED_SYNC &feed_sync);
+ extern int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center, const PM_CARTESIAN&
+         normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
+-        double vlimit_scale);
++        double vlimit_scale,
++			const FEED_SYNC &feed_sync);
+ extern int emcTrajSetTermCond(int cond, double tolerance);
+ extern int emcTrajSetSpindleSync(int spindle, double feed_per_revolution, bool wait_for_index, double angular_offset_degrees = 0.0);
+ extern int emcTrajSetOffset(const EmcPose& tool_offset);
+@@ -434,7 +443,8 @@ extern int emcTrajSetHome(const EmcPose& home);
+ extern int emcTrajClearProbeTrippedFlag();
+ extern int emcTrajProbe(const EmcPose& pos, int type, double vel,
+                         double ini_maxvel, double acc, double ini_maxjerk,
+-                        double vlimit_scale, unsigned char probe_type);
++                        double vlimit_scale, unsigned char probe_type,
++			const FEED_SYNC &feed_sync);
+ extern int emcTrajRigidTap(const EmcPose& pos, double vel, double ini_maxvel, double acc, double ini_maxjerk, double scale);
+ 
+ extern int emcTrajUpdate(EMC_TRAJ_STAT * stat);
 diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
-index bbbdf07..3048cc9 100644
+index bbbdf07..6ec3397 100644
 --- a/src/emc/nml_intf/emc_nml.hh
 +++ b/src/emc/nml_intf/emc_nml.hh
-@@ -859,7 +859,8 @@ class EMC_TRAJ_SET_SPINDLESYNC:public EMC_TRAJ_CMD_MSG {
-         spindle(0),
-         feed_per_revolution(0.0),
-         velocity_mode(false),
--        angular_offset_degrees(0.0)
-+        angular_offset_degrees(0.0),
-+        modal(false)
-     {};
- 
-     // Sub-class update() calls base-class update()
-@@ -870,6 +871,9 @@ class EMC_TRAJ_SET_SPINDLESYNC:public EMC_TRAJ_CMD_MSG {
-     double feed_per_revolution;
-     bool velocity_mode;
-     double angular_offset_degrees; // spindle angle offset for threading start (D word, degrees)
-+    // G95 coming back in effect rather than being programmed: if the spindle
-+    // is not available, the next G95 feed asks for it instead
-+    bool modal;
+@@ -791,6 +791,7 @@ class EMC_TRAJ_LINEAR_MOVE:public EMC_TRAJ_CMD_MSG {
+     int indexer_jnum;
+     int g76_pass_id;
+     int g76_pass_clearance;
++    FEED_SYNC feed_sync;
  };
  
- class EMC_TRAJ_SET_OFFSET:public EMC_TRAJ_CMD_MSG {
+ class EMC_TRAJ_CIRCULAR_MOVE:public EMC_TRAJ_CMD_MSG {
+@@ -823,6 +824,7 @@ class EMC_TRAJ_CIRCULAR_MOVE:public EMC_TRAJ_CMD_MSG {
+     double vel, ini_maxvel, acc, ini_maxjerk;
+     double vlimit_scale;        // see emcmot_command_t
+     int feed_mode;
++    FEED_SYNC feed_sync;
+ };
+ 
+ class EMC_TRAJ_SET_TERM_COND:public EMC_TRAJ_CMD_MSG {
+@@ -987,6 +989,7 @@ class EMC_TRAJ_PROBE:public EMC_TRAJ_CMD_MSG {
+     double vel, ini_maxvel, acc, ini_maxjerk;
+     double vlimit_scale;        // see emcmot_command_t
+     unsigned char probe_type;
++    FEED_SYNC feed_sync;
+ };
+ 
+ class EMC_TRAJ_RIGID_TAP:public EMC_TRAJ_CMD_MSG {
 diff --git a/src/emc/rs274ngc/interp_base.hh b/src/emc/rs274ngc/interp_base.hh
 index 03d302a..9ee8323 100644
 --- a/src/emc/rs274ngc/interp_base.hh
@@ -195,10 +304,20 @@ index 03d302a..9ee8323 100644
      virtual void set_loglevel(int level) = 0;
      virtual void set_loop_on_main_m99(bool state) = 0;
 diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
-index 8ea5641..d941423 100644
+index 8ea5641..34cbfa5 100644
 --- a/src/emc/rs274ngc/interp_convert.cc
 +++ b/src/emc/rs274ngc/interp_convert.cc
-@@ -3606,13 +3606,13 @@ int Interp::gen_settings(
+@@ -2882,7 +2882,8 @@ int Interp::convert_feed_mode(int g_code,        //!< g_code being executed (mus
+     enqueue_COMMENT("interpreter: feed mode set to units per revolution");
+ #endif
+     settings->feed_mode = FEED_MODE::UNITS_PER_REVOLUTION;
+-    enqueue_SET_FEED_MODE(settings->active_spindle , 1);
++    settings->feed_spindle = settings->active_spindle;
++    enqueue_SET_FEED_MODE(settings->feed_spindle, 1);
+     settings->feed_rate = 0.0;
+     enqueue_SET_FEED_RATE(0);
+   } else
+@@ -3606,13 +3607,13 @@ int Interp::gen_settings(
  		// sequence_number - no point in restoring
  		break;
  	    case GM_FIELD_FLOAT_FEED:
@@ -214,7 +333,7 @@ index 8ea5641..d941423 100644
  		    cmd += buf;
  		}
  		break;
-@@ -3702,11 +3702,11 @@ int Interp::gen_settings(
+@@ -3702,11 +3703,11 @@ int Interp::gen_settings(
  	else if (
  	    float_saved[GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE] < 0)
  	    // Only P arg
@@ -228,7 +347,7 @@ index 8ea5641..d941423 100644
  		float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE],
  		float_saved[GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE]);
  	cmd += buf;
-@@ -3832,6 +3832,7 @@ int Interp::save_settings(setup_pointer settings)
+@@ -3832,6 +3833,7 @@ int Interp::save_settings(setup_pointer settings)
        active_g_codes((int *)settings->sub_context[settings->call_level].saved_g_codes);
        active_m_codes((int *)settings->sub_context[settings->call_level].saved_m_codes);
        active_settings((double *)settings->sub_context[settings->call_level].saved_settings);
@@ -236,7 +355,7 @@ index 8ea5641..d941423 100644
  
        // TBD: any other state deemed important to save/restore should be added here
        // context_struct might need to be extended too.
-@@ -3876,6 +3877,25 @@ int Interp::restore_settings(setup_pointer settings,
+@@ -3876,6 +3878,25 @@ int Interp::restore_settings(setup_pointer settings,
  	snprintf(buf,sizeof(buf), "G%d",settings->sub_context[from_level].saved_g_codes[5]/10);
  	CHKS(execute(buf) != INTERP_OK, _("M7x: restore_settings G20/G21 failed: '%s'"), cmd.c_str());
      }
@@ -262,7 +381,7 @@ index 8ea5641..d941423 100644
      gen_settings(
  	(int *)settings->active_g_codes,
  	(int *)settings->sub_context[from_level].saved_g_codes,
-@@ -3915,6 +3935,162 @@ int Interp::restore_settings(setup_pointer settings,
+@@ -3915,6 +3936,163 @@ int Interp::restore_settings(setup_pointer settings,
  }
  
  
@@ -286,6 +405,7 @@ index 8ea5641..d941423 100644
 +    saved.origin_index = _setup.origin_index;
 +    saved.feed_mode = _setup.feed_mode;
 +    saved.feed_rate = _setup.feed_rate;
++    saved.feed_spindle = _setup.feed_spindle;
 +    saved.active_spindle = _setup.active_spindle;
 +    for (int s = 0; s < EMCMOT_MAX_SPINDLES; s++) {
 +	saved.speed[s] = _setup.speed[s];
@@ -335,9 +455,6 @@ index 8ea5641..d941423 100644
 +    CHP(convert_length_units(
 +	saved.length_units == CANON_UNITS_INCHES ? G_20 : G_21, &_setup));
 +
-+    // the spindle G95 follows
-+    const bool spindle_change = _setup.active_spindle != saved.active_spindle;
-+    _setup.active_spindle = saved.active_spindle;
 +    for (int s = 0; s < _setup.num_spindles; s++) {
 +	if (running_spindles & (1u << s)) {
 +	    if (units_change &&
@@ -375,12 +492,15 @@ index 8ea5641..d941423 100644
 +    const bool all = g92_applied >= 0 || units_change;
 +
 +    // G94 and G95 clear F, so F comes after them
-+    if (all || _setup.feed_mode != saved.feed_mode || spindle_change) {
++    if (all || _setup.feed_mode != saved.feed_mode ||
++	_setup.feed_spindle != saved.feed_spindle) {
++	_setup.active_spindle = saved.feed_spindle;
 +	CHP(convert_feed_mode(
 +	    saved.feed_mode == FEED_MODE::INVERSE_TIME ? G_93 :
 +	    saved.feed_mode == FEED_MODE::UNITS_PER_MINUTE ? G_94 : G_95,
 +	    &_setup));
 +    }
++    _setup.active_spindle = saved.active_spindle;
 +    // always: M2 and M30 leave canon at F0 whatever F their line gave
 +    _setup.feed_rate = saved.feed_rate;
 +    SET_FEED_RATE(saved.feed_rate);
@@ -426,10 +546,10 @@ index 8ea5641..d941423 100644
   * Variation of restore_settings to pull state from a StateTag.
   */
 diff --git a/src/emc/rs274ngc/interp_internal.hh b/src/emc/rs274ngc/interp_internal.hh
-index 88dfd7c..17456f4 100644
+index 88dfd7c..70531c8 100644
 --- a/src/emc/rs274ngc/interp_internal.hh
 +++ b/src/emc/rs274ngc/interp_internal.hh
-@@ -633,6 +633,29 @@ struct pycontext {
+@@ -633,6 +633,30 @@ struct pycontext {
      pycontext_impl *impl;
  };
  
@@ -450,7 +570,8 @@ index 88dfd7c..17456f4 100644
 +    int origin_index;
 +    FEED_MODE feed_mode;
 +    double feed_rate;
-+    int active_spindle;         // the spindle G95 follows
++    int feed_spindle;           // the spindle G95 follows
++    int active_spindle;
 +    double speed[EMCMOT_MAX_SPINDLES];
 +    SPINDLE_MODE spindle_mode[EMCMOT_MAX_SPINDLES];
 +    double css_maximum[EMCMOT_MAX_SPINDLES];
@@ -459,7 +580,7 @@ index 88dfd7c..17456f4 100644
  struct context_struct {
      context_struct();
      void clear();
-@@ -648,6 +671,7 @@ struct context_struct {
+@@ -648,6 +672,7 @@ struct context_struct {
      int saved_g_codes[ACTIVE_G_CODES];  // array of active G-codes
      int saved_m_codes[ACTIVE_M_CODES];  // array of active M-codes
      double saved_settings[ACTIVE_SETTINGS];     // array of feed, speed, etc.
@@ -467,11 +588,13 @@ index 88dfd7c..17456f4 100644
      int call_type; // enum call_types
      pycontext pystuff;
      // Python-related stuff
-@@ -917,6 +941,7 @@ struct setup
+@@ -917,6 +942,9 @@ struct setup
      const char *on_abort_command;
      bool in_abort_command;      // running the ON_ABORT_COMMAND routine
      bool in_startup_code;       // running the startup code at task init
 +    program_modes_struct program_modes;
++    int feed_spindle = 0;       // the spindle G95 follows; G96, G97 and others
++                                // change active_spindle, not this one
      int_remap_map  g_remapped,m_remapped;
      remap_map remaps;
  #define INIT_FUNC  "__init__"
@@ -530,7 +653,7 @@ index 30b14b5..59e8dde 100644
  
  void context_struct::clear()
 diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
-index 14f597f..47e5e32 100644
+index 14f597f..a2ca418 100644
 --- a/src/emc/task/emccanon.cc
 +++ b/src/emc/task/emccanon.cc
 @@ -576,6 +576,7 @@ void SET_G5X_OFFSET(int index,
@@ -541,81 +664,120 @@ index 14f597f..47e5e32 100644
  
      send_g5x_msg(index);
  }
-@@ -605,6 +606,8 @@ void SET_TRAVERSE_RATE(double /*rate*/)
+@@ -605,6 +606,9 @@ void SET_TRAVERSE_RATE(double /*rate*/)
      // nothing need be done here
  }
  
-+static void resume_feed_synch(int spindle);
++static void resume_feed_synch();
++static FEED_SYNC feed_sync();
 +
  void SET_FEED_MODE(int spindle, int mode) {
      flush_segments();
      canon.feed_mode = mode;
-@@ -1146,7 +1149,7 @@ void generate_fast_move(double x, double y, double z,
+@@ -976,6 +980,7 @@ static void flush_segments(void) {
+ 
+     auto linearMoveMsg = std::make_unique<EMC_TRAJ_LINEAR_MOVE>();
+     linearMoveMsg->feed_mode = canon.feed_mode;
++    linearMoveMsg->feed_sync = feed_sync();
+     linearMoveMsg->g76_pass_id = pos.g76_pass_id;
+     linearMoveMsg->g76_pass_clearance = pos.g76_pass_clearance;
+ 
+@@ -1146,7 +1151,7 @@ void generate_fast_move(double x, double y, double z,
  		interp_list.append(std::move(linearMoveMsg));
  
  	if(old_feed_mode)
 -	    START_SPEED_FEED_SYNCH(0, canon.linearFeedRate, 1);
-+	    resume_feed_synch(0);
++	    resume_feed_synch();
  
      canonUpdateEndPoint(x, y, z, a, b, c, u, v, w);
  }
-@@ -1182,7 +1185,7 @@ void generate_move(double vel,double x, double y, double z,
+@@ -1182,7 +1187,7 @@ void generate_move(double vel,double x, double y, double z,
  		interp_list.append(std::move(linearMoveMsg));
  
  	if(old_feed_mode)
 -	    START_SPEED_FEED_SYNCH(0, canon.linearFeedRate, 1);
-+	    resume_feed_synch(0);
++	    resume_feed_synch();
      canonUpdateEndPoint(x, y, z, a, b, c, u, v, w);
  }
  
-@@ -1233,7 +1236,7 @@ void STRAIGHT_TRAVERSE(int line_number,
+@@ -1233,7 +1238,7 @@ void STRAIGHT_TRAVERSE(int line_number,
      }
  
      if(old_feed_mode)
 -	START_SPEED_FEED_SYNCH(canon.spindle_num, canon.linearFeedRate, 1);
-+	resume_feed_synch(canon.spindle_num);
++	resume_feed_synch();
  
      canonUpdateEndPoint(x, y, z, a, b, c, u, v, w);
  }
-@@ -1413,7 +1416,7 @@ void STOP_CUTTER_RADIUS_COMPENSATION()
+@@ -1340,6 +1345,7 @@ void STRAIGHT_PROBE(int line_number,
+ 
+     probeMsg->type = EMC_MOTION_TYPE_PROBING;
+     probeMsg->probe_type = probe_type;
++    probeMsg->feed_sync = feed_sync();
+ 
+     probeMsg->pos = to_ext_pose(x,y,z,a,b,c,u,v,w);
+ 
+@@ -1413,16 +1419,49 @@ void STOP_CUTTER_RADIUS_COMPENSATION()
  
  
  
--void START_SPEED_FEED_SYNCH(int spindle, double feed_per_revolution, bool velocity_mode, double angle_degrees)
-+static void send_feed_synch(int spindle, double feed_per_revolution, bool velocity_mode, double angle_degrees, bool modal)
- {
-     flush_segments();
-     auto spindleSyncMsg = std::make_unique<EMC_TRAJ_SET_SPINDLESYNC>();
-@@ -1421,10 +1424,28 @@ void START_SPEED_FEED_SYNCH(int spindle, double feed_per_revolution, bool veloci
-     spindleSyncMsg->feed_per_revolution = TO_EXT_LEN(FROM_PROG_LEN(feed_per_revolution));
-     spindleSyncMsg->velocity_mode = velocity_mode;
-     spindleSyncMsg->angular_offset_degrees = angle_degrees;
-+    spindleSyncMsg->modal = modal;
-     interp_list.append(std::move(spindleSyncMsg));
-     canon.spindle[spindle].synched = 1;
- }
- 
-+// While modes are restored no program asks for the spindle, see
++// While modes are restored no spindle is asked for anything, see
 +// CANON_HOLD_SPINDLES().
 +static bool spindles_held = false;
 +static unsigned spindles_running = 0;
 +
-+void START_SPEED_FEED_SYNCH(int spindle, double feed_per_revolution, bool velocity_mode, double angle_degrees)
++static FEED_SYNC g95_sync;      // what G95 feeds follow
++static bool threading = false;  // G33 or G76 has the spindle instead
++
++static double to_feed_sync(double feed_per_revolution)
 +{
-+    send_feed_synch(spindle, feed_per_revolution, velocity_mode, angle_degrees,
-+                    spindles_held);
++    return TO_EXT_LEN(FROM_PROG_LEN(feed_per_revolution));
 +}
 +
-+// G95 is in effect again after a move that is not synchronized
-+static void resume_feed_synch(int spindle)
++// G95 is in effect again after a move that is not synchronized. Motion is
++// told by the next feed.
++static void resume_feed_synch()
 +{
-+    send_feed_synch(spindle, canon.linearFeedRate, true, 0.0, true);
++    g95_sync = {canon.spindle_num, to_feed_sync(canon.linearFeedRate)};
++    canon.spindle[canon.spindle_num].synched = 1;
 +}
 +
- void STOP_SPEED_FEED_SYNCH()
++// What a feed follows now: nothing in G94 and G93, and not G95's feed inside
++// G33 and G76
++static FEED_SYNC feed_sync()
++{
++    return canon.feed_mode && !threading ? g95_sync : FEED_SYNC{};
++}
++
+ void START_SPEED_FEED_SYNCH(int spindle, double feed_per_revolution, bool velocity_mode, double angle_degrees)
  {
-     START_SPEED_FEED_SYNCH(0, 0, false);
-@@ -2926,8 +2947,22 @@ void START_SPINDLE_COUNTERCLOCKWISE(int s, int wait_for_atspeed)
+     flush_segments();
++    canon.spindle[spindle].synched = 1;
++    threading = !velocity_mode && feed_per_revolution != 0.0;
++    if (velocity_mode) {
++        g95_sync = {spindle, to_feed_sync(feed_per_revolution)};
++        if (spindles_held) return;
++    }
+     auto spindleSyncMsg = std::make_unique<EMC_TRAJ_SET_SPINDLESYNC>();
+     spindleSyncMsg->spindle = spindle;
+-    spindleSyncMsg->feed_per_revolution = TO_EXT_LEN(FROM_PROG_LEN(feed_per_revolution));
++    spindleSyncMsg->feed_per_revolution = to_feed_sync(feed_per_revolution);
+     spindleSyncMsg->velocity_mode = velocity_mode;
+     spindleSyncMsg->angular_offset_degrees = angle_degrees;
+     interp_list.append(std::move(spindleSyncMsg));
+-    canon.spindle[spindle].synched = 1;
+ }
+ 
+ void STOP_SPEED_FEED_SYNCH()
+@@ -2533,6 +2572,7 @@ void ARC_FEED(int line_number,
+ 
+     linearMoveMsg->feed_mode = canon.feed_mode;
+     circularMoveMsg->feed_mode = canon.feed_mode;
++    linearMoveMsg->feed_sync = circularMoveMsg->feed_sync = feed_sync();
+     flush_segments();
+ 
+     // Start by defining 3D points for the motion end and center.
+@@ -2926,8 +2966,22 @@ void START_SPINDLE_COUNTERCLOCKWISE(int s, int wait_for_atspeed)
      interp_list.append(std::move(msg));
  }
  
@@ -638,7 +800,7 @@ index 14f597f..47e5e32 100644
      interp_list.append(SPINDLE_SPEED_<EMC_SPINDLE_SPEED>(s, 0, speed_rpm));
  }
  
-@@ -3105,6 +3140,20 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset)
+@@ -3105,6 +3159,19 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset)
      }
  }
  
@@ -649,39 +811,46 @@ index 14f597f..47e5e32 100644
 +    SET_XY_ROTATION(canon.xy_rotation);
 +    SET_MOTION_CONTROL_MODE(canon.motionMode,
 +                            TO_PROG_LEN(canon.motionTolerance));
++    STOP_SPEED_FEED_SYNCH();
 +    if (canon.feed_mode) {
-+        SET_FEED_RATE(canon.linearFeedRate);
-+    } else {
-+        STOP_SPEED_FEED_SYNCH();
++        resume_feed_synch();
 +    }
 +}
 +
  void CANON_RESYNC_TOOL_OFFSET()
  {
      // emcStatus->task.toolOffset is written when task issues
-@@ -3198,7 +3247,7 @@ void CHANGE_TOOL()
+@@ -3198,7 +3265,7 @@ void CHANGE_TOOL()
              tag_and_send(std::move(linearMoveMsg), _tag);
  
          if(old_feed_mode)
 -            START_SPEED_FEED_SYNCH(canon.spindle_num, canon.linearFeedRate, 1);
-+            resume_feed_synch(canon.spindle_num);
++            resume_feed_synch();
  
          canonUpdateEndPoint(x, y, z, a, b, c, u, v, w);
      }
-@@ -4429,7 +4478,7 @@ int UNLOCK_ROTARY(int line_number, int joint_num)
+@@ -3625,6 +3692,7 @@ void INIT_CANON()
+     canon.xy_rotation = 0.0;
+     canon.rotary_unlock_for_traverse = -1;
+     canon.feed_mode = 0;
++    threading = false;
+     canon.g5xOffset.x = 0.0;
+     canon.g5xOffset.y = 0.0;
+     canon.g5xOffset.z = 0.0;
+@@ -4429,7 +4497,7 @@ int UNLOCK_ROTARY(int line_number, int joint_num)
      
      // no need to update endpoint
      if(old_feed_mode)
 -	START_SPEED_FEED_SYNCH(canon.spindle_num, canon.linearFeedRate, 1);
-+	resume_feed_synch(canon.spindle_num);
++	resume_feed_synch();
  
      // now, the next move is the real indexing move, so be ready
      canon.rotary_unlock_for_traverse = joint_num;
 diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
-index 01ab718..e38d7f0 100644
+index 01ab718..905d50e 100644
 --- a/src/emc/task/emctask.cc
 +++ b/src/emc/task/emctask.cc
-@@ -227,15 +227,116 @@ int emcTaskHalt()
+@@ -227,15 +227,99 @@ int emcTaskHalt()
      return 0;
  }
  
@@ -704,11 +873,6 @@ index 01ab718..e38d7f0 100644
 +    RESTORED	// restored, the queued commands are not all issued
 +};
 +static PROGRAM_MODES program_modes = PROGRAM_MODES::NONE;
-+
-+// A few aborts can follow each other, such as Abort, E-stop and a mode change.
-+// More than these are not the operator's, and repeating does not help.
-+static const int MAX_RESENDS = 10;
-+static int resends = 0;
 +
 +void emcTaskSaveProgramModes()
 +{
@@ -749,13 +913,6 @@ index 01ab718..e38d7f0 100644
 +	return false;
 +    }
 +
-+    if (program_modes == PROGRAM_MODES::SAVED) {
-+	resends = 0;
-+    } else if (++resends > MAX_RESENDS) {
-+	program_modes = PROGRAM_MODES::NONE;
-+	return false;
-+    }
-+
 +    const unsigned running = spindles_stopped ? 0 : spindles_left_running();
 +    CANON_HOLD_SPINDLES(true, running);
 +    if (program_modes == PROGRAM_MODES::SAVED) {
@@ -767,11 +924,6 @@ index 01ab718..e38d7f0 100644
 +	    running, aborted ? g92_applied : -1);
 +	if (retval > INTERP_MIN_ERROR) {
 +	    print_interp_error(retval);
-+	}
-+	if (aborted) {
-+	    // queued again below, in the order that loses nothing if the feed
-+	    // synchronization is refused
-+	    interp_list.clear();
 +	}
 +    }
 +    if (aborted) {
@@ -805,7 +957,7 @@ index 01ab718..e38d7f0 100644
  }
  
  void emcTaskQueueTaskPlanSynchCmd()
-@@ -314,6 +415,7 @@ int emcTaskSetMode(EMC_TASK_MODE mode)
+@@ -314,6 +398,7 @@ int emcTaskSetMode(EMC_TASK_MODE mode)
  	// go to mdi mode
  	emcTrajSetMode(EMC_TRAJ_MODE::COORD);
  	emcTaskAbort();
@@ -813,7 +965,7 @@ index 01ab718..e38d7f0 100644
  	emcTaskPlanSynch();
  	mdiOrAuto = EMC_TASK_MODE::MDI;
  	break;
-@@ -322,6 +424,7 @@ int emcTaskSetMode(EMC_TASK_MODE mode)
+@@ -322,6 +407,7 @@ int emcTaskSetMode(EMC_TASK_MODE mode)
  	// go to auto mode
  	emcTrajSetMode(EMC_TRAJ_MODE::COORD);
  	emcTaskAbort();
@@ -821,7 +973,7 @@ index 01ab718..e38d7f0 100644
  	emcTaskPlanSynch();
  	mdiOrAuto = EMC_TASK_MODE::AUTO;
  	break;
-@@ -474,6 +577,7 @@ int emcTaskPlanInit()
+@@ -474,6 +560,7 @@ int emcTaskPlanInit()
      else  _is = NULL;
      interp.ini_load(emc_inifile);
      waitFlag = 0;
@@ -829,7 +981,7 @@ index 01ab718..e38d7f0 100644
  
      int retval = interp.init();
      // In task, enable M99 main program endless looping
-@@ -561,6 +665,7 @@ int emcTaskPlanSynch()
+@@ -561,6 +648,7 @@ int emcTaskPlanSynch()
      int retval = interp.synch();
      if (retval == INTERP_ERROR) {
          emcTaskAbort();
@@ -837,7 +989,7 @@ index 01ab718..e38d7f0 100644
      }
  
      if (emc_debug & EMC_DEBUG_INTERP) {
-@@ -870,6 +975,8 @@ int emcAbortCleanup(EMC_ABORT reason, const char *message)
+@@ -870,6 +958,8 @@ int emcAbortCleanup(EMC_ABORT reason, const char *message)
      // failure that triggered it has already taken effect, so its errors do
      // not explain why a command was refused.
      CommandErrorSerialScope background(0);
@@ -847,62 +999,10 @@ index 01ab718..e38d7f0 100644
      if (status > INTERP_MIN_ERROR)
  	print_interp_error(status);
 diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
-index 46c0a40..20e3fc1 100644
+index 46c0a40..0085fef 100644
 --- a/src/emc/task/emctaskmain.cc
 +++ b/src/emc/task/emctaskmain.cc
-@@ -168,6 +168,51 @@ static double taskExecDelayTimeout = 0.0;
- // emcTaskIssueCommand issues command immediately
- static int emcTaskIssueCommand(NMLmsg * cmd);
- 
-+// A G95 synchronization motion has not been given, because its spindle was not
-+// available. G95 stays in effect: each feed in it asks motion first, which
-+// refuses it until the spindle is back, so none runs unsynchronized.
-+static struct {
-+    bool active = false;
-+    int spindle = 0;
-+    double feed_per_revolution = 0.0;
-+} owed_feed_sync;
-+
-+static bool spindle_unavailable(int spindle)
-+{
-+    return emcSpindleAvailabilityControlled(spindle) &&
-+	emcStatus->motion.spindle[spindle].availability_state !=
-+	    EMCMOT_AVAILABILITY_AVAILABLE;
-+}
-+
-+static int issue_feed_sync(const EMC_TRAJ_SET_SPINDLESYNC &msg)
-+{
-+    const bool g95 = msg.velocity_mode && msg.feed_per_revolution != 0.0;
-+    int retval;
-+    if (g95 && msg.modal && spindle_unavailable(msg.spindle)) {
-+	// nobody asked for a feed yet
-+	retval = emcTrajSetSpindleSync(0, 0.0, false, 0.0);
-+	owed_feed_sync.active = true;
-+    } else {
-+	retval = emcTrajSetSpindleSync(msg.spindle, msg.feed_per_revolution,
-+				       msg.velocity_mode,
-+				       msg.angular_offset_degrees);
-+	owed_feed_sync.active = g95 && retval != 0;
-+    }
-+    owed_feed_sync.spindle = msg.spindle;
-+    owed_feed_sync.feed_per_revolution = msg.feed_per_revolution;
-+    return retval;
-+}
-+
-+static int issue_owed_feed_sync()
-+{
-+    if (!owed_feed_sync.active) return 0;
-+    const int retval =
-+	emcTrajSetSpindleSync(owed_feed_sync.spindle,
-+			      owed_feed_sync.feed_per_revolution, true, 0.0);
-+    owed_feed_sync.active = retval != 0;
-+    return retval;
-+}
-+
- // pending command to be sent out by emcTaskExecute()
- std::unique_ptr<NMLmsg> emcTaskCommand;
- 
-@@ -694,6 +739,7 @@ extern void emcTaskQueueTaskPlanSynchCmd();
+@@ -694,6 +694,7 @@ extern void emcTaskQueueTaskPlanSynchCmd();
  
  static EMC_TASK_INTERP interpResumeState = EMC_TASK_INTERP::IDLE;
  static int programStartLine = 0;	// which line to run program from
@@ -910,7 +1010,7 @@ index 46c0a40..20e3fc1 100644
  // how long the interp list can be
  
  int stepping = 0;
-@@ -887,6 +933,9 @@ interpret_again:
+@@ -887,6 +888,9 @@ interpret_again:
  				// we're stepping over lines, so check them
  				// for
  				// limits, etc. and clear then out
@@ -920,7 +1020,7 @@ index 46c0a40..20e3fc1 100644
  				if (0 != checkInterpList(&interp_list,
  							 emcStatus)) {
  				    // problem with actions, so do same as we
-@@ -918,6 +967,15 @@ interpret_again:
+@@ -918,6 +922,15 @@ interpret_again:
  				    (emcTaskPlanLevel() == 0))  {
  
  				    emcTaskPlanSynch();
@@ -936,7 +1036,7 @@ index 46c0a40..20e3fc1 100644
  
                                      // reset programStartLine so we don't fall into our stepping routines
                                      // if we happen to execute lines before the current point later (due to subroutines).
-@@ -1041,6 +1099,10 @@ void readahead_waiting(void)
+@@ -1041,6 +1054,10 @@ void readahead_waiting(void)
  			("emcTaskPlanClose() called at %s:%d\n",
  			 __FILE__, __LINE__);
  		}
@@ -947,49 +1047,37 @@ index 46c0a40..20e3fc1 100644
  		// then resynch interpreter
  		emcTaskQueueTaskPlanSynchCmd();
  	    } else {
-@@ -2818,6 +2880,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
-     case EMC_TRAJ_LINEAR_MOVE_TYPE:
- 	emcTrajUpdateTag((reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd))->tag);
- 	emcTrajLinearMoveMsg = reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd);
-+        if (emcTrajLinearMoveMsg->feed_mode && issue_owed_feed_sync() != 0) {
-+            retval = -1;
-+            break;
-+        }
-         retval = emcTrajLinearMove(emcTrajLinearMoveMsg->end,
-                                    emcTrajLinearMoveMsg->type, emcTrajLinearMoveMsg->vel,
-                                    emcTrajLinearMoveMsg->ini_maxvel, emcTrajLinearMoveMsg->acc, emcTrajLinearMoveMsg->ini_maxjerk,
-@@ -2830,6 +2896,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
-     case EMC_TRAJ_CIRCULAR_MOVE_TYPE:
- 	emcTrajUpdateTag((reinterpret_cast<EMC_TRAJ_LINEAR_MOVE *>(cmd))->tag);
- 	emcTrajCircularMoveMsg = reinterpret_cast<EMC_TRAJ_CIRCULAR_MOVE *>(cmd);
-+        if (emcTrajCircularMoveMsg->feed_mode && issue_owed_feed_sync() != 0) {
-+            retval = -1;
-+            break;
-+        }
-         retval = emcTrajCircularMove(emcTrajCircularMoveMsg->end,
-                 emcTrajCircularMoveMsg->center, emcTrajCircularMoveMsg->normal,
-                 emcTrajCircularMoveMsg->turn, emcTrajCircularMoveMsg->type,
-@@ -2889,7 +2959,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
- 
-     case EMC_TRAJ_SET_SPINDLESYNC_TYPE:
-         emcTrajSetSpindlesyncMsg = reinterpret_cast<EMC_TRAJ_SET_SPINDLESYNC *>(cmd);
--        retval = emcTrajSetSpindleSync(emcTrajSetSpindlesyncMsg->spindle, emcTrajSetSpindlesyncMsg->feed_per_revolution, emcTrajSetSpindlesyncMsg->velocity_mode, emcTrajSetSpindlesyncMsg->angular_offset_degrees);
-+        retval = issue_feed_sync(*emcTrajSetSpindlesyncMsg);
-         break;
- 
-     case EMC_TRAJ_SET_OFFSET_TYPE:
-@@ -2920,6 +2990,10 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -2824,7 +2841,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+                                    emcTrajLinearMoveMsg->vlimit_scale,
+                                    emcTrajLinearMoveMsg->indexer_jnum,
+                                    emcTrajLinearMoveMsg->g76_pass_id,
+-                                   emcTrajLinearMoveMsg->g76_pass_clearance);
++                                   emcTrajLinearMoveMsg->g76_pass_clearance,
++                                   emcTrajLinearMoveMsg->feed_sync);
  	break;
  
-     case EMC_TRAJ_PROBE_TYPE:
-+	if (issue_owed_feed_sync() != 0) {
-+	    retval = -1;
-+	    break;
-+	}
- 	retval = emcTrajProbe(
- 	    (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->pos,
- 	    (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->type,
-@@ -3201,11 +3275,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+     case EMC_TRAJ_CIRCULAR_MOVE_TYPE:
+@@ -2836,7 +2854,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+                 emcTrajCircularMoveMsg->vel,
+                 emcTrajCircularMoveMsg->ini_maxvel,
+                 emcTrajCircularMoveMsg->acc, emcTrajCircularMoveMsg->ini_maxjerk,
+-                emcTrajCircularMoveMsg->vlimit_scale);
++                emcTrajCircularMoveMsg->vlimit_scale,
++                emcTrajCircularMoveMsg->feed_sync);
+ 	break;
+ 
+     case EMC_TRAJ_PAUSE_TYPE:
+@@ -2928,7 +2947,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	    (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->acc,
+ 	    (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->ini_maxjerk,
+             (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->vlimit_scale,
+-            (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->probe_type);
++            (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->probe_type,
++            (reinterpret_cast<EMC_TRAJ_PROBE *>(cmd))->feed_sync);
+ 	break;
+ 
+     case EMC_AUX_INPUT_WAIT_TYPE:
+@@ -3201,11 +3221,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	emcTaskStopClear();
  	// abort everything
  	emcTaskAbort();
@@ -1001,7 +1089,7 @@ index 46c0a40..20e3fc1 100644
          emcIoAbort(EMC_ABORT::TASK_ABORT);
      for (int s = 0; s < emcStatus->motion.traj.spindles; s++) emcSpindleAbort(s);
  	mdi_execute_abort();
-@@ -3265,6 +3335,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -3265,6 +3281,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  		emcTaskResetSteppingState();
  
  		// now queue up command to resynch interpreter
@@ -1009,7 +1097,7 @@ index 46c0a40..20e3fc1 100644
  		emcTaskQueueTaskPlanSynchCmd();
  	    }
  	    retval = emcTaskSetMode(mode_msg->mode);
-@@ -3465,6 +3536,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+@@ -3465,6 +3482,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
  	}
  	run_msg = reinterpret_cast<EMC_TASK_PLAN_RUN *>(cmd);
  	programStartLine = run_msg->line;
@@ -1018,7 +1106,7 @@ index 46c0a40..20e3fc1 100644
  	emcStatus->task.interpState = EMC_TASK_INTERP::READING;
  	emcStatus->task.task_paused = 0;
  	retval = 0;
-@@ -3838,6 +3911,7 @@ static int emcTaskExecute(void)
+@@ -3838,6 +3857,7 @@ static int emcTaskExecute(void)
  		}
  		issuingQueuedCommand = false;
  		if (0 != issue_retval) {
@@ -1026,7 +1114,7 @@ index 46c0a40..20e3fc1 100644
  		    // A refused tool edit changed nothing: it fails its own
  		    // command (retval reaches the RCS status) and the machine
  		    // carries on. Everything else aborts.
-@@ -4781,6 +4855,8 @@ int main(int argc, char *argv[])
+@@ -4781,6 +4801,8 @@ int main(int argc, char *argv[])
  	if (0 != emcTaskExecute()) {
  	    taskExecuteError = 1;
  	}
@@ -1051,6 +1139,68 @@ index 010dc97..f85c8da 100644
  int emcTaskAbort();
  void mdi_execute_abort(void);
  void emcTaskCancelAvailability();
+diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
+index 4e04b26..5df3dc5 100644
+--- a/src/emc/task/taskintf.cc
++++ b/src/emc/task/taskintf.cc
+@@ -1629,7 +1629,8 @@ int emcTrajSetTermCond(int cond, double tolerance)
+ 
+ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
+                       double vlimit_scale, int indexer_jnum, int g76_pass_id,
+-                      int g76_pass_clearance)
++                      int g76_pass_clearance,
++                      const FEED_SYNC &feed_sync)
+ {
+ #ifdef ISNAN_TRAP
+     if (std::isnan(end.tran.x) || std::isnan(end.tran.y) || std::isnan(end.tran.z) ||
+@@ -1656,12 +1657,16 @@ int emcTrajLinearMove(const EmcPose& end, int type, double vel, double ini_maxve
+     emcmotCommand.g76_pass_id = g76_pass_id;
+     emcmotCommand.g76_pass_clearance = g76_pass_clearance;
+ 
++    emcmotCommand.feed_sync_spindle = feed_sync.spindle;
++    emcmotCommand.feed_sync = feed_sync.per_revolution;
++
+     return usrmotWriteEmcmotCommand(&emcmotCommand);
+ }
+ 
+ int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center,
+ 			const PM_CARTESIAN& normal, int turn, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk,
+-                        double vlimit_scale)
++                        double vlimit_scale,
++                      const FEED_SYNC &feed_sync)
+ {
+ #ifdef ISNAN_TRAP
+     if (std::isnan(end.tran.x) || std::isnan(end.tran.y) || std::isnan(end.tran.z) ||
+@@ -1697,6 +1702,9 @@ int emcTrajCircularMove(const EmcPose& end, const PM_CARTESIAN& center,
+     emcmotCommand.ini_maxjerk = ini_maxjerk;
+     emcmotCommand.vlimit_scale = vlimit_scale;
+ 
++    emcmotCommand.feed_sync_spindle = feed_sync.spindle;
++    emcmotCommand.feed_sync = feed_sync.per_revolution;
++
+     return usrmotWriteEmcmotCommand(&emcmotCommand);
+ }
+ 
+@@ -1707,7 +1715,8 @@ int emcTrajClearProbeTrippedFlag()
+     return usrmotWriteEmcmotCommand(&emcmotCommand);
+ }
+ 
+-int emcTrajProbe(const EmcPose& pos, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk, double vlimit_scale, unsigned char probe_type)
++int emcTrajProbe(const EmcPose& pos, int type, double vel, double ini_maxvel, double acc, double ini_maxjerk, double vlimit_scale, unsigned char probe_type,
++                      const FEED_SYNC &feed_sync)
+ {
+ #ifdef ISNAN_TRAP
+     if (std::isnan(pos.tran.x) || std::isnan(pos.tran.y) || std::isnan(pos.tran.z) ||
+@@ -1730,6 +1739,9 @@ int emcTrajProbe(const EmcPose& pos, int type, double vel, double ini_maxvel, do
+     emcmotCommand.vlimit_scale = vlimit_scale;
+     emcmotCommand.probe_type = probe_type;
+ 
++    emcmotCommand.feed_sync_spindle = feed_sync.spindle;
++    emcmotCommand.feed_sync = feed_sync.per_revolution;
++
+     return usrmotWriteEmcmotCommand(&emcmotCommand);
+ }
+ 
 diff --git a/tests/motion-logger/mountaindew/expected.motion-logger b/tests/motion-logger/mountaindew/expected.motion-logger
 index f5b60ef..065df55 100644
 --- a/tests/motion-logger/mountaindew/expected.motion-logger

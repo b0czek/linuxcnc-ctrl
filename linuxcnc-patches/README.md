@@ -534,12 +534,19 @@ off. A program that only sets modes therefore no longer leaves them set.
 - A spindle still on when the program is over (an interpreter error, or a
   file that ends without M2 or M30) keeps the program's S and G96/G97;
   another speed would change how fast it turns. The other modes are restored.
+- Every G95 feed (`G1`, `G2`, `G3`, `G38.n`) carries the spindle and the feed
+  per revolution it follows, and motion applies them before it takes the move.
+  So no G95 feed runs unsynchronized after a restore, an abort, E-stop,
+  machine off or G33, all of which make motion forget the synchronization.
+  Rapid moves no longer set it again. A feed that motion already is
+  synchronized for changes nothing.
 - A program can release the spindle (0018) that the restored G95 follows.
-  Nothing is refused then: G95 is in effect, rapid moves work, and the next
-  G95 feed runs synchronized once the spindle is back or is refused until
-  then. It never runs as G94.
-- A restore command dropped by another abort is sent again, a limited number
-  of times; a refused one never is.
+  Nothing is refused then, rapid moves work, and G95 feeds are refused until
+  the spindle is back.
+- The spindle of G95 is saved on its own, since G96 and G97 lines may name
+  another one.
+- Restore commands dropped by another abort are sent again until they are
+  issued; a refused one never is.
 - On a normal end the modes change once all queued motion is done. On an
   abort they change before `ON_ABORT_COMMAND`, which has the last word. No
   remap runs.
