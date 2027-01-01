@@ -514,3 +514,33 @@ without measuring again; touch it off again where finish accuracy matters.
 
 Tests: `interp/pocket-offsets`, `pocket-offsets-task`,
 `pocket-offsets-refused`.
+
+### 0036 — Machine On waits for the drives
+
+Machine On reported the machine on in the cycle it enabled the amplifiers,
+while the drives were still turning on. With this patch the joints hold
+position with their amplifiers enabled, and the machine turns on once the
+drives are ready. With the new pins left alone nothing changes.
+
+- `motion.drives-ready` (in, default TRUE): every drive follows its position
+  command. If it drops while the machine is on, the machine turns off.
+- `motion.power-up-time` (in, seconds, default 0): how long after enabling the
+  amplifiers `drives-ready` is first looked at; alone, a fixed wait for drives
+  without a ready output.
+- `motion.power-up-timeout` (in, seconds, default 10, counted from the same
+  moment): not ready by then, the machine turns off with an error. A
+  `drives-ready` that comes later changes nothing. Setting it below
+  `power-up-time` has no effect before that time.
+- `motion.powering-up` (out) and status `powering_up` (NML
+  `EMC_TRAJ_STAT::powering_up`, Python `stat.powering_up`, protobuf
+  `TrajectoryStat.powering_up`): from an accepted Machine On, including the
+  initial spindle acquisition of 0017, until the machine is on or off again.
+
+Meanwhile `traj.enabled` is false and task is not ON, so task refuses
+commands; motion itself refuses jogs, jog wheels, homing, moves, availability
+requests and external offsets. Following error, amplifier and limit faults act
+as they do while on. Machine Off, E-stop and `motion.enable` cancel it. Task
+now disables motion on an E-stop that arrives during it. `motion.motion-enabled`
+is TRUE from the moment the amplifiers are enabled.
+
+Tests: `drive-power-up`.

@@ -1,0 +1,471 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Fri, 1 Jan 2027 15:55:35 +0100
+Subject: [PATCH] motion: turn the machine on once the drives are ready
+
+Machine On reported the machine on in the cycle it enabled the amplifiers,
+although drives need time before they follow a command. Keep the joints
+holding position, with the amplifiers enabled, and report the machine on
+only once the drives are ready.
+
+motion.drives-ready (default TRUE) is the drives' ready signal and
+motion.power-up-time (default 0) a fixed wait before it is looked at, for
+drives without such a signal. Drives not ready within
+motion.power-up-timeout (default 10 s) of enabling the amplifiers turn the
+machine off with an error, as does losing the signal while on. With the
+pins left alone nothing changes.
+
+Until then motion.powering-up and EMC_TRAJ_STAT::powering_up (Python
+stat.powering_up) are true, and EMC_TRAJ_STAT::enabled is not, so task is
+not ON. They cover the initial spindle acquisition too. Motion refuses jogs,
+jog wheels, homing, moves, availability requests and external offsets
+meanwhile.
+
+Task takes an external E-stop during it as one of an enabled machine, and
+disables motion.
+---
+ docs/src/config/python-interface.adoc         |  4 ++
+ docs/src/man/man9/motion.9.adoc               | 20 +++++++++-
+ src/emc/motion/command.c                      | 24 ++++++-----
+ src/emc/motion/control.c                      | 40 +++++++++++++++++--
+ src/emc/motion/mot_priv.h                     | 11 +++++
+ src/emc/motion/motion.c                       |  4 ++
+ src/emc/motion/motion.h                       |  4 ++
+ src/emc/nml_intf/emc.cc                       |  1 +
+ src/emc/nml_intf/emc_nml.hh                   |  1 +
+ src/emc/nml_intf/emcops.cc                    |  1 +
+ src/emc/task/emctaskmain.cc                   |  3 +-
+ src/emc/task/taskintf.cc                      |  6 ++-
+ src/emc/usr_intf/axis/extensions/emcmodule.cc |  1 +
+ 13 files changed, 102 insertions(+), 18 deletions(-)
+
+diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
+index a9a64e6..ae3b47e 100644
+--- a/docs/src/config/python-interface.adoc
++++ b/docs/src/config/python-interface.adoc
+@@ -307,6 +307,10 @@ see <<python:reading-ini-values,ReadingINI file values>> for an example.
+ *position*:: '(returns tuple of floats)' -
+   trajectory position.
+ 
++*powering_up*:: '(returns boolean)' -
++  TRUE after STATE_ON until the drives are ready. task_state becomes
++  STATE_ON when it ends, unless the drives were not ready in time.
++
+ *probe_tripped*:: '(returns boolean)' -
+   flag, True if probe has tripped (latch).
+ 
+diff --git a/docs/src/man/man9/motion.9.adoc b/docs/src/man/man9/motion.9.adoc
+index 82fe047..593ca03 100644
+--- a/docs/src/man/man9/motion.9.adoc
++++ b/docs/src/man/man9/motion.9.adoc
+@@ -130,6 +130,12 @@ digital pins and two analog pins.
+   These pins are controlled by the M62 through M65 words.
+ *motion.distance-to-go* OUT FLOAT::
+   Distance remaining in the current move
++*motion.drives-ready* IN BIT::
++  TRUE when every drive that *joint.*__N__*.amp-enable-out* enables follows
++  its position command. After Machine On the joints hold position and the
++  machine turns on once this bit is TRUE. If it is FALSE while the machine
++  is on, the machine turns off and a message is displayed for the operator.
++  (default: TRUE)
+ *motion.enable* IN BIT::
+   If this bit is driven FALSE, motion stops, the machine is placed in
+   the "machine off" state, and a message is displayed for the operator.
+@@ -214,7 +220,8 @@ Note: feed-inhibit applies to G-code commands -- not jogs.
+   low coolant warnings, custom HAL component errors.
+   If driven TRUE this will disable a machine. Similar to spindle.amp-fault-in.
+ *motion.motion-enabled* OUT BIT::
+-  +
++  TRUE while the amplifiers are enabled, including while
++  *motion.powering-up* is TRUE.
+ *motion.motion-type* OUT S32::
+   These values are from src/emc/nml_intf/motion_types.h:
+ 
+@@ -234,6 +241,17 @@ Note: feed-inhibit applies to G-code commands -- not jogs.
+   
+ 
+ *motion.on-soft-limit* OUT BIT::
++*motion.power-up-time* IN FLOAT::
++  Seconds from enabling the amplifiers before *motion.drives-ready* is
++  looked at. Set it to the time the drives need to turn on when they have
++  no ready output. (default: 0)
++*motion.power-up-timeout* IN FLOAT::
++  Seconds from enabling the amplifiers within which the drives must be
++  ready. After it the machine turns off and a message is displayed for the
++  operator. (default: 10)
++*motion.powering-up* OUT BIT::
++  TRUE from Machine On until the drives are ready. Jogging, homing and
++  programs are refused meanwhile.
+ *motion.probe-input* IN BIT::
+   G38.n uses the value on this pin to determine when the probe has made contact.
+   TRUE for probe contact closed (touching), FALSE for probe contact open.
+diff --git a/src/emc/motion/command.c b/src/emc/motion/command.c
+index 6c22eed..4fa778f 100644
+--- a/src/emc/motion/command.c
++++ b/src/emc/motion/command.c
+@@ -159,7 +159,7 @@ STATIC int spindle_range_is_available(int first, int last)
+ 
+ int power_jog_permitted(int spindle)
+ {
+-    return GET_MOTION_ENABLE_FLAG() && GET_MOTION_TELEOP_FLAG() &&
++    return GET_MOTION_READY_FLAG() && GET_MOTION_TELEOP_FLAG() &&
+         !GET_MOTION_ERROR_FLAG() && get_allhomed() && !get_homing_is_active() &&
+         !availability_transition_busy() &&
+         !hal_get_bool(emcmot_hal_data->jog_inhibit) &&
+@@ -1052,7 +1052,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	       stop the jog. */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "JOG_CONT");
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
+-	    if (!GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_READY_FLAG()) {
+ 		reportError(_("Can't jog joint when not enabled."));
+ 		SET_JOINT_ERROR_FLAG(joint, 1);
+ 		break;
+@@ -1122,7 +1122,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* do an incremental jog */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "JOG_INCR");
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, " %d", joint_num);
+-	    if (!GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_READY_FLAG()) {
+ 		reportError(_("Can't jog joint when not enabled."));
+ 		SET_JOINT_ERROR_FLAG(joint, 1);
+ 		break;
+@@ -1203,7 +1203,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    if (joint == 0) {
+ 		break;
+ 	    }
+-	    if (!GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_READY_FLAG()) {
+ 		reportError(_("Can't jog joint when not enabled."));
+ 		SET_JOINT_ERROR_FLAG(joint, 1);
+ 		break;
+@@ -1290,7 +1290,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* emcmotInternal->coord_tp up a linear move */
+ 	    /* requires motion enabled, coordinated mode, not on limits */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "SET_LINE");
+-	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_READY_FLAG()) {
+ 		reportError(_("need to be enabled, in coord mode for linear move"));
+ 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
+ 		SET_MOTION_ERROR_FLAG(1);
+@@ -1362,7 +1362,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* emcmotInternal->coord_tp up a circular move */
+ 	    /* requires coordinated mode, enable on, not on limits */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "SET_CIRCLE");
+-	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_READY_FLAG()) {
+ 		reportError(_("need to be enabled, in coord mode for circular move"));
+ 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
+ 		SET_MOTION_ERROR_FLAG(1);
+@@ -1722,6 +1722,8 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 		emcmotInternal->enabling = 0;
+ 		emcmotInternal->availability_machine_on = 1;
+ 		emcmotInternal->availability_resource = 0;
++		/* Status shows the request as soon as it is echoed. */
++		SET_MOTION_POWERING_UP_FLAG(1);
+ 		if (emcmotConfig->kinType == KINEMATICS_INVERSE_ONLY) {
+ 		    emcmotInternal->teleoperating = 0;
+ 		    emcmotInternal->coordinating = 0;
+@@ -1831,7 +1833,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	            return;
+ 	        }
+ 	    }
+-	    if (!GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_READY_FLAG()) {
+ 		break;
+ 	    }
+ 	    emcmotInternal->home_request_command = emcmotCommand->commandNum;
+@@ -1992,7 +1994,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+             break;
+         }
+         if (emcmotCommand->available) {
+-            if (!GET_MOTION_ENABLE_FLAG() || !hal_get_bool(emcmot_hal_data->enable)) {
++            if (!GET_MOTION_READY_FLAG() || !hal_get_bool(emcmot_hal_data->enable)) {
+                 emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
+                 break;
+             }
+@@ -2039,7 +2041,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+             break;
+         }
+         if (emcmotCommand->available) {
+-            if (!GET_MOTION_ENABLE_FLAG() || !hal_get_bool(emcmot_hal_data->enable)) {
++            if (!GET_MOTION_READY_FLAG() || !hal_get_bool(emcmot_hal_data->enable)) {
+                 emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
+                 break;
+             }
+@@ -2061,7 +2063,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* emcmotInternal->coord_tp up a linear move */
+ 	    /* requires coordinated mode, enable off, not on limits */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "PROBE");
+-	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_READY_FLAG()) {
+ 		reportError(_("need to be enabled, in coord mode for probe move"));
+ 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
+ 		SET_MOTION_ERROR_FLAG(1);
+@@ -2142,7 +2144,7 @@ void emcmotCommandHandler_locked(void *arg, long servo_period)
+ 	    /* emcmotInternal->coord_tp up a linear move */
+ 	    /* requires coordinated mode, enable off, not on limits */
+ 	    rtapi_print_msg(RTAPI_MSG_DBG, "RIGID_TAP");
+-	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_ENABLE_FLAG()) {
++	    if (!GET_MOTION_COORD_FLAG() || !GET_MOTION_READY_FLAG()) {
+ 		reportError(_("need to be enabled, in coord mode for rigid tap move"));
+ 		emcmotStatus->commandStatus = EMCMOT_COMMAND_INVALID_COMMAND;
+ 		SET_MOTION_ERROR_FLAG(1);
+diff --git a/src/emc/motion/control.c b/src/emc/motion/control.c
+index f872c91..bb9c49d 100644
+--- a/src/emc/motion/control.c
++++ b/src/emc/motion/control.c
+@@ -137,6 +137,7 @@ static void check_for_faults(void);
+    it consists of code copied exactly from emc1.
+ */
+ static void set_operating_mode(void);
++static void process_power_up(void);
+ 
+ /* 'handle_jjogwheels()' reads jogwheels, decides if they should be
+    enabled, and if so, changes the free mode planner's target position
+@@ -261,12 +262,13 @@ void emcmotController(void *arg, long period)
+     process_probe_inputs();
+     check_for_faults();
+     set_operating_mode();
++    process_power_up();
+     if (!hal_get_bool(emcmot_hal_data->jog_inhibit)) {
+         handle_jjogwheels();
+     }
+     /* Always consume wheel input, including while a transition inhibits motion. */
+     axis_handle_jogwheels(GET_MOTION_TELEOP_FLAG(),
+-        GET_MOTION_ENABLE_FLAG() && !availability_transition_busy() &&
++        GET_MOTION_READY_FLAG() && !availability_transition_busy() &&
+         !emcmotStatus->on_soft_limit && !hal_get_bool(emcmot_hal_data->jog_inhibit),
+         get_homing_is_active(), axis_unavailable_joint);
+     int availability_homing = 0, homing_cleanup = 0;
+@@ -293,7 +295,7 @@ void emcmotController(void *arg, long period)
+ 
+     get_pos_cmds(period);
+     compute_screw_comp();
+-    hal_set_bool(emcmot_hal_data->eoffset_active, axis_plan_external_offsets(servo_period, GET_MOTION_ENABLE_FLAG(), get_allhomed(), axis_unavailable_joint));
++    hal_set_bool(emcmot_hal_data->eoffset_active, axis_plan_external_offsets(servo_period, GET_MOTION_READY_FLAG(), get_allhomed(), axis_unavailable_joint));
+     output_to_hal();
+     write_homing_out_pins(ALL_JOINTS);
+     update_status();
+@@ -1111,6 +1113,34 @@ static void process_availability(void)
+     }
+ }
+ 
++/* The amplifiers are enabled and the joints hold position, but motion stays
++ * refused until the drives are ready. Runs right after set_operating_mode(),
++ * so a machine that waits for nothing is ready in the cycle it is enabled. */
++static void process_power_up(void)
++{
++    if (GET_MOTION_ENABLE_FLAG()) {
++        int ready = hal_get_bool(emcmot_hal_data->drives_ready);
++        if (emcmotInternal->power_up) {
++            double elapsed = etime() - emcmotInternal->power_up_started;
++            int waited = !(elapsed < hal_get_real(emcmot_hal_data->power_up_time));
++            if (waited && ready) {
++                emcmotInternal->power_up = 0;
++            } else if (waited &&
++                       !(elapsed < hal_get_real(emcmot_hal_data->power_up_timeout))) {
++                reportError(_("drives not ready after %.1f s, machine switched off"),
++                    elapsed);
++                emcmotInternal->enabling = 0;
++            }
++        } else if (!ready) {
++            reportError(_("drives no longer ready, machine switched off"));
++            emcmotInternal->enabling = 0;
++        }
++        if (!emcmotInternal->enabling) set_operating_mode();
++    }
++    SET_MOTION_POWERING_UP_FLAG(emcmotInternal->availability_machine_on ||
++        emcmotInternal->power_up);
++}
++
+ static void joint_jog_abort_all(bool immediate)
+ {
+     int jNum;
+@@ -1453,6 +1483,7 @@ static void set_operating_mode(void)
+     axis_jog_abort_all(1);
+ 
+ 	SET_MOTION_ENABLE_FLAG(0);
++	emcmotInternal->power_up = 0;
+ 	/* don't clear the motion error flag, since that may signify why we
+ 	   just went into disabled state */
+     }
+@@ -1484,6 +1515,8 @@ static void set_operating_mode(void)
+             }
+ 	}
+ 	SET_MOTION_ENABLE_FLAG(1);
++	emcmotInternal->power_up = 1;
++	emcmotInternal->power_up_started = etime();
+ 	/* Re-enable explicitly acknowledges the previous motion fault. */
+         emcmotInternal->availability_motion_error = 0;
+ 	if (!emcmotInternal->availability_motion_error) { SET_MOTION_ERROR_FLAG(0); }
+@@ -1656,7 +1689,7 @@ static void handle_jjogwheels(void)
+ 	if (GET_MOTION_COORD_FLAG()) {
+ 	    continue;
+ 	}
+-	if (!GET_MOTION_ENABLE_FLAG()) {
++	if (!GET_MOTION_READY_FLAG()) {
+ 	    continue;
+ 	}
+ 	/* the jogwheel input for this joint must be enabled */
+@@ -2522,6 +2555,7 @@ static void output_to_hal(void)
+ 
+     /* output machine info to HAL for scoping, etc */
+     hal_set_bool(emcmot_hal_data->motion_enabled, GET_MOTION_ENABLE_FLAG());
++    hal_set_bool(emcmot_hal_data->powering_up, GET_MOTION_POWERING_UP_FLAG());
+     hal_set_bool(emcmot_hal_data->in_position, GET_MOTION_INPOS_FLAG());
+     hal_set_bool(emcmot_hal_data->coord_mode, GET_MOTION_COORD_FLAG());
+     hal_set_bool(emcmot_hal_data->teleop_mode, GET_MOTION_TELEOP_FLAG());
+diff --git a/src/emc/motion/mot_priv.h b/src/emc/motion/mot_priv.h
+index 374c34c..2e4eb2a 100644
+--- a/src/emc/motion/mot_priv.h
++++ b/src/emc/motion/mot_priv.h
+@@ -142,6 +142,10 @@ typedef struct {
+     hal_real_t adaptive_feed;	/* RPI: adaptive feedrate, 0.0 to 1.0 */
+     hal_bool_t feed_hold;	/* RPI: set TRUE to stop motion maskable with g53 P1*/
+     hal_bool_t feed_inhibit;	/* RPI: set TRUE to stop motion (non maskable)*/
++    hal_bool_t drives_ready;	/* RPI: drives follow the position command */
++    hal_real_t power_up_time;	/* RPI: seconds before drives_ready counts */
++    hal_real_t power_up_timeout;	/* RPI: seconds to wait for drives_ready */
++    hal_bool_t powering_up;	/* RPA: enabled, drives not ready yet */
+     hal_bool_t homing_inhibit;	/* RPI: set TRUE to inhibit homing*/
+     hal_bool_t jog_inhibit;	/* RPI: set TRUE to inhibit jogging*/
+     hal_bool_t jog_stop;	/* RPI: set TRUE to stop jogging following accel values*/
+@@ -325,6 +329,13 @@ int joint_is_lockable(int joint_num);
+ 
+ #define GET_MOTION_ENABLE_FLAG() (emcmotStatus->motionFlag & EMCMOT_MOTION_ENABLE_BIT ? 1 : 0)
+ 
++#define GET_MOTION_POWERING_UP_FLAG() (emcmotStatus->motionFlag & EMCMOT_MOTION_POWERING_UP_BIT ? 1 : 0)
++
++#define SET_MOTION_POWERING_UP_FLAG(fl) if (fl) emcmotStatus->motionFlag |= EMCMOT_MOTION_POWERING_UP_BIT; else emcmotStatus->motionFlag &= ~EMCMOT_MOTION_POWERING_UP_BIT;
++
++/* Enabled, and the drives are ready to move. */
++#define GET_MOTION_READY_FLAG() (GET_MOTION_ENABLE_FLAG() && !GET_MOTION_POWERING_UP_FLAG())
++
+ #define SET_MOTION_ENABLE_FLAG(fl) if (fl) emcmotStatus->motionFlag |= EMCMOT_MOTION_ENABLE_BIT; else emcmotStatus->motionFlag &= ~EMCMOT_MOTION_ENABLE_BIT;
+ 
+ #define GET_TRAJ_PLANNER_TYPE() (emcmotStatus->planner_type)
+diff --git a/src/emc/motion/motion.c b/src/emc/motion/motion.c
+index 43efa8c..baebd49 100644
+--- a/src/emc/motion/motion.c
++++ b/src/emc/motion/motion.c
+@@ -532,6 +532,10 @@ static int init_hal_io(void)
+     CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_IN, &(emcmot_hal_data->adaptive_feed), 1.0, "motion.adaptive-feed"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->feed_hold), 0, "motion.feed-hold"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->feed_inhibit), 0, "motion.feed-inhibit"));
++    CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->drives_ready), 1, "motion.drives-ready"));
++    CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_IN, &(emcmot_hal_data->power_up_time), 0.0, "motion.power-up-time"));
++    CALL_CHECK(hal_pin_new_real(mot_comp_id, HAL_IN, &(emcmot_hal_data->power_up_timeout), 10.0, "motion.power-up-timeout"));
++    CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_OUT, &(emcmot_hal_data->powering_up), 0, "motion.powering-up"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->homing_inhibit), 0, "motion.homing-inhibit"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->jog_inhibit), 0, "motion.jog-inhibit"));
+     CALL_CHECK(hal_pin_new_bool(mot_comp_id, HAL_IN, &(emcmot_hal_data->jog_stop), 0, "motion.jog-stop"));
+diff --git a/src/emc/motion/motion.h b/src/emc/motion/motion.h
+index 820cbd4..013f43b 100644
+--- a/src/emc/motion/motion.h
++++ b/src/emc/motion/motion.h
+@@ -317,6 +317,7 @@ extern "C" {
+   C is 1 if coordinated mode, 0 if in free mode
+   CE is 1 if coordinated mode error, 0 if not
+   T is 1 if we are in teleop mode.
++  Bit 0x20 is 1 from an accepted enable until the drives are ready.
+   */
+ 
+ /* bit masks */
+@@ -325,6 +326,7 @@ extern "C" {
+ #define EMCMOT_MOTION_COORD_BIT       0x0004
+ #define EMCMOT_MOTION_ERROR_BIT       0x0008
+ #define EMCMOT_MOTION_TELEOP_BIT      0x0010
++#define EMCMOT_MOTION_POWERING_UP_BIT 0x0020
+ 
+ /* joint flag type */
+     typedef unsigned short EMCMOT_JOINT_FLAG;
+@@ -859,6 +861,8 @@ typedef struct emcmot_internal_t {
+     int availability_motion_error; /* acknowledged by Abort or enable */
+     int availability_machine_on; /* serialized initial acquisitions */
+     int availability_resource;   /* serialized initial spindle acquisitions */
++    int power_up;                /* amplifiers enabled, drives not ready yet */
++    double power_up_started;     /* etime() when the amplifiers were enabled */
+     int home_request_command; /* commandNum of the last accepted home request */
+     int home_started_command; /* the same, once its home has been started */
+     int overriding;     /* non-zero means we've initiated an joint
+diff --git a/src/emc/nml_intf/emc.cc b/src/emc/nml_intf/emc.cc
+index 40a4da9..1dc873c 100644
+--- a/src/emc/nml_intf/emc.cc
++++ b/src/emc/nml_intf/emc.cc
+@@ -1855,6 +1855,7 @@ void EMC_TRAJ_STAT::update(CMS * cms)
+     cms->update(axis_mask);
+     cms->update((int *) &mode, 1);
+     cms->update(enabled);
++    cms->update(powering_up);
+     cms->update(inpos);
+     cms->update(queue);
+     cms->update(activeQueue);
+diff --git a/src/emc/nml_intf/emc_nml.hh b/src/emc/nml_intf/emc_nml.hh
+index bbbdf07..c2dec00 100644
+--- a/src/emc/nml_intf/emc_nml.hh
++++ b/src/emc/nml_intf/emc_nml.hh
+@@ -1053,6 +1053,7 @@ class EMC_TRAJ_STAT:public EMC_TRAJ_STAT_MSG {
+     EMC_TRAJ_MODE mode;	// EMC_TRAJ_MODE::FREE,
+     // EMC_TRAJ_MODE::COORD
+     bool enabled;		// non-zero means enabled
++    bool powering_up;		// turning on, drives not ready yet
+ 
+     bool inpos;			// non-zero means in position
+     int queue;			// number of pending motions, counting
+diff --git a/src/emc/nml_intf/emcops.cc b/src/emc/nml_intf/emcops.cc
+index 358ceec..a999fc5 100644
+--- a/src/emc/nml_intf/emcops.cc
++++ b/src/emc/nml_intf/emcops.cc
+@@ -75,6 +75,7 @@ EMC_TRAJ_STAT::EMC_TRAJ_STAT()
+     axis_mask(1),
+     mode(EMC_TRAJ_MODE::FREE),
+     enabled(OFF),
++    powering_up(false),
+     inpos(ON),
+     queue(0),
+     activeQueue(0),
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index 46c0a40..e60e63c 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -4799,7 +4799,8 @@ int main(int argc, char *argv[])
+ 	// synchronize subordinate states
+ 	if (emcStatus->io.aux.estop) {
+ 	    emcTaskStopClear();
+-	    if (emcStatus->motion.traj.enabled) {
++	    if (emcStatus->motion.traj.enabled ||
++		emcStatus->motion.traj.powering_up) {
+ 		emcTrajDisable();
+ 		emcTaskAbort();
+ 		emcIoAbort(EMC_ABORT::AUX_ESTOP);
+diff --git a/src/emc/task/taskintf.cc b/src/emc/task/taskintf.cc
+index 4e04b26..ffabd30 100644
+--- a/src/emc/task/taskintf.cc
++++ b/src/emc/task/taskintf.cc
+@@ -1778,9 +1778,11 @@ int emcTrajUpdate(EMC_TRAJ_STAT * stat)
+ 	   motionFlag & EMCMOT_MOTION_COORD_BIT ? EMC_TRAJ_MODE::COORD :
+ 	   EMC_TRAJ_MODE::FREE);
+ 
+-    /* enabled if motion enabled and all joints enabled */
++    /* enabled if motion and all joints are enabled and the drives are ready */
+     stat->enabled = 0;		/* start at disabled */
+-    if (emcmotStatus.motionFlag & EMCMOT_MOTION_ENABLE_BIT) {
++    stat->powering_up = emcmotStatus.motionFlag & EMCMOT_MOTION_POWERING_UP_BIT;
++    if ((emcmotStatus.motionFlag & EMCMOT_MOTION_ENABLE_BIT) &&
++	!stat->powering_up) {
+ 	for (joint = 0; joint < TrajConfig.Joints; joint++) {
+ /*! \todo Another #if 0 */
+ #if 0				/*! \todo FIXME - the axis flag has been moved to the joint struct */
+diff --git a/src/emc/usr_intf/axis/extensions/emcmodule.cc b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+index 6d04e64..870f526 100644
+--- a/src/emc/usr_intf/axis/extensions/emcmodule.cc
++++ b/src/emc/usr_intf/axis/extensions/emcmodule.cc
+@@ -1178,6 +1178,7 @@ static PyMemberDef Stat_members[] = {
+         "The current mode of the Motion controller. One of TRAJ_MODE_FREE,\n"
+         "TRAJ_MODE_COORD, or TRAJ_MODE_TELEOP." },
+     { "enabled", T_BOOL, O(motion.traj.enabled), READONLY, NULL},
++    { "powering_up", T_BOOL, O(motion.traj.powering_up), READONLY, NULL},
+     { "inpos", T_BOOL, O(motion.traj.inpos), READONLY, NULL},
+     { "queue", T_INT, O(motion.traj.queue), READONLY, NULL},
+     { "active_queue", T_INT, O(motion.traj.activeQueue), READONLY, NULL},

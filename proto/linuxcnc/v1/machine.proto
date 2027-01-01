@@ -315,6 +315,9 @@ message TrajectoryStat {
   bool feed_override_enabled = 32;
   bool adaptive_feed_enabled = 33;
   bool feed_hold_enabled = 34;
+  // Turning on: accepted, but the drives are not ready yet, so task is not ON.
+  // Ends with task ON, or off with an operator error.
+  bool powering_up = 36;
 }
 
 message MotionStat {
@@ -446,6 +449,7 @@ message TrajectoryStatDelta {
   optional bool feed_override_enabled = 32;
   optional bool adaptive_feed_enabled = 33;
   optional bool feed_hold_enabled = 34;
+  optional bool powering_up = 36;
   bool replace_available_axes = 35;
 }
 
