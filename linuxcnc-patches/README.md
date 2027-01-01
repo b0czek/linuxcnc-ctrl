@@ -520,7 +520,7 @@ Tests: `interp/pocket-offsets`, `pocket-offsets-task`,
 A program could leave the operator in other modes than before cycle start.
 Task now saves the modal state when it starts a program in AUTO (run, run from
 a line, or the first single step; not Resume or further steps) and puts it
-back when the program is over: after M2, M30, M99, the end of the file or `%`,
+back when the program is over: after M2, M30, the end of the file or `%`,
 and after an abort, an interpreter, motion or I/O error, E-stop and machine
 off. A program that only sets modes therefore no longer leaves them set.
 
@@ -534,6 +534,12 @@ off. A program that only sets modes therefore no longer leaves them set.
 - A spindle still on when the program is over (an interpreter error, or a
   file that ends without M2 or M30) keeps the program's S and G96/G97;
   another speed would change how fast it turns. The other modes are restored.
+- A program can release the spindle (0018) that the restored G95 follows.
+  Nothing is refused then: G95 is in effect, rapid moves work, and the next
+  G95 feed runs synchronized once the spindle is back or is refused until
+  then. It never runs as G94.
+- A restore command dropped by another abort is sent again, a limited number
+  of times; a refused one never is.
 - On a normal end the modes change once all queued motion is done. On an
   abort they change before `ON_ABORT_COMMAND`, which has the last word. No
   remap runs.

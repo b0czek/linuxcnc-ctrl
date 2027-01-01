@@ -1,11 +1,13 @@
 loadrt [KINS]KINEMATICS
 loadrt [EMCMOT]EMCMOT base_period_nsec=[EMCMOT]BASE_PERIOD servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS num_spindles=[TRAJ]SPINDLES
 loadrt flipflop count=2
+loadrt integ count=1
 
 addf motion-command-handler servo-thread
 addf motion-controller servo-thread
 addf flipflop.0 servo-thread
 addf flipflop.1 servo-thread
+addf integ.0 servo-thread
 
 net Xpos joint.0.motor-pos-cmd => joint.0.motor-pos-fb
 net Ypos joint.1.motor-pos-cmd => joint.1.motor-pos-fb
@@ -20,3 +22,9 @@ setp spindle.1.at-speed 1
 # latches: set by any spindle start, reset by the test
 net on0 spindle.0.on => flipflop.0.set
 net on1 spindle.1.on => flipflop.1.set
+
+# spindle 0 turns as commanded, for G95 feeds
+net speed0 spindle.0.speed-out-rps => integ.0.in spindle.0.speed-in
+net revs0 integ.0.out => spindle.0.revs
+# and is acquired and released at once, where the INI lets it be
+net owned0 spindle.0.availability-request => spindle.0.availability-ack

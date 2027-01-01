@@ -468,17 +468,111 @@ def run_from_line():
     check_position_model()
 
 
+def texts_of_errors():
+    texts = []
+    while True:
+        message = errors.poll()
+        if not message:
+            return texts
+        texts.append(message[1].strip())
+
+
+def feed_on_the_last_line():
+    before = prepare("G21 G8 G94 F100")
+    start("G1 X11\nM2 F100\n")
+    settle()
+    check_modes(before)
+
+
+def refused_feed(line):
+    """A G95 feed while the spindle is released: one error, no motion."""
+    status.poll()
+    place = list(status.position)
+    command.mdi(line)
+    check(command.wait_complete(5), linuxcnc.RCS_ERROR, "result of " + line)
+    settle()
+    time.sleep(0.2)
+    texts = texts_of_errors()
+    check(len(texts), 1, "errors %s" % texts)
+    check(all("unavailable spindle 0" in text for text in texts), True,
+          "reason in %s" % texts)
+    status.poll()
+    check(list(status.position), place, "place after " + line)
+
+
+def synchronized_feed(line, distance):
+    begin = hal.get_value("spindle.0.revs")
+    mdi(line)
+    turned = hal.get_value("spindle.0.revs") - begin
+    check(turned >= distance / 0.5, True,
+          "%s in %.2f revolutions" % (line, turned))
+
+
+def released_spindle():
+    """G95 and G96 come back while the program has released the spindle."""
+    for spindle_mode, rest in (("G97 S600", "M2\n"),
+                               ("G96 D1500 S120", "G1 X13 F60\nM2\n")):
+        mdi("M54 $0")
+        before = prepare("G21 G90 G8", "G95 F0.5", spindle_mode)
+        texts_of_errors()
+        start("G94 F600\nM55 $0\nG1 X11\n" + rest)
+        if "X13" in rest:
+            moving(1.2)
+            command.abort()
+        settle()
+        time.sleep(0.3)
+        check(texts_of_errors(), [], "errors after the program")
+        check_modes(before)
+        mdi("G0 X12")
+        check(texts_of_errors(), [], "errors of a rapid move")
+        refused_feed("G1 X13")
+        refused_feed("G2 X13 Y11 I1 J0")
+        check_modes(before)
+        # back again, each feed follows the spindle
+        mdi("M54 $0", "M3")
+        check(hal.get_value("spindle.0.speed-out"),
+              600.0 if "G97" in spindle_mode else 1500.0, "speed")
+        synchronized_feed("G1 X15", 3)
+        mdi("G0 X12")
+        synchronized_feed("G1 X14", 2)
+        check(texts_of_errors(), [], "errors with the spindle back")
+        mdi("M5")
+
+
+def estop_with_released_spindle():
+    mdi("M54 $0")
+    before = prepare("G21 G90 G8", "G95 F0.5", "G97 S600")
+    texts_of_errors()
+    start("G94 F60\nM55 $0\nG1 X15\nM2\n")
+    moving()
+    hal.set_p("iocontrol.0.emc-enable-in", "0")
+    wait(lambda: status.task_state == linuxcnc.STATE_ESTOP, "E-stop")
+    command.mode(linuxcnc.MODE_MANUAL)
+    settle()
+    time.sleep(0.3)
+    check(texts_of_errors(), [], "errors after E-stop")
+    hal.set_p("iocontrol.0.emc-enable-in", "1")
+    command.state(linuxcnc.STATE_ESTOP_RESET)
+    command.state(linuxcnc.STATE_ON)
+    settle()
+    check_modes(before)
+    mdi("M54 $0", "G0 X10", "M3")
+    synchronized_feed("G1 X13", 3)
+    check(texts_of_errors(), [], "errors with the spindle back")
+
+
 def g92():
-    # the operator's stays, moved along with nothing
-    mdi_g92 = ("G54", "G0 X0 Y0 Z0", "G92 X1 Y2", "G21 G8 G94 F100")
-    prepare(*mdi_g92)
+    # the operator's offset, with no other G92 in the program
+    prepare("G54", "G0 X0 Y0 Z0", "G92 X1 Y2", "G21 G8 G94 F100")
     offset = list(status.g92_offset)
-    start("G55\nG91\nF60\nG1 X5\nG92 X50\nG1 X3\nM2\n")
+    check(offset[:3], [-1.0, -2.0, 0.0], "G92 offset")
+    start("G55\nG91\nF60\nG1 X5\nM2\n")
     moving()
     command.abort()
     settle()
-    check(status.g92_offset[0] != 0, True, "G92 in effect after the abort")
-    # a G92 only read ahead does not take effect
+    check(list(status.g92_offset), offset, "G92 offset after the abort")
+    check_position_model()
+    # none before the program and one only read ahead: none after
     prepare("G54", "G21 G8 G94 F100")
     start("G91 F60\nG1 X5\nG92 X50\nG1 X3\nM2\n")
     moving()
@@ -493,7 +587,6 @@ def g92():
     check(status.g5x_index, 1, "system")
     check(status.g92_offset[0], 5.0, "G92 set by the program")
     check_position_model()
-    del offset
 
 
 def tool_offset_stays():
@@ -523,12 +616,7 @@ def m70_to_m73():
     # M72 without M70 in the program is an error, as it always was
     start("G91\nM72\nM2\n")
     settle()
-    texts = []
-    while True:
-        message = errors.poll()
-        if not message:
-            break
-        texts.append(message[1])
+    texts = texts_of_errors()
     check(any("missing M70/M73" in text for text in texts), True,
           "error for M72 without M70")
     check_modes(before)
@@ -546,12 +634,7 @@ o<auto> call
 M2
 """)
     settle()
-    texts = []
-    while True:
-        message = errors.poll()
-        if not message:
-            break
-        texts.append(message[1].strip())
+    texts = texts_of_errors()
     check("main 0.040000 0.000000" in texts, True, "M70/M72 in %s" % texts)
     check("sub 0.040000 0.000000 1.000000" in texts, True,
           "M73 in %s" % texts)
@@ -573,7 +656,7 @@ GROUP_SCENARIOS = {
     "end": [
         ends_normally, modes_only_program, small_feed_and_inch,
         css_spindle_left_on_keeps_surface_speed, second_spindle,
-        tool_offset_stays, m70_to_m73],
+        tool_offset_stays, m70_to_m73, feed_on_the_last_line],
     "abort": [
         abort, abort_without_reading_ahead_settling, estop_and_machine_off,
         external_estop, interpreter_error, motion_error,
@@ -583,10 +666,13 @@ GROUP_SCENARIOS = {
         hook_has_the_last_word, abort_in_sub_and_remap, single_step,
         pause_and_resume, run_from_line, g92],
     "remap": [restore_runs_no_remap],
+    "released": [released_spindle, estop_with_released_spindle],
 }
 for function in GROUP_SCENARIOS[os.environ["RESTORE_MODES_GROUP"]]:
     scenario(function)
 
+if current == "estop_with_released_spindle":
+    mdi("M54 $0")
 mdi("M5 $-1")
 print("%d failures" % len(failures))
 sys.exit(1 if failures else 0)
