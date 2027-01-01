@@ -1,0 +1,8 @@
+o<on_abort> sub
+o100 if [EXISTS[#<_hook>]]
+  o110 if [#<_hook> EQ 1]
+    G59
+  o110 endif
+o100 endif
+o<on_abort> endsub
+M2

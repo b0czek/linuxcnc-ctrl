@@ -1,0 +1,4 @@
+Patch 0037: the modes in effect at cycle start are put back when the program is
+over, however it ends. test-ui.py holds the scenarios; each directory runs one
+group of them and lists every one that failed. Latches in core_sim.hal record
+any spindle start. The remap group remaps F, which the restore must not run.

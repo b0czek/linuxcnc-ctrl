@@ -1,0 +1,878 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dariusz Majnert <dariusz.majnert@gmail.com>
+Date: Fri, 1 Jan 2027 16:35:15 +0100
+Subject: [PATCH] task: put back the modes from before a program when it is
+ over
+
+A program could leave the operator in other modes than before cycle start:
+M2 and M30 reset some modes to fixed defaults, an abort restored the modes of
+the line that was running, and F, S, G20/G21 and G54-G59.3 stayed as the
+program left them.
+
+Task now saves the modal state when it starts a program (run, run from a line,
+or the first single step) and puts it back when the program is over: after M2,
+M30, the end of the file or %, and after an abort, an interpreter, motion or
+I/O error, E-stop and machine off. Restored are units, plane, distance modes,
+lathe diameter mode, feed mode and F, G96 with its D limit, G97 and S for each
+spindle, G61/G61.1/G64 with P and Q, G98/G99 and the coordinate system. Cutter
+compensation ends off. M-code state, the motion mode, the tool length offset
+and G92 stay as they were left. Resume and further steps save nothing.
+
+Interp::save_program_modes() and restore_program_modes() change the modes
+through the functions that carry out their G-codes, not by executing G-code
+text, so remaps do not run, numbers are not rounded, and no axis, spindle or
+output can move. They are kept apart from the M70-M73 contexts. A spindle that
+is still on, after an interpreter error or a file that ends without M2 or M30,
+keeps the program's S and G96/G97, as another speed would change how fast it
+turns.
+
+On a normal end the modes are restored once everything the program queued is
+done. On an abort they are restored after the queue is cleared and before
+ON_ABORT_COMMAND, which has the last word. Restoring queues commands for
+motion and status; a second abort may discard them, so they are queued again
+until they have been issued. This replaces emcTaskStateRestore().
+
+Run from a line sends the coordinate system, path control and feed mode when
+it reaches the start line. The skipped lines' commands are thrown away, so a
+G94 program started that way from G95 waited for the spindle forever.
+
+M72 and the M73 return used to round F to 0.1 and S to a whole number, and
+restored G96 without its D limit. They keep both now.
+
+tests/statbuffer-g5x-abort expects the coordinate system from before the
+program after an abort. tests/motion-logger/mountaindew starts from a
+line and expects the modes sent there.
+---
+ docs/src/gcode/m-code.adoc                    |  20 ++
+ src/emc/nml_intf/canon.hh                     |  15 +-
+ src/emc/rs274ngc/interp_base.hh               |   5 +
+ src/emc/rs274ngc/interp_convert.cc            | 183 +++++++++++++++++-
+ src/emc/rs274ngc/interp_internal.hh           |  25 +++
+ src/emc/rs274ngc/rs274ngc_interp.hh           |   2 +
+ src/emc/rs274ngc/rs274ngc_pre.cc              |  16 +-
+ src/emc/task/emccanon.cc                      |  32 +++
+ src/emc/task/emctask.cc                       |  94 ++++++++-
+ src/emc/task/emctaskmain.cc                   |  26 ++-
+ src/emc/task/task.hh                          |   4 +-
+ .../mountaindew/expected.motion-logger        |   2 +
+ tests/statbuffer-g5x-abort/README             |   6 +-
+ tests/statbuffer-g5x-abort/test-ui.py         |  25 +--
+ 14 files changed, 418 insertions(+), 37 deletions(-)
+
+diff --git a/docs/src/gcode/m-code.adoc b/docs/src/gcode/m-code.adoc
+index 757bf92..8b02c12 100644
+--- a/docs/src/gcode/m-code.adoc
++++ b/docs/src/gcode/m-code.adoc
+@@ -80,6 +80,26 @@ Both of these commands have the following effects:
+ * Coolant is turned off (like 'M9').
+ * Rotary modulo path control is set to shortest path (like 'M26').
+ 
++[[mcode:modes-after-program]]
++When a program is over, LinuxCNC then puts back the modes that were in effect
++when it was started. It does so after 'M2', 'M30' and '%', and also after an
++abort, an error, E-stop and machine off:
++
++* units ('G20', 'G21'), plane ('G17' to 'G19.1'), distance modes ('G90', 'G91',
++  'G90.1', 'G91.1') and lathe diameter mode ('G7', 'G8')
++* feed rate mode ('G93' to 'G95') and 'F'
++* spindle control mode ('G96' with its 'D' limit, 'G97') and 'S'
++* path control mode ('G61', 'G61.1', 'G64' with 'P' and 'Q')
++* canned cycle return mode ('G98', 'G99')
++* coordinate system ('G54' to 'G59.3')
++
++Everything else stays as the program left it, such as the tool length offset
++and 'G92' offsets. No axis moves and no spindle starts or changes speed: a
++spindle that is still on when the program is over, which 'M2' and 'M30' prevent,
++keeps the program's 'S' and spindle control mode. A program that only sets
++modes therefore has no effect once it is over; use MDI or
++<<sub:ini:sec:rs274ngc,RS274NGC_STARTUP_CODE>> to set modes.
++
+ [NOTE]
+ Lines of code after M2/M30 will not be executed. Pressing `Cycle Start`
+ will start the program at the beginning of the file.
+diff --git a/src/emc/nml_intf/canon.hh b/src/emc/nml_intf/canon.hh
+index 45022c1..5012159 100644
+--- a/src/emc/nml_intf/canon.hh
++++ b/src/emc/nml_intf/canon.hh
+@@ -151,7 +151,8 @@ typedef struct {
+ 
+ typedef struct CanonConfig_t {
+     CanonConfig_t()
+-        : xy_rotation(0.0),
++        : g5xIndex(1),
++          xy_rotation(0.0),
+           rotary_unlock_for_traverse(-1),
+           g5xOffset{},
+           g92Offset{},
+@@ -173,6 +174,7 @@ typedef struct CanonConfig_t {
+           angular_move(0)
+     {}
+ 
++    int g5xIndex;
+     double xy_rotation;
+     int rotary_unlock_for_traverse; // jointnumber or -1
+ 
+@@ -268,6 +270,17 @@ extern void CANON_RESYNC_TOOL_OFFSET();
+    tool offset, which USE_TOOL_LENGTH_OFFSET sets at read-ahead time, goes
+    back to the offset motion was actually given. */
+ 
++extern void CANON_HOLD_SPINDLES(bool hold, unsigned running);
++/* Called from emctask around restoring the modes from before a program.
++   While held, SET_SPINDLE_SPEED records the speed and sends motion nothing,
++   so that no spindle starts or changes speed. running has a bit set for each
++   spindle that is on. */
++
++extern void CANON_RESEND_MODES();
++/* Called from emctask when a program is over: queues the coordinate system,
++   path control mode and feed synchronization canon holds. An abort discards
++   queued commands, so motion and status may not have been given them. */
++
+ extern void USE_LENGTH_UNITS(CANON_UNITS u);
+ 
+ /* Use the specified units for length. Conceptually, the units must
+diff --git a/src/emc/rs274ngc/interp_base.hh b/src/emc/rs274ngc/interp_base.hh
+index 03d302a..9ee8323 100644
+--- a/src/emc/rs274ngc/interp_base.hh
++++ b/src/emc/rs274ngc/interp_base.hh
+@@ -74,6 +74,11 @@ public:
+             double settings[ACTIVE_SETTINGS],
+             StateTag const &tag) = 0;
+     virtual int restore_from_tag(StateTag const &tag) = 0;
++    // Task saves the modes when it starts a program and restores them when
++    // the program is over, however it ended. See Interp::restore_program_modes.
++    virtual int save_program_modes() { return 0; }
++    virtual int restore_program_modes(unsigned /*running_spindles*/,
++                                      int /*g92_applied*/) { return 0; }
+     virtual void print_state_tag(StateTag const &tag) = 0;
+     virtual void set_loglevel(int level) = 0;
+     virtual void set_loop_on_main_m99(bool state) = 0;
+diff --git a/src/emc/rs274ngc/interp_convert.cc b/src/emc/rs274ngc/interp_convert.cc
+index 8ea5641..68f0da1 100644
+--- a/src/emc/rs274ngc/interp_convert.cc
++++ b/src/emc/rs274ngc/interp_convert.cc
+@@ -3606,13 +3606,13 @@ int Interp::gen_settings(
+ 		// sequence_number - no point in restoring
+ 		break;
+ 	    case GM_FIELD_FLOAT_FEED:
+-		snprintf(buf,sizeof(buf)," F%.1f", float_saved[i]);
++		snprintf(buf,sizeof(buf)," F%.10f", float_saved[i]);
+                 cmd += buf;
+ 		break;
+ 	    case GM_FIELD_FLOAT_SPEED:
+ 		// No S word on abort restore: the spindle was just stopped
+ 		if (include_spindle_speed) {
+-		    snprintf(buf,sizeof(buf)," S%.0f", float_saved[i]);
++		    snprintf(buf,sizeof(buf)," S%.10f", float_saved[i]);
+ 		    cmd += buf;
+ 		}
+ 		break;
+@@ -3702,11 +3702,11 @@ int Interp::gen_settings(
+ 	else if (
+ 	    float_saved[GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE] < 0)
+ 	    // Only P arg
+-	    snprintf(buf,sizeof(buf)," G64 P%f",
++	    snprintf(buf,sizeof(buf)," G64 P%.10f",
+ 		     float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE]);
+ 	else  // Both P, Q args
+ 	    snprintf(
+-		buf,sizeof(buf)," G64 P%f Q%f",
++		buf,sizeof(buf)," G64 P%.10f Q%.10f",
+ 		float_saved[GM_FIELD_FLOAT_PATH_TOLERANCE],
+ 		float_saved[GM_FIELD_FLOAT_NAIVE_CAM_TOLERANCE]);
+ 	cmd += buf;
+@@ -3832,6 +3832,7 @@ int Interp::save_settings(setup_pointer settings)
+       active_g_codes((int *)settings->sub_context[settings->call_level].saved_g_codes);
+       active_m_codes((int *)settings->sub_context[settings->call_level].saved_m_codes);
+       active_settings((double *)settings->sub_context[settings->call_level].saved_settings);
++      settings->sub_context[settings->call_level].saved_css_maximum = settings->css_maximum[0];
+ 
+       // TBD: any other state deemed important to save/restore should be added here
+       // context_struct might need to be extended too.
+@@ -3876,6 +3877,25 @@ int Interp::restore_settings(setup_pointer settings,
+ 	snprintf(buf,sizeof(buf), "G%d",settings->sub_context[from_level].saved_g_codes[5]/10);
+ 	CHKS(execute(buf) != INTERP_OK, _("M7x: restore_settings G20/G21 failed: '%s'"), cmd.c_str());
+     }
++
++    // G96 goes first, in a block of its own: gen_settings() knows no D word,
++    // and a G96 without one has no speed limit
++    const context &saved = settings->sub_context[from_level];
++    if (saved.saved_g_codes[13] == G_96 &&
++	(settings->active_g_codes[13] != G_96 ||
++	 settings->css_maximum[0] != saved.saved_css_maximum)) {
++	FORCE_LC_NUMERIC_C;
++	char buf[LINELEN];
++	if (saved.saved_css_maximum > 0)
++	    snprintf(buf, sizeof(buf), "G96 D%.10f S%.10f\n",
++		     saved.saved_css_maximum,
++		     saved.saved_settings[GM_FIELD_FLOAT_SPEED]);
++	else
++	    snprintf(buf, sizeof(buf), "G96 S%.10f\n",
++		     saved.saved_settings[GM_FIELD_FLOAT_SPEED]);
++	cmd += buf;
++	settings->active_g_codes[13] = G_96;
++    }
+     gen_settings(
+ 	(int *)settings->active_g_codes,
+ 	(int *)settings->sub_context[from_level].saved_g_codes,
+@@ -3915,6 +3935,161 @@ int Interp::restore_settings(setup_pointer settings,
+ }
+ 
+ 
++/**
++ * Remember the modes in effect as task starts a program, for
++ * restore_program_modes().
++ */
++int Interp::save_program_modes()
++{
++    program_modes_struct &saved = _setup.program_modes;
++
++    saved.length_units = _setup.length_units;
++    saved.plane = _setup.plane;
++    saved.distance_mode = _setup.distance_mode;
++    saved.ijk_distance_mode = _setup.ijk_distance_mode;
++    saved.lathe_diameter_mode = _setup.lathe_diameter_mode;
++    saved.retract_mode = _setup.retract_mode;
++    saved.control_mode = _setup.control_mode;
++    saved.tolerance = _setup.tolerance;
++    saved.naivecam_tolerance = _setup.naivecam_tolerance;
++    saved.origin_index = _setup.origin_index;
++    saved.feed_mode = _setup.feed_mode;
++    saved.feed_rate = _setup.feed_rate;
++    saved.active_spindle = _setup.active_spindle;
++    for (int s = 0; s < EMCMOT_MAX_SPINDLES; s++) {
++	saved.speed[s] = _setup.speed[s];
++	saved.spindle_mode[s] = _setup.spindle_mode[s];
++	saved.css_maximum[s] = _setup.css_maximum[s];
++    }
++    saved.valid = true;
++    return INTERP_OK;
++}
++
++/**
++ * Put back the modes save_program_modes() remembered, once: another call does
++ * nothing until the next save.
++ *
++ * This changes the modes through the functions that carry out their G-codes
++ * instead of executing G-code text, so that remapped codes are not run, no
++ * number is rounded, and nothing can move an axis or switch a spindle or an
++ * output. M-code state, the motion mode and the tool length offset stay.
++ *
++ * running_spindles has a bit set for each spindle that is still on. Such a
++ * spindle keeps the program's S and G96/G97: another speed would change how
++ * fast it turns with nobody asking for it. Its G96 S is converted if the
++ * units change, so that it goes on meaning the same surface speed.
++ *
++ * g92_applied is 1 or 0 if an abort left G92/G52 offsets in effect or not,
++ * and -1 if the program ran to its end. G92 is not a mode this restores, but
++ * read-ahead may have gone past a G92 that an abort then discarded.
++ */
++int Interp::restore_program_modes(unsigned running_spindles, int g92_applied)
++{
++    program_modes_struct &saved = _setup.program_modes;
++
++    if (!saved.valid)
++	return INTERP_OK;
++    saved.valid = false;
++
++    // leave any subroutine or remap the program ended in
++    reset();
++
++    // no compensation exit move; the position is synched afterwards
++    _setup.cutter_comp_side = CUTTER_COMP::OFF;
++    _setup.cutter_comp_firstmove = true;
++    _setup.arc_not_allowed = false;
++
++    // units first: the saved lengths are in them
++    const bool units_change = _setup.length_units != saved.length_units;
++    CHP(convert_length_units(
++	saved.length_units == CANON_UNITS_INCHES ? G_20 : G_21, &_setup));
++
++    _setup.active_spindle = saved.active_spindle;
++    for (int s = 0; s < _setup.num_spindles; s++) {
++	if (running_spindles & (1u << s)) {
++	    if (units_change &&
++		_setup.spindle_mode[s] == SPINDLE_MODE::CONSTANT_SURFACE) {
++		// m/min with G21, feet/min with G20
++		if (saved.length_units == CANON_UNITS_INCHES)
++		    _setup.speed[s] /= 0.3048;
++		else
++		    _setup.speed[s] *= 0.3048;
++		SET_SPINDLE_SPEED(s, _setup.speed[s]);
++	    }
++	    continue;
++	}
++	_setup.spindle_mode[s] = saved.spindle_mode[s];
++	_setup.css_maximum[s] = saved.css_maximum[s];
++	if (saved.spindle_mode[s] == SPINDLE_MODE::CONSTANT_RPM)
++	    SET_SPINDLE_MODE(s, 0);
++	else    // no D word: no limit, as convert_spindle_mode() does
++	    SET_SPINDLE_MODE(s, saved.css_maximum[s] > 0 ?
++			     saved.css_maximum[s] : 1e30);
++	_setup.speed[s] = saved.speed[s];
++	SET_SPINDLE_SPEED(s, saved.speed[s]);
++    }
++
++    SELECT_PLANE(saved.plane);
++    _setup.plane = saved.plane;
++    _setup.distance_mode = saved.distance_mode;
++    _setup.ijk_distance_mode = saved.ijk_distance_mode;
++    _setup.lathe_diameter_mode = saved.lathe_diameter_mode;
++    _setup.retract_mode = saved.retract_mode;
++
++    // At a normal end motion has what the interpreter has, so modes that did
++    // not change need no commands. An abort may have discarded some, and F, P
++    // and Q mean something else in other units.
++    const bool all = g92_applied >= 0 || units_change;
++
++    // G94 and G95 clear F, so F comes after them
++    if (all || _setup.feed_mode != saved.feed_mode) {
++	CHP(convert_feed_mode(
++	    saved.feed_mode == FEED_MODE::INVERSE_TIME ? G_93 :
++	    saved.feed_mode == FEED_MODE::UNITS_PER_MINUTE ? G_94 : G_95,
++	    &_setup));
++    }
++    if (all || _setup.feed_rate != saved.feed_rate) {
++	_setup.feed_rate = saved.feed_rate;
++	SET_FEED_RATE(saved.feed_rate);
++    }
++
++    if (all || _setup.control_mode != saved.control_mode ||
++	_setup.tolerance != saved.tolerance ||
++	_setup.naivecam_tolerance != saved.naivecam_tolerance) {
++	CHP(convert_control_mode(
++	    saved.control_mode == CANON_CONTINUOUS ? G_64 :
++	    saved.control_mode == CANON_EXACT_PATH ? G_61 : G_61_1,
++	    saved.tolerance, saved.naivecam_tolerance, 0.0, false, &_setup));
++    }
++
++    if (g92_applied >= 0) {
++	const bool applied =
++	    _setup.axis_offset_x || _setup.axis_offset_y ||
++	    _setup.axis_offset_z || _setup.AA_axis_offset ||
++	    _setup.BB_axis_offset || _setup.CC_axis_offset ||
++	    _setup.u_axis_offset || _setup.v_axis_offset ||
++	    _setup.w_axis_offset;
++	if (applied != (g92_applied != 0)) {
++	    block_struct block;
++	    init_block(&block);
++	    CHP(convert_axis_offsets(g92_applied ? G_92_3 : G_92_2, &block,
++				     &_setup));
++	}
++    }
++
++    if (all || _setup.origin_index != saved.origin_index) {
++	CHP(convert_coordinate_system(
++	    saved.origin_index < 7 ? 530 + 10 * saved.origin_index
++				   : 584 + saved.origin_index, &_setup));
++    }
++
++    write_g_codes((block_pointer) NULL, &_setup);
++    write_m_codes((block_pointer) NULL, &_setup);
++    write_settings(&_setup);
++    return INTERP_OK;
++}
++
++
+ /**
+  * Variation of restore_settings to pull state from a StateTag.
+  */
+diff --git a/src/emc/rs274ngc/interp_internal.hh b/src/emc/rs274ngc/interp_internal.hh
+index 88dfd7c..17456f4 100644
+--- a/src/emc/rs274ngc/interp_internal.hh
++++ b/src/emc/rs274ngc/interp_internal.hh
+@@ -633,6 +633,29 @@ struct pycontext {
+     pycontext_impl *impl;
+ };
+ 
++// The modes in effect when a program was started, put back when it is over
++// (see save_program_modes()). Kept apart from the M70-M73 contexts, whose
++// level 0 the main program and MDI use themselves.
++struct program_modes_struct {
++    bool valid = false;
++    CANON_UNITS length_units;
++    CANON_PLANE plane;
++    DISTANCE_MODE distance_mode;
++    DISTANCE_MODE ijk_distance_mode;
++    bool lathe_diameter_mode;
++    RETRACT_MODE retract_mode;
++    CANON_MOTION_MODE control_mode;
++    double tolerance;           // G64 P, in length_units
++    double naivecam_tolerance;  // G64 Q, in length_units
++    int origin_index;
++    FEED_MODE feed_mode;
++    double feed_rate;
++    int active_spindle;         // the spindle G95 follows
++    double speed[EMCMOT_MAX_SPINDLES];
++    SPINDLE_MODE spindle_mode[EMCMOT_MAX_SPINDLES];
++    double css_maximum[EMCMOT_MAX_SPINDLES];
++};
++
+ struct context_struct {
+     context_struct();
+     void clear();
+@@ -648,6 +671,7 @@ struct context_struct {
+     int saved_g_codes[ACTIVE_G_CODES];  // array of active G-codes
+     int saved_m_codes[ACTIVE_M_CODES];  // array of active M-codes
+     double saved_settings[ACTIVE_SETTINGS];     // array of feed, speed, etc.
++    double saved_css_maximum;           // G96 D word of spindle 0, 0 if not given
+     int call_type; // enum call_types
+     pycontext pystuff;
+     // Python-related stuff
+@@ -917,6 +941,7 @@ struct setup
+     const char *on_abort_command;
+     bool in_abort_command;      // running the ON_ABORT_COMMAND routine
+     bool in_startup_code;       // running the startup code at task init
++    program_modes_struct program_modes;
+     int_remap_map  g_remapped,m_remapped;
+     remap_map remaps;
+ #define INIT_FUNC  "__init__"
+diff --git a/src/emc/rs274ngc/rs274ngc_interp.hh b/src/emc/rs274ngc/rs274ngc_interp.hh
+index a2ca3ee..c489070 100644
+--- a/src/emc/rs274ngc/rs274ngc_interp.hh
++++ b/src/emc/rs274ngc/rs274ngc_interp.hh
+@@ -490,6 +490,8 @@ int read_dollar(char *line, int *counter, block_pointer block,
+  int save_settings(setup_pointer settings);
+  int restore_settings(setup_pointer settings, int from_level);
+  int restore_from_tag(StateTag const &tag) override;
++ int save_program_modes() override;
++ int restore_program_modes(unsigned running_spindles, int g92_applied) override;
+  int gen_settings(
+      int *int_current, int *int_saved,
+      double *float_current, double *float_saved,
+diff --git a/src/emc/rs274ngc/rs274ngc_pre.cc b/src/emc/rs274ngc/rs274ngc_pre.cc
+index 30b14b5..59e8dde 100644
+--- a/src/emc/rs274ngc/rs274ngc_pre.cc
++++ b/src/emc/rs274ngc/rs274ngc_pre.cc
+@@ -1363,6 +1363,7 @@ int Interp::init()
+   _setup.offset_map.clear();
+ 
+   _setup.lathe_diameter_mode = false;
++  _setup.program_modes.valid = false;
+   _setup.parameters[5599] = 1.0; // enable (DEBUG, ) output
+ 
+   memcpy(_readers, default_readers, sizeof(default_readers));
+@@ -2891,11 +2892,15 @@ int Interp::on_abort(int reason, const char *message)
+     _setup.mdi_interrupt = false;
+ 
+     /* A thread's queued override restore is lost when abort clears the
+-       interpreter list, so re-assert the modal state here. */
+-    if (_setup.speed_override[_setup.active_spindle]) {
+-        ENABLE_SPEED_OVERRIDE(_setup.active_spindle);
+-    } else {
+-        DISABLE_SPEED_OVERRIDE(_setup.active_spindle);
++       interpreter list, so re-assert the modal state here. For every spindle:
++       restoring the modes from before the program may have changed which one
++       is active. */
++    for (int s = 0; s < _setup.num_spindles; s++) {
++        if (_setup.speed_override[s]) {
++            ENABLE_SPEED_OVERRIDE(s);
++        } else {
++            DISABLE_SPEED_OVERRIDE(s);
++        }
+     }
+ 
+     // clear in case set by an interrupted remapped procedure
+@@ -3036,6 +3041,7 @@ context_struct::context_struct()
+     memset(saved_g_codes, 0, sizeof(saved_g_codes));
+     memset(saved_m_codes, 0, sizeof(saved_m_codes));
+     memset(saved_settings, 0, sizeof(saved_settings));
++    saved_css_maximum = 0.0;
+ }
+ 
+ void context_struct::clear()
+diff --git a/src/emc/task/emccanon.cc b/src/emc/task/emccanon.cc
+index 14f597f..8cee757 100644
+--- a/src/emc/task/emccanon.cc
++++ b/src/emc/task/emccanon.cc
+@@ -576,6 +576,7 @@ void SET_G5X_OFFSET(int index,
+     from_prog(pos);
+     /* convert to mm units */
+     canon.g5xOffset = pos;
++    canon.g5xIndex = index;
+ 
+     send_g5x_msg(index);
+ }
+@@ -2926,8 +2927,25 @@ void START_SPINDLE_COUNTERCLOCKWISE(int s, int wait_for_atspeed)
+     interp_list.append(std::move(msg));
+ }
+ 
++static bool spindles_held = false;
++static unsigned spindles_running = 0;
++
++void CANON_HOLD_SPINDLES(bool hold, unsigned running)
++{
++    spindles_held = hold;
++    spindles_running = running;
++}
++
+ void SET_SPINDLE_SPEED(int s, double speed_rpm)
+ {
++    if (spindles_held) {
++        if (!(spindles_running & (1u << s))) {
++            // an abort stops a spindle without telling canon
++            canon.spindle[s].dir = 0;
++        }
++        canon.spindle[s].speed = fabs(speed_rpm);
++        return;
++    }
+     interp_list.append(SPINDLE_SPEED_<EMC_SPINDLE_SPEED>(s, 0, speed_rpm));
+ }
+ 
+@@ -3105,6 +3123,20 @@ void USE_TOOL_LENGTH_OFFSET(const EmcPose& offset, const EmcPose& pocket_offset)
+     }
+ }
+ 
++void CANON_RESEND_MODES()
++{
++    send_g5x_msg(canon.g5xIndex);
++    send_g92_msg();
++    SET_XY_ROTATION(canon.xy_rotation);
++    SET_MOTION_CONTROL_MODE(canon.motionMode,
++                            TO_PROG_LEN(canon.motionTolerance));
++    if (canon.feed_mode) {
++        SET_FEED_RATE(canon.linearFeedRate);
++    } else {
++        STOP_SPEED_FEED_SYNCH();
++    }
++}
++
+ void CANON_RESYNC_TOOL_OFFSET()
+ {
+     // emcStatus->task.toolOffset is written when task issues
+diff --git a/src/emc/task/emctask.cc b/src/emc/task/emctask.cc
+index 01ab718..0734142 100644
+--- a/src/emc/task/emctask.cc
++++ b/src/emc/task/emctask.cc
+@@ -227,15 +227,89 @@ int emcTaskHalt()
+     return 0;
+ }
+ 
+-int emcTaskStateRestore()
++/*
++  A program does not change the modes the operator left: the modal state in
++  effect when it starts is put back when it is over, whether it ran to its
++  end, was aborted or failed. The interpreter keeps the saved modes
++  (Interp::save_program_modes()).
++
++  Restoring queues commands that bring motion and status in line. Another
++  abort, E-stop or mode change may discard them before they were issued, so
++  they are queued again then; the saved modes themselves are used only once.
++  */
++enum class PROGRAM_MODES {
++    NONE,	// no program is active
++    SAVED,	// a program runs
++    RESTORED	// restored, the queued commands are not all issued
++};
++static PROGRAM_MODES program_modes = PROGRAM_MODES::NONE;
++
++void emcTaskSaveProgramModes()
++{
++    if (pinterp->save_program_modes() == INTERP_OK) {
++	program_modes = PROGRAM_MODES::SAVED;
++    }
++}
++
++// Spindles the end of the program leaves on: an interpreter error and a file
++// that ends without M2 or M30 do not stop them.
++static unsigned spindles_left_running()
++{
++    unsigned running = 0;
++    for (int s = 0; s < emcStatus->motion.traj.spindles; s++) {
++	bool on = emcStatus->motion.spindle[s].enabled;
++	// an interpreter error keeps the command that is about to be issued
++	if (emcTaskCommand && emcTaskCommand->_type == EMC_SPINDLE_ON_TYPE &&
++	    static_cast<EMC_SPINDLE_ON *>(emcTaskCommand.get())->spindle == s) {
++	    on = true;
++	}
++	if (emcTaskCommand && emcTaskCommand->_type == EMC_SPINDLE_OFF_TYPE &&
++	    static_cast<EMC_SPINDLE_OFF *>(emcTaskCommand.get())->spindle == s) {
++	    on = false;
++	}
++	if (on) running |= 1u << s;
++    }
++    return running;
++}
++
++/*
++  Call when a program is over, or when queued commands were discarded.
++  Returns true if it queued anything. spindles_stopped: the caller has just
++  stopped all spindles, which status does not show yet.
++  */
++bool emcTaskRestoreProgramModes(bool aborted, bool spindles_stopped)
++{
++    if (program_modes == PROGRAM_MODES::NONE) {
++	return false;
++    }
++
++    const unsigned running = spindles_stopped ? 0 : spindles_left_running();
++    CANON_HOLD_SPINDLES(true, running);
++    if (program_modes == PROGRAM_MODES::SAVED) {
++	const EmcPose &g92 = emcStatus->task.g92_offset;
++	const bool g92_applied =
++	    g92.tran.x || g92.tran.y || g92.tran.z ||
++	    g92.a || g92.b || g92.c || g92.u || g92.v || g92.w;
++	int retval = pinterp->restore_program_modes(
++	    running, aborted ? g92_applied : -1);
++	if (retval > INTERP_MIN_ERROR) {
++	    print_interp_error(retval);
++	}
++    }
++    if (aborted) {
++	CANON_RESEND_MODES();
++    }
++    CANON_HOLD_SPINDLES(false, 0);
++    program_modes = PROGRAM_MODES::RESTORED;
++    return true;
++}
++
++// Called every cycle: once issued, the restored modes need no repeating.
++void emcTaskProgramModesSettle(bool queue_empty)
+ {
+-    int res = 0;
+-    // Do NOT restore on MDI command
+-    if (emcStatus->task.mode == EMC_TASK_MODE::AUTO) {
+-        // Validity of state tag checked within restore function
+-        res = pinterp->restore_from_tag(emcStatus->motion.traj.tag);
++    if (program_modes == PROGRAM_MODES::RESTORED && queue_empty) {
++	program_modes = PROGRAM_MODES::NONE;
+     }
+-    return res;
+ }
+ 
+ void emcTaskQueueTaskPlanSynchCmd()
+@@ -314,6 +388,7 @@ int emcTaskSetMode(EMC_TASK_MODE mode)
+ 	// go to mdi mode
+ 	emcTrajSetMode(EMC_TRAJ_MODE::COORD);
+ 	emcTaskAbort();
++	emcTaskRestoreProgramModes(true, false);
+ 	emcTaskPlanSynch();
+ 	mdiOrAuto = EMC_TASK_MODE::MDI;
+ 	break;
+@@ -322,6 +397,7 @@ int emcTaskSetMode(EMC_TASK_MODE mode)
+ 	// go to auto mode
+ 	emcTrajSetMode(EMC_TRAJ_MODE::COORD);
+ 	emcTaskAbort();
++	emcTaskRestoreProgramModes(true, false);
+ 	emcTaskPlanSynch();
+ 	mdiOrAuto = EMC_TASK_MODE::AUTO;
+ 	break;
+@@ -474,6 +550,7 @@ int emcTaskPlanInit()
+     else  _is = NULL;
+     interp.ini_load(emc_inifile);
+     waitFlag = 0;
++    program_modes = PROGRAM_MODES::NONE;
+ 
+     int retval = interp.init();
+     // In task, enable M99 main program endless looping
+@@ -561,6 +638,7 @@ int emcTaskPlanSynch()
+     int retval = interp.synch();
+     if (retval == INTERP_ERROR) {
+         emcTaskAbort();
++        emcTaskRestoreProgramModes(true, false);
+     }
+ 
+     if (emc_debug & EMC_DEBUG_INTERP) {
+@@ -870,6 +948,8 @@ int emcAbortCleanup(EMC_ABORT reason, const char *message)
+     // failure that triggered it has already taken effect, so its errors do
+     // not explain why a command was refused.
+     CommandErrorSerialScope background(0);
++    // before the handler, so that it has the last word
++    emcTaskRestoreProgramModes(true, reason != EMC_ABORT::INTERPRETER_ERROR);
+     int status = interp.on_abort((int)reason,message);
+     if (status > INTERP_MIN_ERROR)
+ 	print_interp_error(status);
+diff --git a/src/emc/task/emctaskmain.cc b/src/emc/task/emctaskmain.cc
+index 46c0a40..0b31110 100644
+--- a/src/emc/task/emctaskmain.cc
++++ b/src/emc/task/emctaskmain.cc
+@@ -694,6 +694,7 @@ extern void emcTaskQueueTaskPlanSynchCmd();
+ 
+ static EMC_TASK_INTERP interpResumeState = EMC_TASK_INTERP::IDLE;
+ static int programStartLine = 0;	// which line to run program from
++static bool skippedCommands = false;	// starting there threw commands away
+ // how long the interp list can be
+ 
+ int stepping = 0;
+@@ -887,6 +888,9 @@ interpret_again:
+ 				// we're stepping over lines, so check them
+ 				// for
+ 				// limits, etc. and clear then out
++				if (interp_list.len() > 0) {
++				    skippedCommands = true;
++				}
+ 				if (0 != checkInterpList(&interp_list,
+ 							 emcStatus)) {
+ 				    // problem with actions, so do same as we
+@@ -918,6 +922,15 @@ interpret_again:
+ 				    (emcTaskPlanLevel() == 0))  {
+ 
+ 				    emcTaskPlanSynch();
++				    // the modes the skipped lines set were
++				    // thrown away with their commands; without
++				    // them a G94 program started from G95
++				    // would wait for the spindle forever
++				    if (skippedCommands) {
++					CANON_HOLD_SPINDLES(true, ~0u);
++					CANON_RESEND_MODES();
++					CANON_HOLD_SPINDLES(false, 0);
++				    }
+ 
+                                     // reset programStartLine so we don't fall into our stepping routines
+                                     // if we happen to execute lines before the current point later (due to subroutines).
+@@ -1041,6 +1054,10 @@ void readahead_waiting(void)
+ 			("emcTaskPlanClose() called at %s:%d\n",
+ 			 __FILE__, __LINE__);
+ 		}
++	    }
++	    // the program is over and everything it queued is done
++	    const bool restored = emcTaskRestoreProgramModes(false, false);
++	    if (was_open || restored) {
+ 		// then resynch interpreter
+ 		emcTaskQueueTaskPlanSynchCmd();
+ 	    } else {
+@@ -3201,11 +3218,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	emcTaskStopClear();
+ 	// abort everything
+ 	emcTaskAbort();
+-	// KLUDGE call motion abort before state restore to make absolutely sure no
+-	// stray restore commands make it down to motion
+ 	emcMotionAbort();
+-	// Then call state restore to update the interpreter
+-	emcTaskStateRestore();
+         emcIoAbort(EMC_ABORT::TASK_ABORT);
+     for (int s = 0; s < emcStatus->motion.traj.spindles; s++) emcSpindleAbort(s);
+ 	mdi_execute_abort();
+@@ -3265,6 +3278,7 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 		emcTaskResetSteppingState();
+ 
+ 		// now queue up command to resynch interpreter
++		emcTaskRestoreProgramModes(true, false);
+ 		emcTaskQueueTaskPlanSynchCmd();
+ 	    }
+ 	    retval = emcTaskSetMode(mode_msg->mode);
+@@ -3465,6 +3479,8 @@ static int emcTaskIssueCommand(NMLmsg * cmd)
+ 	}
+ 	run_msg = reinterpret_cast<EMC_TASK_PLAN_RUN *>(cmd);
+ 	programStartLine = run_msg->line;
++	skippedCommands = false;
++	emcTaskSaveProgramModes();
+ 	emcStatus->task.interpState = EMC_TASK_INTERP::READING;
+ 	emcStatus->task.task_paused = 0;
+ 	retval = 0;
+@@ -4781,6 +4797,8 @@ int main(int argc, char *argv[])
+ 	if (0 != emcTaskExecute()) {
+ 	    taskExecuteError = 1;
+ 	}
++	emcTaskProgramModesSettle(interp_list.len() == 0 &&
++				  emcTaskCommand == NULL);
+ 	// update subordinate status
+ 
+ 	emcMotionUpdate(&emcStatus->motion);
+diff --git a/src/emc/task/task.hh b/src/emc/task/task.hh
+index 010dc97..f82677c 100644
+--- a/src/emc/task/task.hh
++++ b/src/emc/task/task.hh
+@@ -32,7 +32,9 @@ bool jogging_is_active(void);
+ 
+ int emcTaskInit();
+ int emcTaskHalt();
+-int emcTaskStateRestore();
++void emcTaskSaveProgramModes();
++bool emcTaskRestoreProgramModes(bool aborted, bool spindles_stopped);
++void emcTaskProgramModesSettle(bool queue_empty);
+ int emcTaskAbort();
+ void mdi_execute_abort(void);
+ void emcTaskCancelAvailability();
+diff --git a/tests/motion-logger/mountaindew/expected.motion-logger b/tests/motion-logger/mountaindew/expected.motion-logger
+index f5b60ef..065df55 100644
+--- a/tests/motion-logger/mountaindew/expected.motion-logger
++++ b/tests/motion-logger/mountaindew/expected.motion-logger
+@@ -122,6 +122,8 @@ JOG_ABORT joint=12
+ JOG_ABORT joint=13
+ JOG_ABORT joint=14
+ JOG_ABORT joint=15
++SET_TERM_COND termCond=2, tolerance=0.001
++SET_SPINDLESYNC sync=0.000000, flags=0x00000000
+ SET_LINE x=2, y=0, z=0, a=0, b=0, c=0, u=0, v=0, w=0, id=4, motion_type=2, vel=0.666667, ini_maxvel=400, acc=1000, turn=-1
+ SET_LINE x=3, y=0, z=0, a=0, b=0, c=0, u=0, v=0, w=0, id=5, motion_type=2, vel=0.666667, ini_maxvel=400, acc=1000, turn=-1
+ SET_LINE x=3, y=4, z=0, a=0, b=0, c=0, u=0, v=0, w=0, id=6, motion_type=2, vel=0.666667, ini_maxvel=400, acc=1000, turn=-1
+diff --git a/tests/statbuffer-g5x-abort/README b/tests/statbuffer-g5x-abort/README
+index c9ec809..fd95d03 100644
+--- a/tests/statbuffer-g5x-abort/README
++++ b/tests/statbuffer-g5x-abort/README
+@@ -6,10 +6,10 @@ If this breaks, MDI command motion, mode line settings and system
+ parameters will follow interp's idea of state, which is probably that
+ where the program had run to a queue buster or to exit, whichever
+ comes first, whereas preview DROs and origin will match the status
+-channel's idea of state, which is that of the running program just
+-prior to the abort.
++channel's idea of state.  Both must be the state from before the program
++was started, which an abort restores.
+ 
+-This test runs a program that starts in G55 and aborts during a slow
++This test sets G54, runs a program that starts in G55 and aborts during a slow
+ move; were the program to continue, it would switch to G56 before
+ hitting a queue buster.  Before program run, coordinate systems are
+ given distinct settings so that after aborting, status channel and
+diff --git a/tests/statbuffer-g5x-abort/test-ui.py b/tests/statbuffer-g5x-abort/test-ui.py
+index e219b38..39777df 100755
+--- a/tests/statbuffer-g5x-abort/test-ui.py
++++ b/tests/statbuffer-g5x-abort/test-ui.py
+@@ -48,13 +48,14 @@ c.abort()
+ c.wait_complete()
+ s.poll()
+ 
+-# The program was aborted in g55; check
+-if not 550 in s.gcodes:
+-    print("Current coordinate system is G%d, not G55" % \
++# The program was aborted in g55, and read ahead to g56; the system from
++# before it was started is back
++if not 540 in s.gcodes:
++    print("Current coordinate system is G%d, not G54" % \
+         ([i/10 for i in s.gcodes if i >= 540 and i < 600] + [None])[0])
+     retval = 1
+ else:
+-    print("Current coordinate system is G55")
++    print("Current coordinate system is G54")
+ 
+ # MDI G0 takes us to the programmed location in G54
+ c.mode(linuxcnc.MODE_MDI)
+@@ -70,21 +71,21 @@ if math.fabs(s.position[1]) > 0.000001:
+     print("'G0 X0 Y0 Z0' took us to Y=%.6f, should be 0" % s.position[1])
+     retval = 1
+ 
+-if math.fabs(s.position[2] + 5) > 0.000001:
+-    print("'G0 X0 Y0 Z0' took us to Z=%.6f, should be -5" % s.position[2])
++if math.fabs(s.position[2] + 4) > 0.000001:
++    print("'G0 X0 Y0 Z0' took us to Z=%.6f, should be -4" % s.position[2])
+     retval = 1
+ 
+-c.mdi('(debug,G53+#5220 ?= G55; Z#5422 ?= Z0.0)')
++c.mdi('(debug,G53+#5220 ?= G54; Z#5422 ?= Z0.0)')
+ c.wait_complete()
+ err = e.poll()
+ print(err)
+ 
+ s.poll()
+-if s.g5x_index != 2:
+-    print("status has wrong g5x index: %d (expected 2)" % s.g5x_index)
++if s.g5x_index != 1:
++    print("status has wrong g5x index: %d (expected 1)" % s.g5x_index)
+     retval = 1
+ else:
+-    print("status has correct g5x index:  2")
++    print("status has correct g5x index:  1")
+ 
+ if math.fabs(s.g5x_offset[0]) > 0.000001:
+     print("g5x_offset.x is %.6f, should be 0" % s.g5x_offset[0])
+@@ -94,8 +95,8 @@ if math.fabs(s.g5x_offset[1]) > 0.000001:
+     print("g5x_offset.y is %.6f, should be 0" % s.g5x_offset[1])
+     retval = 1
+ 
+-if math.fabs(s.g5x_offset[2] + 5) > 0.000001:
+-    print("g5x_offset.z is %.6f, should be -5" % s.g5x_offset[2])
++if math.fabs(s.g5x_offset[2] + 4) > 0.000001:
++    print("g5x_offset.z is %.6f, should be -4" % s.g5x_offset[2])
+     retval = 1
+ 
+ if retval == 0:

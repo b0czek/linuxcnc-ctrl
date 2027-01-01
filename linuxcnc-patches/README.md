@@ -514,3 +514,38 @@ without measuring again; touch it off again where finish accuracy matters.
 
 Tests: `interp/pocket-offsets`, `pocket-offsets-task`,
 `pocket-offsets-refused`.
+
+### 0037 — Put back the modes from before a program when it is over
+
+A program could leave the operator in other modes than before cycle start.
+Task now saves the modal state when it starts a program in AUTO (run, run from
+a line, or the first single step; not Resume or further steps) and puts it
+back when the program is over: after M2, M30, M99, the end of the file or `%`,
+and after an abort, an interpreter, motion or I/O error, E-stop and machine
+off. A program that only sets modes therefore no longer leaves them set.
+
+- Restored: G20/G21, plane, G90/G91, G90.1/G91.1, G7/G8, G93-G95 and F,
+  G96 with its D limit, G97 and S for each spindle, G61/G61.1/G64 with P and
+  Q, G98/G99 and G54-G59.3. Coordinate system offsets are never written.
+  Cutter compensation always ends off.
+- Not restored: M-code state (spindle, coolant, overrides, outputs), the
+  motion mode, the tool length offset, G92, the G64 R planner type and
+  switched kinematics. Nothing starts, stops or moves.
+- A spindle still on when the program is over (an interpreter error, or a
+  file that ends without M2 or M30) keeps the program's S and G96/G97;
+  another speed would change how fast it turns. The other modes are restored.
+- On a normal end the modes change once all queued motion is done. On an
+  abort they change before `ON_ABORT_COMMAND`, which has the last word. No
+  remap runs.
+- M70-M73 work as before, but M72 and the M73 return no longer round F to 0.1
+  and S to a whole number, or drop the D limit of G96.
+- Run from a line sends the coordinate system, path control and feed mode at
+  the start line. A G94 program started that way from G95 waited for the
+  spindle forever.
+- Interpreter-only users, such as a preview, never save and see no change.
+
+Upstream `tests/statbuffer-g5x-abort` expects the coordinate system from
+before the program after an abort; `tests/motion-logger/mountaindew` expects
+the modes sent at its start line.
+
+Tests: `restore-modes`, `interp/m72-exact`.

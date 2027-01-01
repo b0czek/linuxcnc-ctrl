@@ -1,0 +1,7 @@
+o<m410> sub
+G91 G94 F60
+G1 X1
+G1 X5
+G90
+o<m410> endsub
+M2

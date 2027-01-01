@@ -1,0 +1,2 @@
+M72 gives back F, S and the G64 tolerances exactly, in the right feed mode, and
+G96 with its D word (the speed limit).
