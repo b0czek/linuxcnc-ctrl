@@ -135,6 +135,13 @@ class CommandTaskReactor final : public ::grpc::ServerUnaryReactor {
   }
 
   void complete(const CommandResult& result) {
+    // A failed response says the command did not take effect. This one may
+    // have, so the call itself fails.
+    if (result.state == CommandState::Failed &&
+        result.failure == CommandFailure::OutcomeUnknown) {
+      finish({::grpc::StatusCode::UNKNOWN, result.error});
+      return;
+    }
     gate_->finish([&](CommandTaskReactor& reactor) {
       reactor.response_->set_command_sequence(result.accepted_sequence);
       if (result.state == CommandState::Failed) {

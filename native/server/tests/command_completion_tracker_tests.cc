@@ -16,6 +16,7 @@ using State = NmlCommandEcho::State;
 struct Outcome {
   bool completed = false;
   std::optional<std::string> failure;
+  std::optional<CommandFailure> kind;
 
   bool pending() const { return !completed && !failure; }
 };
@@ -24,7 +25,10 @@ void track(NmlCommandCompletionTracker& tracker, std::int32_t serial,
            Outcome& outcome) {
   tracker.track(
       serial, [&outcome] { outcome.completed = true; },
-      [&outcome](std::string error) { outcome.failure = std::move(error); });
+      [&outcome](std::string error, CommandFailure kind) {
+        outcome.failure = std::move(error);
+        outcome.kind = kind;
+      });
 }
 
 // A tracker that has observed LinuxCNC idle after command 6.
@@ -112,7 +116,10 @@ void track_mdi(NmlCommandCompletionTracker& tracker, std::int32_t serial,
   tracker.track(
       serial, NmlCompletionRule::IdleWhenOvertaken,
       [&outcome] { outcome.completed = true; },
-      [&outcome](std::string error) { outcome.failure = std::move(error); });
+      [&outcome](std::string error, CommandFailure kind) {
+        outcome.failure = std::move(error);
+        outcome.kind = kind;
+      });
 }
 
 NmlCommandEcho echo(std::int32_t serial, State state, bool idle) {
@@ -154,6 +161,24 @@ void overtaken_mdi_stamped_error_rejects_test() {
   assert(mdi.failure == "Unknown g code used");
 }
 
+void lost_status_leaves_the_outcome_unknown_test() {
+  IdleTracker idle;
+  auto& tracker = idle.tracker;
+  Outcome refused;
+  Outcome written;
+  Outcome written_after_loss;
+  track(tracker, 7, refused);
+  track(tracker, 8, written);
+  tracker.error_read(7, "Bad character 'Q' used");
+  tracker.observe({7, State::Error});
+  tracker.channel_failed();
+  track(tracker, 9, written_after_loss);
+
+  assert(refused.kind == CommandFailure::Refused);
+  assert(written.kind == CommandFailure::OutcomeUnknown);
+  assert(written_after_loss.kind == CommandFailure::OutcomeUnknown);
+}
+
 }  // namespace
 
 int main() {
@@ -165,5 +190,6 @@ int main() {
   overtaken_mdi_waits_for_idle_test();
   mdi_echoed_done_completes_test();
   overtaken_mdi_stamped_error_rejects_test();
+  lost_status_leaves_the_outcome_unknown_test();
   return 0;
 }

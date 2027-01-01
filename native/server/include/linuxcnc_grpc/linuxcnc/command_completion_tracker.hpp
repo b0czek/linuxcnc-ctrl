@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "linuxcnc_grpc/command_coordinator.hpp"
+
 namespace linuxcnc::server {
 
 namespace detail {
@@ -79,10 +81,13 @@ struct NmlCommandEcho {
 // IdleWhenOvertaken, has moved past it and reports task idle. Under
 // FinishedReport the status's list of finished commands decides once it
 // names the command; until then a status that moved past it does not.
+//
+// A command that times out or loses the status channel fails with
+// CommandFailure::OutcomeUnknown: it was written, so it may have run.
 class NmlCommandCompletionTracker {
  public:
   using Completion = std::function<void()>;
-  using Failure = std::function<void(std::string)>;
+  using Failure = std::function<void(std::string, CommandFailure)>;
 
   static constexpr const char* kRejectedMessage =
       "LinuxCNC rejected the command";

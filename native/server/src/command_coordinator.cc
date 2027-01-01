@@ -219,19 +219,20 @@ void CommandCoordinator::run() {
     try {
       if (item.context_action) {
         bool deferred = false;
-        CommandContext context{mark_accepted,
-                               {},
-                               [&deferred] { deferred = true; },
-                               [state = item.state] {
-                                 transition(state, CommandState::Completed);
-                               },
-                               [state = item.state](std::string error) {
-                                 transition(state, CommandState::Failed,
-                                            std::move(error));
-                               },
-                               [this](std::chrono::milliseconds limit) {
-                                 return hold_normal_commands(limit);
-                               }};
+        CommandContext context{
+            mark_accepted,
+            {},
+            [&deferred] { deferred = true; },
+            [state = item.state] {
+              transition(state, CommandState::Completed);
+            },
+            [state = item.state](std::string error, CommandFailure failure) {
+              transition(state, CommandState::Failed, std::move(error), 0,
+                         failure);
+            },
+            [this](std::chrono::milliseconds limit) {
+              return hold_normal_commands(limit);
+            }};
         item.context_action(context);
         if (!deferred) transition(item.state, CommandState::Completed);
       } else {
@@ -250,7 +251,8 @@ void CommandCoordinator::run() {
 
 void CommandCoordinator::transition(
     const std::shared_ptr<CommandTicket::State>& state, CommandState result,
-    std::string error, std::uint64_t accepted_sequence) {
+    std::string error, std::uint64_t accepted_sequence,
+    CommandFailure failure) {
   std::vector<CommandTicket::Observer> ready;
   CommandResult snapshot;
   {
@@ -266,6 +268,7 @@ void CommandCoordinator::transition(
       state->result.accepted_sequence = accepted_sequence;
     state->result.state = result;
     state->result.error = std::move(error);
+    state->result.failure = failure;
     snapshot = state->result;
     auto observer = state->observers.begin();
     while (observer != state->observers.end()) {

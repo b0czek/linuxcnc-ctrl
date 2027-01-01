@@ -360,14 +360,14 @@ inline void track_written_command(NmlCommandCompletionTracker* tracker,
           if (on_completed) on_completed();
           completed();
         } catch (const std::exception& error) {
-          failed(error.what());
+          failed(error.what(), CommandFailure::Refused);
         } catch (...) {
-          failed("command completion callback failed");
+          failed("command completion callback failed", CommandFailure::Refused);
         }
         release_hold();
       },
       [failed = context.mark_failed, on_failed = std::move(on_failed),
-       release_hold](std::string error) mutable {
+       release_hold](std::string error, CommandFailure failure) mutable {
         try {
           if (on_failed) on_failed();
         } catch (const std::exception& rollback_error) {
@@ -376,7 +376,7 @@ inline void track_written_command(NmlCommandCompletionTracker* tracker,
         } catch (...) {
           error += "; rollback failed";
         }
-        failed(std::move(error));
+        failed(std::move(error), failure);
         release_hold();
       });
 }
