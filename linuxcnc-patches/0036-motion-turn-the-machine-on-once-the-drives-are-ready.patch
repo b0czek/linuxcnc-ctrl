@@ -25,7 +25,7 @@ Task takes an external E-stop during it as one of an enabled machine, and
 disables motion.
 ---
  docs/src/config/python-interface.adoc         |  4 ++
- docs/src/man/man9/motion.9.adoc               | 20 +++++++++-
+ docs/src/man/man9/motion.9.adoc               | 21 +++++++++-
  src/emc/motion/command.c                      | 24 ++++++-----
  src/emc/motion/control.c                      | 40 +++++++++++++++++--
  src/emc/motion/mot_priv.h                     | 11 +++++
@@ -37,7 +37,7 @@ disables motion.
  src/emc/task/emctaskmain.cc                   |  3 +-
  src/emc/task/taskintf.cc                      |  6 ++-
  src/emc/usr_intf/axis/extensions/emcmodule.cc |  1 +
- 13 files changed, 102 insertions(+), 18 deletions(-)
+ 13 files changed, 103 insertions(+), 18 deletions(-)
 
 diff --git a/docs/src/config/python-interface.adoc b/docs/src/config/python-interface.adoc
 index a9a64e6..ae3b47e 100644
@@ -55,7 +55,7 @@ index a9a64e6..ae3b47e 100644
    flag, True if probe has tripped (latch).
  
 diff --git a/docs/src/man/man9/motion.9.adoc b/docs/src/man/man9/motion.9.adoc
-index 82fe047..593ca03 100644
+index 82fe047..b9e9481 100644
 --- a/docs/src/man/man9/motion.9.adoc
 +++ b/docs/src/man/man9/motion.9.adoc
 @@ -130,6 +130,12 @@ digital pins and two analog pins.
@@ -81,7 +81,7 @@ index 82fe047..593ca03 100644
  *motion.motion-type* OUT S32::
    These values are from src/emc/nml_intf/motion_types.h:
  
-@@ -234,6 +241,17 @@ Note: feed-inhibit applies to G-code commands -- not jogs.
+@@ -234,6 +241,18 @@ Note: feed-inhibit applies to G-code commands -- not jogs.
    
  
  *motion.on-soft-limit* OUT BIT::
@@ -95,7 +95,8 @@ index 82fe047..593ca03 100644
 +  operator. (default: 10)
 +*motion.powering-up* OUT BIT::
 +  TRUE from Machine On until the drives are ready. Jogging, homing and
-+  programs are refused meanwhile.
++  programs are refused meanwhile. Use it to hold off components that move
++  joints themselves, such as *moveoff*.
  *motion.probe-input* IN BIT::
    G38.n uses the value on this pin to determine when the probe has made contact.
    TRUE for probe contact closed (touching), FALSE for probe contact open.
