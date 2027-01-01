@@ -1,0 +1,43 @@
+loadrt [KINS]KINEMATICS
+loadrt [EMCMOT]EMCMOT base_period_nsec=[EMCMOT]BASE_PERIOD servo_period_nsec=[EMCMOT]SERVO_PERIOD num_joints=[KINS]JOINTS num_spindles=[TRAJ]SPINDLES
+loadrt flipflop count=2
+loadrt integ count=2
+loadrt or2 count=1
+loadrt sim_spindle count=2
+
+addf motion-command-handler servo-thread
+addf motion-controller servo-thread
+addf flipflop.0 servo-thread
+addf flipflop.1 servo-thread
+addf integ.0 servo-thread
+addf integ.1 servo-thread
+addf or2.0 servo-thread
+addf sim-spindle.0 servo-thread
+addf sim-spindle.1 servo-thread
+
+net Xpos joint.0.motor-pos-cmd => joint.0.motor-pos-fb
+net Ypos joint.1.motor-pos-cmd => joint.1.motor-pos-fb
+net Zpos joint.2.motor-pos-cmd => joint.2.motor-pos-fb
+
+setp iocontrol.0.emc-enable-in 1
+net tool-prepare iocontrol.0.tool-prepare => iocontrol.0.tool-prepared
+net tool-change iocontrol.0.tool-change => iocontrol.0.tool-changed
+
+setp spindle.0.at-speed 1
+setp spindle.1.at-speed 1
+# latches: set by any spindle start, reset by the test
+net on0 spindle.0.on => flipflop.0.set
+net on1 spindle.1.on => flipflop.1.set
+
+# the spindles turn as commanded, for G95 feeds and threads; integ counts the
+# turns for the test
+net speed0 spindle.0.speed-out-rps => integ.0.in sim-spindle.0.velocity-cmd spindle.0.speed-in
+net speed1 spindle.1.speed-out-rps => integ.1.in sim-spindle.1.velocity-cmd spindle.1.speed-in
+net revs0 sim-spindle.0.position-fb => spindle.0.revs
+net revs1 sim-spindle.1.position-fb => spindle.1.revs
+net index0 sim-spindle.0.index-enable <=> spindle.0.index-enable
+net index1 sim-spindle.1.index-enable <=> spindle.1.index-enable
+# and spindle 0 is acquired and released at once, where the INI lets it be;
+# or2.0.in1 holds back the answer to a release
+net asked0 spindle.0.availability-request => or2.0.in0
+net answered0 or2.0.out => spindle.0.availability-ack
